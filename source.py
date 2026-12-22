@@ -7,6 +7,7 @@ facts.json holds what you and the publisher state. Everything that can be comput
 import argparse
 import csv
 import datetime
+import functools
 import hashlib
 import json
 import re
@@ -174,9 +175,21 @@ def check_reading(root, work_id, label, path):
     return findings
 
 
+@functools.lru_cache(maxsize=None)
+def read_once(data):
+    """The reader's answer for a file, or its refusal. A second reading could differ from the one that was checked."""
+    try:
+        reading = read(data)
+    except Unreadable as error:
+        return None, error
+    return reading._replace(units=tuple(reading.units)), None
+
+
 def read_edition(data):
     """What the reader returns, refused when a value would mean something else to the Engine than it does here."""
-    reading = read(data)
+    reading, refusal = read_once(data)
+    if refusal:
+        raise refusal
     if "" in (reading.work, reading.edition):
         raise Stop("reader.py returned an empty name for a law or edition; return None when the file states none")
     for unit in reading.units:

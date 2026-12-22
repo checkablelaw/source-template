@@ -107,7 +107,7 @@ class SourceTest(unittest.TestCase):
         self.forget_outlines()
         for field, change in (
             ("start", "start=u.start + 1"),
-            ("end", "end=u.end + 1"),
+            ("end", "end=u.end + 1 if u.end < len(data) else u.end - 1"),
             ("repealed", "repealed=not u.repealed"),
         ):
             with self.subTest(field):
@@ -115,6 +115,28 @@ class SourceTest(unittest.TestCase):
                 self.reader_makes_mistake(f"reading._replace(units=[u._replace({change}) for u in reading.units])")
                 self.assert_refused(f"\t{field}: ", "build-package", self.folder / "package")
                 self.assertFalse((self.folder / "package").exists())
+
+    def test_the_package_holds_the_reading_that_was_checked(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write(
+                "\n\nfirst_time, seen = read, set()\n\n\n"
+                "def read(data):\n"
+                "    if data in seen:\n"
+                "        return first_time(data)._replace(units=[])\n"
+                "    seen.add(data)\n"
+                "    return first_time(data)\n"
+            )
+        out = self.folder / "package"
+        result = self.run_source("build-package", out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((out / "source.json").read_text(encoding="utf-8"))
+        for edition in held(manifest):
+            if "index" in edition:
+                index = json.loads((out / edition["index"]).read_text(encoding="utf-8"))
+                units = read((ROOT / edition["file"]["path"]).read_bytes()).units
+                self.assertEqual(index["units"], [unit._asdict() for unit in units])
 
     def test_a_unit_with_a_value_the_engine_cannot_use_stops_every_command(self):
         untouched = (self.copy / "reader.py").read_bytes()
