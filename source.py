@@ -39,6 +39,8 @@ def load_facts(root):
                     day(date)
                 except (TypeError, ValueError):
                     raise Stop(f"facts.json, {work['work']}: {date!r} isn't a day written as YYYY-MM-DD") from None
+            if not overlap(window, window):
+                raise Stop(f"facts.json, {work['work']}: {window['from']} to {window['until']} ends before it starts")
     for _, edition in held_editions(facts):
         stated = edition["file"]["publisher_sha512"]
         if stated is not None and not re.fullmatch("[0-9a-f]{128}", str(stated)):
@@ -50,6 +52,10 @@ def day(text):
     if datetime.date.fromisoformat(text).isoformat() != text:
         raise ValueError(text)
     return text
+
+
+def overlap(a, b):
+    return a["from"] <= b.get("until", "9999-12-31") and b["from"] <= a.get("until", "9999-12-31")
 
 
 def held_editions(facts):
@@ -72,19 +78,28 @@ def check_inputs(root, facts):
         if str(len(data)) != recorded[path]["bytes"] or hashlib.sha256(data).hexdigest() != recorded[path]["sha256"]:
             findings.append(("own_digest_mismatch", path))
 
-    for work in facts["works"]:
-        manifest = work["publisher_manifest"]["path"]
-        paths = [manifest] + [edition["file"]["path"] for edition in work["editions"] if edition["held"]]
-        findings += [("not_in_retrieval_record", path) for path in paths if path not in recorded]
-        if manifest not in present:
-            continue
+    manifests = {work["publisher_manifest"]["path"] for work in facts["works"]}
+    used = manifests | {edition["file"]["path"] for _, edition in held_editions(facts)}
+    findings += [("not_in_retrieval_record", path) for path in sorted(used - set(recorded))]
+    lists = {}
+    for manifest in sorted(manifests & present):
         try:
-            listed = read_publisher_list((root / manifest).read_bytes())
+            lists[manifest] = read_publisher_list((root / manifest).read_bytes())
         except Unreadable as error:
             findings.append(("publisher_list_unreadable", f"{manifest}\t{error}"))
-            continue
+    if set(lists) != manifests:
+        return findings
+    everything = [row for rows in lists.values() for row in rows]
+    for work in facts["works"]:
+        listed = lists[work["publisher_manifest"]["path"]]
         for edition in work["editions"]:
-            findings += check_edition(root, work["work"], edition, listed, recorded)
+            findings += check_edition(root, work["work"], edition, listed, everything, recorded)
+        ours = {edition["edition"] for edition in work["editions"]}
+        findings += [
+            ("publisher_edition_left_out", f"{row.work} {row.edition}")
+            for row in listed
+            if row.work == work["work"] and row.edition not in ours and overlap(row.in_force, work["coverage"])
+        ]
     return findings
 
 
@@ -94,7 +109,7 @@ def names(listed_file, path):
     return bool(parts) and PurePosixPath(path).parts[-len(parts) :] == parts
 
 
-def check_edition(root, work_id, edition, listed, recorded):
+def check_edition(root, work_id, edition, listed, everything, recorded):
     """Compares an edition's days, file and digest with one row of the publisher's list, so rows can't be mixed up."""
     name = f"{work_id} {edition['edition']}"
     rows = [row for row in listed if (row.work, row.edition) == (work_id, edition["edition"])]
@@ -109,7 +124,9 @@ def check_edition(root, work_id, edition, listed, recorded):
     path, stated = edition["file"]["path"], edition["file"]["publisher_sha512"]
     if not names(row.file, path):
         return findings + [("file_differs_from_publisher_list", path)]
-    if row.sha512 is None and sum(names(row.file, other) for other in recorded) > 1:
+    files = [other for other in recorded if names(row.file, other)]
+    claims = {(other.work, other.edition) for other in everything if names(other.file, path)}
+    if row.sha512 is None and (len(files) > 1 or len(claims) > 1):
         findings.append(("file_ambiguous_in_publisher_list", path))
     if stated != row.sha512:
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))

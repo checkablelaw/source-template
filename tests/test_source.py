@@ -67,6 +67,8 @@ class SourceTest(unittest.TestCase):
         (self.copy / path).write_bytes(data)
         case = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))[0]
         self.assert_refused(f"own_digest_mismatch\t{path}")
+        if held(self.facts)[0]["file"]["publisher_sha512"]:
+            self.assert_refused(f"publisher_digest_mismatch\t{path}")
         self.assert_refused(f"own_digest_mismatch\t{path}", "lookup", case["work"], case["article"], case["as_of"])
         self.assert_refused(f"own_digest_mismatch\t{path}", "build-package", self.folder / "package")
         self.assertFalse((self.folder / "package").exists())
@@ -126,6 +128,64 @@ class SourceTest(unittest.TestCase):
         self.save_facts()
         self.publisher_states(file="'act.file'", sha512="None")
         self.assert_refused("file_ambiguous_in_publisher_list")
+
+    def test_a_file_two_editions_could_claim_is_refused_without_a_publisher_digest(self):
+        first, second = self.two_editions(lambda a, b: Path(a["path"]).name != Path(b["path"]).name)
+        path = second["file"]["path"]
+        first["file"] = second.pop("file")
+        second["held"] = False
+        for edition in held(self.facts):
+            edition["file"]["publisher_sha512"] = None
+        self.save_facts()
+        self.publisher_states(
+            file=f"{Path(path).name!r} if row.edition == {first['edition']!r} else row.file", sha512="None"
+        )
+        self.assert_refused(f"file_ambiguous_in_publisher_list\t{path}")
+
+    def test_a_file_two_works_could_claim_needs_a_publisher_digest(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition")
+        work = next(work for work in self.facts["works"] if any(edition["held"] for edition in work["editions"]))
+        self.facts["works"].append({**work, "work": "ANOTHER-WORK"})
+        self.save_facts()
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write(
+                "\n\none_work = read_publisher_list\n\n\n"
+                "def read_publisher_list(data):\n"
+                "    rows = one_work(data)\n"
+                f"    return rows + [r._replace(work='ANOTHER-WORK') for r in rows if r.work == {work['work']!r}]\n"
+            )
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for edition in held(self.facts):
+            edition["file"]["publisher_sha512"] = None
+        self.save_facts()
+        self.publisher_states(sha512="None")
+        self.assert_refused("file_ambiguous_in_publisher_list")
+
+    def test_an_edition_only_the_publisher_lists_is_named(self):
+        for work in self.facts["works"]:
+            covered = [
+                edition
+                for edition in work["editions"]
+                if edition["in_force"]["from"] <= work["coverage"].get("until", "9999-12-31")
+                and edition["in_force"].get("until", "9999-12-31") >= work["coverage"]["from"]
+            ]
+            if covered:
+                break
+        work["editions"].remove(covered[-1])
+        self.save_facts()
+        self.assert_refused(f"publisher_edition_left_out\t{work['work']} {covered[-1]['edition']}")
+
+    def test_a_period_that_ends_before_it_starts_is_refused(self):
+        work = self.facts["works"][0]
+        for window in (work["coverage"], work["editions"][0]["in_force"]):
+            good = dict(window)
+            window.update({"from": "2026-01-01", "until": "2025-12-31"})
+            self.save_facts()
+            self.assert_refused("2026-01-01 to 2025-12-31 ends before it starts")
+            window.clear()
+            window.update(good)
 
     def test_a_path_in_the_publishers_list_tells_files_with_one_name_apart(self):
         first, second = self.two_editions()
