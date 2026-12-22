@@ -106,8 +106,9 @@ class SourceTest(unittest.TestCase):
         untouched = (self.copy / "reader.py").read_bytes()
         self.forget_outlines()
         for field, change in (
-            ("start", "start=u.start + 1"),
-            ("end", "end=u.end + 1 if u.end < len(data) else u.end - 1"),
+            # Even a unit of one byte, at either end of the file, keeps a usable place.
+            ("start", "start=u.start - 1 if u.start else 1, end=max(u.end, 2)"),
+            ("end", "end=u.end + 1 if u.end < len(data) else u.end - 1, start=min(u.start, len(data) - 2)"),
             ("repealed", "repealed=not u.repealed"),
         ):
             with self.subTest(field):
