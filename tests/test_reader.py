@@ -64,13 +64,13 @@ class ReaderTest(unittest.TestCase):
         rows = reader.read_publisher_list(
             b'<editions work="W"><!-- edition label="c" sha512="CC" -->'
             b'<edition label="a" in-force="2023-01-01" until="2023-12-31"/>'
-            b'<edition label="b" in-force="2024-01-01" file="b.xml" sha512="BB"/></editions>'
+            b'<edition label="b" in-force="2024-01-01" file="b.xml" sha512="' + b"BC" * 64 + b'"/></editions>'
         )
         self.assertEqual(
             [tuple(row) for row in rows],
             [
                 ("W", "a", {"from": "2023-01-01", "until": "2023-12-31"}, None, None),
-                ("W", "b", {"from": "2024-01-01"}, "b.xml", "bb"),
+                ("W", "b", {"from": "2024-01-01"}, "b.xml", "bc" * 64),
             ],
         )
 
@@ -82,6 +82,8 @@ class ReaderTest(unittest.TestCase):
             b'<editions><edition label="a" in-force="2023-01-01"/></editions>',
             b'<editions work="W"><edition in-force="2023-01-01"/></editions>',
             b'<editions work="W"><edition label="a"/></editions>',
+            b'<editions work="W"><edition label="a" in-force="2023-01-01" file="a.xml" sha512=""/></editions>',
+            b'<editions work="W"><edition label="a" in-force="2023-01-01" file="a.xml" sha512="abc"/></editions>',
             b'<editions work="W"><old><edition label="a" in-force="2023-01-01"/></old></editions>',
         ):
             with self.subTest(data), self.assertRaises(Unreadable):

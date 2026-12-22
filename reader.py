@@ -5,6 +5,7 @@ publisher's own list of editions. Both get a file's untouched bytes and return e
 Unreadable. They never return part of a file: a unit that read leaves out counts as absent from that edition.
 """
 
+import re
 from typing import Dict, List, NamedTuple, Optional
 from xml.parsers import expat
 
@@ -25,8 +26,8 @@ class Listed(NamedTuple):
     work: str
     edition: str
     in_force: Dict[str, str]  # "from", and "until" when the row states an end
-    file: Optional[str]  # the file's name
-    sha512: Optional[str]  # lowercase
+    file: Optional[str]  # the file's name, with its folders when the row gives them
+    sha512: Optional[str]  # 128 lowercase hex digits, or None when the row states none
 
 
 class Unreadable(Exception):
@@ -102,9 +103,11 @@ def read_publisher_list(data: bytes) -> List[Listed]:
         if "until" in attributes:
             in_force["until"] = attributes["until"]
         sha512 = attributes.get("sha512")
-        rows.append(
-            Listed(opened[0][1], attributes["label"], in_force, attributes.get("file"), sha512 and sha512.lower())
-        )
+        if sha512 is not None:
+            sha512 = sha512.lower()
+            if not re.fullmatch("[0-9a-f]{128}", sha512):
+                raise Unreadable("unsupported_digest", at)
+        rows.append(Listed(opened[0][1], attributes["label"], in_force, attributes.get("file"), sha512))
         opened.append((name, None))
 
     def doctype(*_):

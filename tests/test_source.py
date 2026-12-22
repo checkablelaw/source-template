@@ -1,6 +1,7 @@
 """Checks any Source built from this template. Keep this file; the lookups it expects are in cases.json."""
 
 import hashlib
+import itertools
 import json
 import shutil
 import subprocess
@@ -76,19 +77,108 @@ class SourceTest(unittest.TestCase):
         self.save_facts()
         self.assert_refused(f"publisher_digest_mismatch\t{file['path']}")
 
-    def publisher_states_no_digests(self):
+    def publisher_states(self, **changes):
+        """Makes every row of the publisher's list state something else. Each change is an expression over row."""
+        changed = ", ".join(f"{field}={expression}" for field, expression in changes.items())
         with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
             reader.write(
-                "\n\nwith_digests = read_publisher_list\n\n\n"
+                "\n\nas_published = read_publisher_list\n\n\n"
                 "def read_publisher_list(data):\n"
-                "    return [row._replace(sha512=None) for row in with_digests(data)]\n"
+                f"    return [row._replace({changed}) for row in as_published(data)]\n"
             )
+
+    def two_editions(self, fits=lambda first, second: True):
+        for work in self.facts["works"]:
+            for pair in itertools.combinations([e for e in work["editions"] if e["held"]], 2):
+                if fits(*(edition["file"] for edition in pair)):
+                    return pair
+        self.skipTest("no work holds two editions that fit this test")
+
+    def give_files_one_name(self):
+        """Moves every held file to inputs/<number>/act.file, and returns that folder's number per edition."""
+        paths = [edition["file"]["path"] for edition in held(self.facts)]
+        if len(set(paths)) < len(paths):
+            self.skipTest("two editions share one file")
+        record = self.copy / "inputs/RETRIEVAL.tsv"
+        rows = record.read_text(encoding="utf-8")
+        folders = {}
+        for number, work in enumerate(self.facts["works"]):
+            for index, edition in enumerate(work["editions"]):
+                if edition["held"]:
+                    old, new = edition["file"]["path"], f"inputs/{number}-{index}/act.file"
+                    (self.copy / new).parent.mkdir()
+                    (self.copy / old).rename(self.copy / new)
+                    rows = rows.replace(f"{old}\t", f"{new}\t", 1)
+                    edition["file"]["path"] = new
+                    folders[work["work"], edition["edition"]] = f"{number}-{index}"
+        record.write_text(rows, encoding="utf-8")
+        return folders
+
+    def swap_files(self, first, second):
+        first["file"], second["file"] = second["file"], first["file"]
+        self.save_facts()
+
+    def test_files_with_one_name_and_no_publisher_digest_are_refused(self):
+        self.two_editions()
+        self.give_files_one_name()
+        for edition in held(self.facts):
+            edition["file"]["publisher_sha512"] = None
+        self.save_facts()
+        self.publisher_states(file="'act.file'", sha512="None")
+        self.assert_refused("file_ambiguous_in_publisher_list")
+
+    def test_a_path_in_the_publishers_list_tells_files_with_one_name_apart(self):
+        first, second = self.two_editions()
+        folders = self.give_files_one_name()
+        for edition in held(self.facts):
+            edition["file"]["publisher_sha512"] = None
+        self.save_facts()
+        self.publisher_states(file=f"{folders!r}.get((row.work, row.edition), '') + '/act.file'", sha512="None")
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.swap_files(first, second)
+        self.assert_refused(f"file_differs_from_publisher_list\t{first['file']['path']}")
+
+    def test_the_publishers_digest_tells_files_with_one_name_apart(self):
+        first, second = self.two_editions(
+            lambda a, b: None not in (a["publisher_sha512"], b["publisher_sha512"])
+            and a["publisher_sha512"] != b["publisher_sha512"]
+        )
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition")
+        self.give_files_one_name()
+        self.save_facts()
+        self.publisher_states(file="'act.file'")
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.swap_files(first, second)
+        self.assert_refused(f"publisher_digest_not_in_list\t{first['file']['path']}")
+
+    def test_only_a_whole_digest_counts_as_the_publishers(self):
+        file = held(self.facts)[0]["file"]
+        for digest in ("", "ab", "g" * 128, "a" * 127, 7):
+            with self.subTest(digest):
+                file["publisher_sha512"] = digest
+                self.save_facts()
+                self.assert_refused(f"{file['path']}: publisher_sha512 must be null or 128 lowercase hex digits")
+                self.assert_refused("publisher_sha512 must be", "build-package", self.folder / "package")
+
+    def test_a_date_that_is_no_calendar_day_is_refused(self):
+        work = self.facts["works"][0]
+        for window in (work["coverage"], work["editions"][0]["in_force"]):
+            good = window["from"]
+            for bad in ("", "1-1-2024", "2024-02-30", "20240101", None):
+                with self.subTest(bad):
+                    window["from"] = bad
+                    self.save_facts()
+                    self.assert_refused("isn't a day written as YYYY-MM-DD")
+            window["from"] = good
 
     def test_our_digest_never_stands_in_for_the_publishers(self):
         file = held(self.facts)[0]["file"]
         file["publisher_sha512"] = hashlib.sha512((self.copy / file["path"]).read_bytes()).hexdigest()
         self.save_facts()
-        self.publisher_states_no_digests()
+        self.publisher_states(sha512="None")
         self.assert_refused(f"publisher_digest_not_in_list\t{file['path']}")
 
     def test_a_digest_the_publisher_states_cannot_be_left_out(self):
@@ -100,15 +190,8 @@ class SourceTest(unittest.TestCase):
         self.assert_refused(f"publisher_digest_left_out\t{file['path']}")
 
     def test_a_file_under_another_edition_is_named(self):
-        for work in self.facts["works"]:
-            editions = [edition for edition in work["editions"] if edition["held"]]
-            if len(editions) > 1:
-                break
-        else:
-            self.skipTest("no work holds two editions")
-        first, second = editions[:2]
-        first["file"], second["file"] = second["file"], first["file"]
-        self.save_facts()
+        first, second = self.two_editions(lambda a, b: Path(a["path"]).name != Path(b["path"]).name)
+        self.swap_files(first, second)
         self.assert_refused(f"file_differs_from_publisher_list\t{first['file']['path']}")
         self.assert_refused("file_differs_from_publisher_list", "build-package", self.folder / "package")
 
@@ -136,11 +219,14 @@ class SourceTest(unittest.TestCase):
         self.assert_refused(finding, "build-package", self.folder / "package")
 
     def test_a_publisher_without_digests_passes_the_check_but_gets_no_package(self):
-        for edition in held(self.facts):
-            edition["file"]["publisher_sha512"] = None
-        file = held(self.facts)[0]["file"]
+        files = [edition["file"] for edition in held(self.facts)]
+        if len({Path(file["path"]).name for file in files}) < len(files):
+            self.skipTest("two files share a name, and only the publisher's digest or path tells them apart")
+        for file in files:
+            file["publisher_sha512"] = None
+        file = files[0]
         self.save_facts()
-        self.publisher_states_no_digests()
+        self.publisher_states(sha512="None")
         result = self.run_source("check-inputs")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"ok\t{file['path']}\town digest only\n", result.stdout)

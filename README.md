@@ -77,7 +77,7 @@ Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retri
 
 `check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. It doesn't compare `shown` and `registered_at`, so check those yourself. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
 
-If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none.
+If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none. Without a digest, two files with the same name can't be told apart, so `check-inputs` refuses them unless the publisher's list also gives their folders.
 
 ### XML, PDF and other formats
 

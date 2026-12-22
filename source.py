@@ -9,9 +9,10 @@ import csv
 import datetime
 import hashlib
 import json
+import re
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from reader import Unreadable, read, read_publisher_list
 
@@ -32,7 +33,23 @@ def load_facts(root):
         if work["work"] in seen:
             raise Stop(f"facts.json lists {work['work']} more than once; put all its editions in one entry")
         seen.add(work["work"])
+        for window in [work["coverage"]] + [edition["in_force"] for edition in work["editions"]]:
+            for date in window.values():
+                try:
+                    day(date)
+                except (TypeError, ValueError):
+                    raise Stop(f"facts.json, {work['work']}: {date!r} isn't a day written as YYYY-MM-DD") from None
+    for _, edition in held_editions(facts):
+        stated = edition["file"]["publisher_sha512"]
+        if stated is not None and not re.fullmatch("[0-9a-f]{128}", str(stated)):
+            raise Stop(f"{edition['file']['path']}: publisher_sha512 must be null or 128 lowercase hex digits")
     return facts
+
+
+def day(text):
+    if datetime.date.fromisoformat(text).isoformat() != text:
+        raise ValueError(text)
+    return text
 
 
 def held_editions(facts):
@@ -67,11 +84,17 @@ def check_inputs(root, facts):
             findings.append(("publisher_list_unreadable", f"{manifest}\t{error}"))
             continue
         for edition in work["editions"]:
-            findings += check_edition(root, work["work"], edition, listed)
+            findings += check_edition(root, work["work"], edition, listed, recorded)
     return findings
 
 
-def check_edition(root, work_id, edition, listed):
+def names(listed_file, path):
+    """Whether the publisher's list means this path: the file's name, with as many folders as the list gives."""
+    parts = PurePosixPath(listed_file or "").parts
+    return bool(parts) and PurePosixPath(path).parts[-len(parts) :] == parts
+
+
+def check_edition(root, work_id, edition, listed, recorded):
     """Compares an edition's days, file and digest with one row of the publisher's list, so rows can't be mixed up."""
     name = f"{work_id} {edition['edition']}"
     rows = [row for row in listed if (row.work, row.edition) == (work_id, edition["edition"])]
@@ -84,8 +107,10 @@ def check_edition(root, work_id, edition, listed):
     if not edition["held"]:
         return findings
     path, stated = edition["file"]["path"], edition["file"]["publisher_sha512"]
-    if Path(path).name != row.file:
+    if not names(row.file, path):
         return findings + [("file_differs_from_publisher_list", path)]
+    if row.sha512 is None and sum(names(row.file, other) for other in recorded) > 1:
+        findings.append(("file_ambiguous_in_publisher_list", path))
     if stated != row.sha512:
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
     if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
@@ -172,12 +197,6 @@ def build_package(root, facts, out):
         for p in paths
     ]
     write_json(out / "source.json", manifest)
-
-
-def day(text):
-    if datetime.date.fromisoformat(text).isoformat() != text:
-        raise ValueError(text)
-    return text
 
 
 def main():
