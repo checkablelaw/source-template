@@ -1,8 +1,8 @@
 """Reads the publisher's files. Replace this file to read another format.
 
-read(data) finds the articles and paragraphs in one edition. read_publisher_list(data) reads the
-publisher's own list of editions. Both get a file's untouched bytes and return everything in it, or raise
-Unreadable. They never return part of a file: a unit that read leaves out counts as absent from that edition.
+read(data) finds the articles and paragraphs in one edition, and the law and edition the file itself names.
+read_publisher_list(data) reads the publisher's own list of editions. Both get a file's untouched bytes and
+return everything in it, or raise Unreadable. They never return part of a file.
 """
 
 import re
@@ -18,6 +18,12 @@ class Unit(NamedTuple):
     start: int  # byte offsets into the file, end not included
     end: int
     repealed: bool
+
+
+class Reading(NamedTuple):
+    work: Optional[str]  # as the file itself states it, None only when it doesn't
+    edition: Optional[str]
+    units: List[Unit]
 
 
 class Listed(NamedTuple):
@@ -40,10 +46,11 @@ class Unreadable(Exception):
 PARENT = {"act": None, "title": "act", "article": "act", "para": "article"}
 
 
-def read(data: bytes) -> List[Unit]:
+def read(data: bytes) -> Reading:
     if not data.startswith(b"<"):
         raise Unreadable("not_examplia_xml", 0)
     units: List[Unit] = []
+    act = {}
     opened = []  # (element, number, repealed, start)
     parser = expat.ParserCreate()
 
@@ -53,6 +60,10 @@ def read(data: bytes) -> List[Unit]:
         number = attributes.get("number", "").strip()
         if name not in PARENT or PARENT[name] != inside or (name in ("article", "para") and not number):
             raise Unreadable("unsupported_structure", at)
+        if name == "act":
+            if not attributes.get("id") or not attributes.get("edition"):
+                raise Unreadable("unnamed_edition", at)
+            act.update(attributes)
         opened.append((name, number, attributes.get("repealed") == "yes", at))
 
     def end(name):
@@ -84,7 +95,7 @@ def read(data: bytes) -> List[Unit]:
         raise Unreadable("malformed_xml", parser.ErrorByteIndex) from None
     if not units:
         raise Unreadable("no_articles", 0)
-    return sorted(units, key=lambda unit: unit.start)
+    return Reading(act["id"], act["edition"], sorted(units, key=lambda unit: unit.start))
 
 
 def read_publisher_list(data: bytes) -> List[Listed]:

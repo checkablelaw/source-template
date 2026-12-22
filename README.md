@@ -15,9 +15,9 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ```
 
    ```text
-   ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest
-   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest
-   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest
+   ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
+   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition
+   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition
    ```
 
 2. Look up article 2(1) on a day in 2024.
@@ -33,6 +33,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
      "path": "/Article2/Para1",
      "start": 420,
      "end": 486,
+     "repealed": false,
      "text": "<para number=\"1\">A paper lantern holds at most two candles.</para>"
    }
    ```
@@ -50,7 +51,8 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | Outcome | Meaning | Try `lookup EX-LANTERN` with |
 | --- | --- | --- |
 | `found` | The edition has the article | `2 2024-05-01` |
-| `absent_in_edition` | The reader read the whole edition, and the article isn't in it | `3 2024-05-01` |
+| `absent_in_edition` | The article isn't in the edition, and `outline.json` accounts for the whole file | `3 2024-05-01` |
+| `not_indexed` | The reader found no such article, but the edition has no outline, so it may have missed it | None in the example |
 | `edition_not_held` | The edition is known, but its file isn't here | `3 2022-05-01` |
 | `unsupported_format` | The file is here, and the reader can't read it | `1 2023-05-01` |
 | `ambiguous_in_edition` | More than one article fits | None in the example |
@@ -66,10 +68,33 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list.
-6. Replace the lookups in `cases.json`. Take the expected answers from the publisher's own text, never from your reader's output. Keep at least one article that is there and one that isn't.
-7. Run the check and the tests again, then replace this README.
+6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says.
+7. Empty `outline.json` to `{}`, then add an outline for each edition in which you want to prove that an article is absent.
+8. Run the check, the tests and `build-package` again, then replace this README.
 
 `source.py` and `tests/test_source.py` stay as they are.
+
+### Write down the right answers
+
+`build-package` refuses when your reader's answer differs from `cases.json` or `outline.json`. That only proves something when you wrote both from the publisher's file and not from your reader's output.
+
+A `found` case in `cases.json` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and whether it's `repealed`. This command finds the place of a text without the reader:
+
+```sh
+python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); t = sys.argv[2].encode(); print(d.count(t), d.find(t), d.find(t) + len(t))' inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml '<para number="1">A paper lantern holds at most two candles.</para>'
+```
+
+```text
+1 420 486
+```
+
+The first number is how often the text occurs. When it isn't 1, the command gives the place of the first occurrence only. Give every edition your reader can read at least one `found` case. Include a whole article, a paragraph, a letter outside ASCII and a repealed paragraph when the law has them.
+
+An outline in `outline.json` is the whole file, line by line, with each article and paragraph replaced by its number, such as `[2(1)]` or `[2(2) repealed]`. Anything your reader skips, such as an annex, stays in the outline as text. A lookup that answers `not_indexed` prints the outline your reader makes. Compare it with the publisher's file before you copy it: every article and paragraph has its number, and no law text is left over. Without an outline, the package marks the edition as incomplete, and nobody can use it to prove that an article is absent.
+
+### The edition a file names
+
+When a file states its own law and edition, `read` returns them, and `check-inputs` refuses the file if they differ from `facts.json`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, return `None`. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
 
 ### Two digests
 
@@ -81,7 +106,7 @@ If the publisher states no SHA-512, write `null`. Never fill in your own. `check
 
 ### XML, PDF and other formats
 
-`read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
+`read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes, and whether it's repealed. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
 A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests.
 
@@ -99,7 +124,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` her
 
 ## What doesn't update by itself
 
-- The law. Nothing fetches new editions or notices a correction by the publisher. You retrieve the files and update `RETRIEVAL.tsv`, `facts.json` and `cases.json`.
+- The law. Nothing fetches new editions or notices a correction by the publisher. You retrieve the files and update `RETRIEVAL.tsv`, `facts.json`, `cases.json` and `outline.json`.
 - The rights statement. Check it again when you add files.
 - This template. Your repository is a copy and doesn't receive later changes, including new versions of the actions in `.github/workflows/ci.yml`.
 
@@ -107,7 +132,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` her
 
 There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. Someone else has to check those answers against the publisher.
+Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case, such as an end one byte too late, can still pass. Someone else has to check those answers against the publisher.
 
 ## Licence
 

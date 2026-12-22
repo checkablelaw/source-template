@@ -6,7 +6,7 @@ import reader
 from reader import Unreadable, read
 
 ACT = """<?xml version="1.0" encoding="UTF-8"?>
-<act>
+<act id="W" edition="2024-01-01">
   <title>Café Act</title>
   <article number="1">
     <para number="1">Tea &amp; café.</para>
@@ -24,7 +24,8 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(caught.exception.reason, reason)
 
     def test_each_unit_covers_its_exact_bytes(self):
-        found = [(u.article, u.paragraph, u.repealed, ACT[u.start : u.end].decode("utf-8")) for u in read(ACT)]
+        units = read(ACT).units
+        found = [(u.article, u.paragraph, u.repealed, ACT[u.start : u.end].decode("utf-8")) for u in units]
         first = '<para number="1">Tea &amp; café.</para>'
         second = '<para number="2" repealed="yes">Gone.</para>'
         later = '<para number="1">Later.</para>'
@@ -42,8 +43,14 @@ class ReaderTest(unittest.TestCase):
     def test_a_file_it_cannot_read_in_full_gives_no_units(self):
         self.assert_unreadable("malformed_xml", ACT[: ACT.index(b"</act>")])
         self.assert_unreadable("not_examplia_xml", b"%PDF-1.4")
-        self.assert_unreadable("no_articles", b"<act><title>Empty</title></act>")
+        self.assert_unreadable("no_articles", b'<act id="W" edition="E"><title>Empty</title></act>')
         self.assert_unreadable("unsupported_markup", b"<!DOCTYPE act><act/>")
+
+    def test_the_act_names_its_law_and_edition(self):
+        self.assertEqual(read(ACT)[:2], ("W", "2024-01-01"))
+        for attribute in (b' id="W"', b' edition="2024-01-01"'):
+            with self.subTest(attribute):
+                self.assert_unreadable("unnamed_edition", ACT.replace(attribute, b""))
 
     def test_a_self_closing_unit_never_takes_its_parents_closing_tag(self):
         for old, new in (
@@ -57,7 +64,7 @@ class ReaderTest(unittest.TestCase):
     def test_text_that_looks_like_a_self_closing_tag_is_text(self):
         para = b'<para number="1">Later/></para >'
         data = ACT.replace(b'<para number="1">Later.</para>', para)
-        last = read(data)[-1]
+        last = read(data).units[-1]
         self.assertEqual(data[last.start : last.end], para)
 
     def test_the_publishers_list_is_read_row_by_row(self):

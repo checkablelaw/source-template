@@ -1,0 +1,41 @@
+{
+  "EX-LANTERN": {
+    "2024-01-01": [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
+      "<act id=\"EX-LANTERN\" edition=\"2024-01-01\">",
+      "<title>Paper Lantern Act</title>",
+      "[1]",
+      "<article number=\"1\">",
+      "[1(1)]",
+      "[1(2)]",
+      "</article>",
+      "[2]",
+      "<article number=\"2\">",
+      "[2(1)]",
+      "</article>",
+      "</act>"
+    ],
+    "2025-01-01": [
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+      "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
+      "<act id=\"EX-LANTERN\" edition=\"2025-01-01\">",
+      "<title>Paper Lantern Act</title>",
+      "[1]",
+      "<article number=\"1\">",
+      "[1(1)]",
+      "[1(2)]",
+      "</article>",
+      "[2]",
+      "<article number=\"2\">",
+      "[2(1)]",
+      "[2(2) repealed]",
+      "</article>",
+      "[3]",
+      "<article number=\"3\">",
+      "[3(1)]",
+      "</article>",
+      "</act>"
+    ]
+  }
+}

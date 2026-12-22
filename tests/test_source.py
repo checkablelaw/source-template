@@ -10,11 +10,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from reader import Unreadable, read
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def held(facts):
     return [edition for work in facts["works"] for edition in work["editions"] if edition["held"]]
+
+
+def stated(case):
+    outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
+    return case["edition"] in outlines.get(case["work"], {})
 
 
 class SourceTest(unittest.TestCase):
@@ -54,7 +61,121 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(answer["outcome"], case["outcome"])
                 self.assertEqual(answer.get("edition"), case.get("edition"))
                 if case["outcome"] == "found":
-                    self.assertIn(case["text"], answer["text"])
+                    proof = ("text", "start", "end", "repealed")
+                    self.assertEqual([answer[field] for field in proof], [case[field] for field in proof])
+
+    def test_the_package_holds_the_exact_units_of_every_case(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        out = self.folder / "package"
+        result = self.run_source("build-package", out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((out / "source.json").read_text(encoding="utf-8"))
+        editions = {(w["work"], e["edition"]): e for w in manifest["works"] for e in w["editions"]}
+        for case in json.loads((ROOT / "cases.json").read_text(encoding="utf-8")):
+            if case["outcome"] not in ("found", "absent_in_edition"):
+                continue
+            with self.subTest(case["title"]):
+                edition = editions[case["work"], case["edition"]]
+                index = json.loads((out / edition["index"]).read_text(encoding="utf-8"))
+                wanted = (case["article"], case.get("paragraph"))
+                units = [unit for unit in index["units"] if (unit["article"], unit["paragraph"]) == wanted]
+                if case["outcome"] == "absent_in_edition":
+                    self.assertEqual((units, index["complete"]), ([], True))
+                    continue
+                self.assertEqual(
+                    [(unit["start"], unit["end"], unit["repealed"]) for unit in units],
+                    [(case["start"], case["end"], case["repealed"])],
+                )
+                frozen = (out / edition["file"]["path"]).read_bytes()
+                self.assertEqual(frozen[case["start"] : case["end"]], case["text"].encode("utf-8"))
+
+    def reader_makes_mistake(self, change):
+        """Makes read() return something else. The change is an expression over reading, for instance its units."""
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write(f"\n\nright = read\n\n\ndef read(data):\n    reading = right(data)\n    return {change}\n")
+
+    def forget_outlines(self):
+        (self.copy / "outline.json").write_text("{}", encoding="utf-8")
+
+    def test_no_package_comes_from_a_reader_with_a_wrong_place_or_status(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        untouched = (self.copy / "reader.py").read_bytes()
+        self.forget_outlines()
+        for field, change in (
+            ("start", "start=u.start + 1"),
+            ("end", "end=u.end + 1"),
+            ("repealed", "repealed=not u.repealed"),
+        ):
+            with self.subTest(field):
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.reader_makes_mistake(f"reading._replace(units=[u._replace({change}) for u in reading.units])")
+                self.assert_refused(f"\t{field}: ", "build-package", self.folder / "package")
+                self.assertFalse((self.folder / "package").exists())
+
+    def test_a_unit_the_reader_skips_is_never_proven_absent(self):
+        case = next(
+            case
+            for case in json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+            if case["outcome"] == "found" and stated(case)
+        )
+        question = ["lookup", case["work"], case["article"], case["as_of"]]
+        question += ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+        self.reader_makes_mistake(
+            f"reading._replace(units=[u for u in reading.units if u.article != {case['article']!r}])"
+        )
+        self.assert_refused("outline_differs", *question)
+        self.assert_refused("outline_differs", "build-package", self.folder / "package")
+        self.forget_outlines()
+        result = self.run_source(*question)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["outcome"], "not_indexed")
+
+    def test_an_edition_without_an_outline_is_packed_as_incomplete(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.forget_outlines()
+        self.assert_refused("outcome: 'not_indexed', not 'absent_in_edition'", "build-package", self.folder / "refused")
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        cases = [case for case in cases if case["outcome"] != "absent_in_edition"]
+        (self.copy / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+        result = self.run_source("build-package", self.folder / "package")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for index in (self.folder / "package/editions").rglob("*.index.json"):
+            self.assertIs(json.loads(index.read_text(encoding="utf-8"))["complete"], False)
+
+    def test_a_file_that_names_another_edition_is_refused_even_when_every_digest_agrees(self):
+        def edition_named(file):
+            try:
+                return read((ROOT / file["path"]).read_bytes()).edition
+            except Unreadable:
+                return None
+
+        first, second = self.two_editions(lambda a, b: edition_named(a) and edition_named(b))
+        self.forget_outlines()
+        data = (self.copy / second["file"]["path"]).read_bytes()
+        path = first["file"]["path"]
+        old = (self.copy / path).read_bytes()
+        (self.copy / path).write_bytes(data)
+        record = self.copy / "inputs/RETRIEVAL.tsv"
+        rows = [row.split("\t") for row in record.read_text(encoding="utf-8").splitlines()]
+        header = rows[0]
+        for row in rows[1:]:
+            if row[header.index("path")] == path:
+                row[header.index("bytes")] = str(len(data))
+                row[header.index("sha256")] = hashlib.sha256(data).hexdigest()
+        record.write_text("\n".join("\t".join(row) for row in rows) + "\n", encoding="utf-8")
+        if first["file"]["publisher_sha512"]:
+            first["file"]["publisher_sha512"] = hashlib.sha512(data).hexdigest()
+            before, after = hashlib.sha512(old).hexdigest(), hashlib.sha512(data).hexdigest()
+            self.publisher_states(sha512=f"{after!r} if row.sha512 == {before!r} else row.sha512")
+        self.save_facts()
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 1)
+        findings = [line.split("\t")[:2] for line in result.stderr.splitlines()]
+        self.assertEqual(findings, [["file_names_another_edition", path]])
+        self.assert_refused("file_names_another_edition", "build-package", self.folder / "package")
 
     def test_the_frozen_files_are_as_recorded(self):
         result = self.run_source("check-inputs")
@@ -148,6 +269,7 @@ class SourceTest(unittest.TestCase):
         work = next(work for work in self.facts["works"] if any(edition["held"] for edition in work["editions"]))
         self.facts["works"].append({**work, "work": "ANOTHER-WORK"})
         self.save_facts()
+        self.reader_makes_mistake("reading._replace(work=None)")
         with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
             reader.write(
                 "\n\none_work = read_publisher_list\n\n\n"
@@ -317,7 +439,7 @@ class SourceTest(unittest.TestCase):
         self.publisher_states(file=f"{paths!r}.get((row.work, row.edition))", sha512="None")
         result = self.run_source("check-inputs")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"ok\t{file['path']}\town digest only\n", result.stdout)
+        self.assertIn(f"ok\t{file['path']}\town digest only\t", result.stdout)
         self.assert_refused("the publisher states no SHA-512", "build-package", self.folder / "package")
 
     def test_unlisted_and_missing_files_are_named(self):

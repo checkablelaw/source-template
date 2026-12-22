@@ -151,6 +151,69 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
     if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
         findings.append(("publisher_digest_mismatch", path))
+    if (root / path).is_file():
+        findings += check_reading(root, work_id, edition["edition"], path)
+    return findings
+
+
+def check_reading(root, work_id, label, path):
+    """Compares the edition a file names with facts.json, and what the reader made of the file with outline.json."""
+    data = (root / path).read_bytes()
+    try:
+        reading = read(data)
+    except Unreadable:
+        return []
+    findings = []
+    if (reading.work or work_id, reading.edition or label) != (work_id, label):
+        findings.append(("file_names_another_edition", f"{path}\t{reading.work} {reading.edition}"))
+    stated, found = stated_outline(root, work_id, label), outline(data, reading.units)
+    if stated is not None and stated != found:
+        differs = ["+" + line for line in found if line not in stated] + ["-" + s for s in stated if s not in found]
+        findings.append(("outline_differs", "\t".join([path] + differs)))
+    return findings
+
+
+def outline(data, units):
+    """The file's lines with each unit's text replaced by its number, so whatever the reader skipped stays visible."""
+    paragraphs = [u for u in units if u.paragraph is not None]
+    lines, at = [], 0
+    for unit in sorted(units, key=lambda unit: (unit.start, unit.paragraph is not None)):
+        number = unit.article if unit.paragraph is None else f"{unit.article}({unit.paragraph})"
+        lines += [data[at : max(at, unit.start)], f"[{number}{' repealed' if unit.repealed else ''}]".encode("utf-8")]
+        divided = unit.paragraph is None and any(unit.start <= p.start and p.end <= unit.end for p in paragraphs)
+        at = max(at, unit.start if divided else unit.end)
+    text = b"\n".join(lines + [data[at:]]).decode("utf-8", "replace")
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def stated_outline(root, work_id, label):
+    return json.loads((root / "outline.json").read_text(encoding="utf-8")).get(work_id, {}).get(label)
+
+
+def check_cases(root, facts):
+    """Every answer that differs from cases.json, and every case that differs from the frozen file itself."""
+    findings, proven = [], set()
+    files = {(work["work"], edition["edition"]): edition["file"]["path"] for work, edition in held_editions(facts)}
+    for case in json.loads((root / "cases.json").read_text(encoding="utf-8")):
+        fields = ["outcome", "edition"]
+        if case["outcome"] == "found":
+            fields += ["text", "start", "end", "repealed"]
+            data = (root / files[case["work"], case["edition"]]).read_bytes()
+            if data[case["start"] : case["end"]] != case["text"].encode("utf-8"):
+                findings.append(("case_differs_from_file", case["title"]))
+            proven.add((case["work"], case["edition"]))
+        answer = lookup(root, facts, case["work"], case["article"], case.get("paragraph"), case["as_of"])
+        for field in fields:
+            if answer.get(field) != case.get(field):
+                detail = f"{case['title']}\t{field}: {answer.get(field)!r}, not {case.get(field)!r}"
+                findings.append(("answer_differs_from_case", detail))
+    for (work_id, label), path in sorted(files.items()):
+        try:
+            read((root / path).read_bytes())
+        except Unreadable:
+            continue
+        if (work_id, label) not in proven:
+            findings.append(("edition_without_found_case", f"{work_id} {label}"))
     return findings
 
 
@@ -180,18 +243,21 @@ def lookup(root, facts, work_id, article, paragraph, as_of):
         return answer
     data = (root / edition["file"]["path"]).read_bytes()
     try:
-        units = read(data)
+        units = read(data).units
     except Unreadable as error:
         return {**answer, "outcome": "unsupported_format", "unreadable": {"reason": error.reason, "at": error.at}}
     found = [u for u in units if (u.article, u.paragraph) == (article, paragraph)]
     same_article = [u for u in units if (u.article, u.paragraph) == (article, None)]
+    if not found and stated_outline(root, work_id, edition["edition"]) is None:
+        return {**answer, "outcome": "not_indexed", "outline": outline(data, units)}
     if not found:
         return {**answer, "outcome": "absent_in_edition"}
     if len(found) > 1 or len(same_article) > 1:
         return {**answer, "outcome": "ambiguous_in_edition", "candidates": [u.path for u in found]}
     unit = found[0]
     text = data[unit.start : unit.end].decode("utf-8", "replace")
-    return {**answer, "outcome": "found", "path": unit.path, "start": unit.start, "end": unit.end, "text": text}
+    place = {"path": unit.path, "start": unit.start, "end": unit.end}
+    return {**answer, "outcome": "found", **place, "repealed": unit.repealed, "text": text}
 
 
 def write_json(path, value):
@@ -210,6 +276,9 @@ def build_package(root, facts, out):
                 f"{edition['file']['path']}: the publisher states no SHA-512, and contract 0.1 has no field to say so. "
                 "Don't put your own digest there: it would claim that the publisher vouched for the file."
             )
+    findings = check_cases(root, facts)
+    if findings:
+        raise Stop("\n".join(f"{code}\t{detail}" for code, detail in findings))
     shutil.copytree(root / "inputs", out / "inputs")
     manifest = {"contract": "checkablelaw.source-manifest/0.1", **json.loads(json.dumps(facts))}
     for work, edition in held_editions(manifest):
@@ -217,7 +286,7 @@ def build_package(root, facts, out):
         data = (root / file["path"]).read_bytes()
         file["size"] = len(data)
         try:
-            units = read(data)
+            units = read(data).units
         except Unreadable as error:
             edition["reading"] = "unsupported_format"
             edition["unreadable"] = {"reason": error.reason, "at": error.at}
@@ -225,7 +294,8 @@ def build_package(root, facts, out):
         edition["reading"] = "indexed"
         edition["index"] = f"editions/{work['work']}/{edition['edition']}.index.json"
         index = {"format": INDEX_FORMAT, "work": work["work"], "expression": edition["edition"]}
-        index.update(file=Path(file["path"]).name, complete=True, units=[unit._asdict() for unit in units])
+        complete = stated_outline(root, work["work"], edition["edition"]) is not None
+        index.update(file=Path(file["path"]).name, complete=complete, units=[unit._asdict() for unit in units])
         write_json(out / edition["index"], index)
     paths = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     manifest["files"] = [
@@ -258,11 +328,16 @@ def main():
             print(json.dumps(answer, indent=2, ensure_ascii=False))
             return 0
         for _, edition in held_editions(facts):
+            path = edition["file"]["path"]
             vouched = "own and publisher digest" if edition["file"]["publisher_sha512"] else "own digest only"
-            print(f"ok\t{edition['file']['path']}\t{vouched}")
+            try:
+                named = "names its edition" if read((ROOT / path).read_bytes()).edition else "names no edition"
+            except Unreadable:
+                named = "not read"
+            print(f"ok\t{path}\t{vouched}\t{named}")
         return 0
     except KeyError as error:
-        print(f"facts.json or inputs/RETRIEVAL.tsv lacks {error}", file=sys.stderr)
+        print(f"facts.json, cases.json or inputs/RETRIEVAL.tsv lacks {error}", file=sys.stderr)
     except (Stop, OSError, json.JSONDecodeError) as error:
         print(error, file=sys.stderr)
     return 1
