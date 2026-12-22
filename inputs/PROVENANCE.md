@@ -1,0 +1,26 @@
+# Where the frozen files come from
+
+Replace this page when you replace the files. It records what a reader can't see in the files themselves.
+
+## Publisher
+
+None. Examplia is an invented country. The Paper Lantern Act, its editions and the publisher's list were written for this template on 22 December 2026. The addresses end in `.invalid`, which never resolves, and every date in `RETRIEVAL.tsv` and `facts.json` is part of the example.
+
+For your Source, name the publisher, the address of its register and how you retrieved the files.
+
+## Rights
+
+The files are under CC BY 4.0, as [the notice](../NOTICE) says.
+
+For your Source, quote or link what the publisher states about keeping and redistributing the files, with the day you checked it. Record what the publisher states, and don't draw a legal conclusion from it.
+
+## Files
+
+| File | What it is | Read by the reader |
+| --- | --- | --- |
+| `EX-LANTERN/manifest.xml` | The publisher's list of editions, with a SHA-512 for each file | No |
+| `EX-LANTERN/EX-LANTERN_2023-01-01.pdf` | The 2023 edition, a consolidation | No, it's a PDF |
+| `EX-LANTERN/EX-LANTERN_2024-01-01.xml` | The 2024 edition, a consolidation | Yes |
+| `EX-LANTERN/EX-LANTERN_2025-01-01.xml` | The 2025 edition, a consolidation | Yes |
+
+The list also names a 2022 edition. Its file isn't here, so the Source can't say what that edition holds or lacks.

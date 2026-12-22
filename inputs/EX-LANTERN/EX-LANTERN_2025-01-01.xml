@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->
+<act id="EX-LANTERN" edition="2025-01-01">
+  <title>Paper Lantern Act</title>
+  <article number="1">
+    <para number="1">A paper lantern may be carried in a procession.</para>
+    <para number="2">The procession ends at the café by the harbour.</para>
+  </article>
+  <article number="2">
+    <para number="1">A paper lantern holds at most three candles.</para>
+  </article>
+  <article number="3">
+    <para number="1">A lantern shaped like a fish needs no candle.</para>
+  </article>
+</act>

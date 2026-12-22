@@ -1,0 +1,102 @@
+{
+  "package": {
+    "name": "source-examplia",
+    "version": "0.1.0"
+  },
+  "jurisdiction": "xx",
+  "language": "en",
+  "register": "EXAMPLIA",
+  "rights": {
+    "retain": "permitted",
+    "redistribute": "permitted",
+    "attribution": "permitted",
+    "evidence": [
+      {
+        "statement": "Every text here was invented for this template and is under CC BY 4.0.",
+        "source": "NOTICE",
+        "checked_on": "2026-12-22"
+      }
+    ]
+  },
+  "works": [
+    {
+      "work": "EX-LANTERN",
+      "title": "Paper Lantern Act (invented)",
+      "publisher_manifest": {
+        "path": "inputs/EX-LANTERN/manifest.xml",
+        "url": "https://law.example.invalid/EX-LANTERN/manifest.xml",
+        "generated_at": "2026-12-01T09:00:00+00:00",
+        "retrieved": "2026-12-02"
+      },
+      "coverage": {
+        "from": "2022-01-01",
+        "until": "2025-12-31"
+      },
+      "editions": [
+        {
+          "edition": "2022-01-01",
+          "publication_status": "consolidation",
+          "in_force": {
+            "from": "2022-01-01",
+            "until": "2022-12-31"
+          },
+          "shown": {
+            "from": "2022-01-01"
+          },
+          "registered_at": "2022-01-01T08:00:00+00:00",
+          "held": false
+        },
+        {
+          "edition": "2023-01-01",
+          "publication_status": "consolidation",
+          "in_force": {
+            "from": "2023-01-01",
+            "until": "2023-12-31"
+          },
+          "shown": {
+            "from": "2023-01-01"
+          },
+          "registered_at": "2023-01-01T08:00:00+00:00",
+          "held": true,
+          "file": {
+            "path": "inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf",
+            "publisher_sha512": "a3bccee8ec4c234991f6c349bc207212e5662635c4464ecc573aebdeb5efc2d9c94d40794a84eb08d0524de3de19d06c2b42717cf67906502dc21ce3737c1470"
+          }
+        },
+        {
+          "edition": "2024-01-01",
+          "publication_status": "consolidation",
+          "in_force": {
+            "from": "2024-01-01",
+            "until": "2024-12-31"
+          },
+          "shown": {
+            "from": "2024-01-01"
+          },
+          "registered_at": "2024-01-01T08:00:00+00:00",
+          "held": true,
+          "file": {
+            "path": "inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml",
+            "publisher_sha512": "fc431b3ccfc4834537851452276ee25efa36df801793ad6eda8b926c5d1f8fe6525cf26e253684a0a871769c37a92910eca3cc9d663b8eeb62d6034046248a7a"
+          }
+        },
+        {
+          "edition": "2025-01-01",
+          "publication_status": "consolidation",
+          "in_force": {
+            "from": "2025-01-01"
+          },
+          "shown": {
+            "from": "2025-01-01"
+          },
+          "registered_at": "2025-01-01T08:00:00+00:00",
+          "held": true,
+          "file": {
+            "path": "inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml",
+            "publisher_sha512": "a778f2a5bc36cef208e78c8ccb9d5b261ae236af7d882639f1053dfcfa591c3ee639e414f34580b1b047380b7722a52df430e05f07caefe831c016de053fd189"
+          }
+        }
+      ]
+    }
+  ]
+}

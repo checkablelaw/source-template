@@ -1,0 +1,14 @@
+Checkable Law source template
+Copyright 2026 The Checkable Law contributors
+
+The code is under the Apache License, Version 2.0, in LICENSE: source.py,
+reader.py, tests/, .github/workflows/, facts.json and cases.json.
+
+The documentation and the example's files are under Creative Commons
+Attribution 4.0 International (CC BY 4.0), in LICENSE-docs.txt: README.md,
+inputs/PROVENANCE.md and everything else in inputs/.
+
+LICENSE and LICENSE-docs.txt are the licences' own texts, unchanged.
+
+Every law, edition and publisher here is invented. None of it is law, and no
+publisher ever published it.
