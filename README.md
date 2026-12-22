@@ -76,7 +76,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 ### Write down the right answers
 
-`build-package` refuses when your reader's answer differs from `cases.json` or `outline.json`. That only proves something when you wrote both from the publisher's file and not from your reader's output.
+`build-package` refuses when your reader's answer differs from `cases.json` or `outline.json`. That only proves something when you write the cases from the publisher's file, and check every line of the outline against it.
 
 A `found` case in `cases.json` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and whether it's `repealed`. This command finds the place of a text without the reader:
 
@@ -120,7 +120,7 @@ python3 source.py build-package <empty-folder>
 
 This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
 
-The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader: it shows what the reader makes of the file, right or wrong, and doesn't compare it with `cases.json`. `build-package` and the tests do. The Engine also weighs when an edition was shown and registered, which `lookup` ignores.
+The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` and the tests do. The Engine also weighs when an edition was shown and registered, which `lookup` ignores.
 
 ## What doesn't update by itself
 
@@ -132,7 +132,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 
 There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case, such as an end one byte too late, can still pass. Someone else has to check those answers against the publisher.
+Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case, such as an end one byte too late, can still pass. Someone else has to check your answers against the publisher.
 
 ## Licence
 
