@@ -1,10 +1,10 @@
 # Where the frozen files come from
 
-Replace this page when you replace the files. It records what a reader can't see in the files themselves.
+Replace this page when you replace the files. It records what the files themselves don't show.
 
 ## Publisher
 
-None. Examplia is an invented country. The Paper Lantern Act, its editions and the publisher's list were written for this template on 22 December 2026. The addresses end in `.invalid`, which never resolves, and every date in `RETRIEVAL.tsv` and `facts.json` is part of the example.
+Examplia is an invented country, so there is no publisher. The Paper Lantern Act, its editions and the publisher's list were written for this template on 22 December 2026. The addresses end in `.invalid`, which never resolves, and every date in `RETRIEVAL.tsv` and `facts.json` is part of the example.
 
 For your Source, name the publisher, the address of its register and how you retrieved the files.
 
@@ -16,7 +16,7 @@ For your Source, quote or link what the publisher states about keeping and redis
 
 ## Files
 
-| File | What it is | Read by the reader |
+| File | What it is | Read by `reader.py` |
 | --- | --- | --- |
 | `EX-LANTERN/manifest.xml` | The publisher's list of editions, with a SHA-512 for each file | No |
 | `EX-LANTERN/EX-LANTERN_2023-01-01.pdf` | The 2023 edition, a consolidation | No, it's a PDF |

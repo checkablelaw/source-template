@@ -61,10 +61,10 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 ## Replace the example
 
-1. Put the publisher's files in `inputs/`, unchanged, with the publisher's own list of editions.
+1. Replace the folder `inputs/EX-LANTERN/` with the publisher's files, unchanged, and the publisher's own list of editions.
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. List an edition you know of but don't hold with `"held": false`.
-4. Rewrite `inputs/PROVENANCE.md` and `NOTICE` for your files. Check that the publisher lets you redistribute them before you make the repository public.
+4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's format.
 6. Replace the lookups in `cases.json`. Take the expected answers from the publisher's own text, never from your reader's output. Keep at least one article that is there and one that isn't.
 7. Run the check and the tests again, then replace this README.
@@ -75,13 +75,13 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format can't yet say that a publisher states none.
+If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none.
 
 ### XML, PDF and other formats
 
 `read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
-A PDF rarely stores an article as one run of readable bytes. The Engine's digest check also expects each unit to start with `<` and end with `>`, so a PDF reader has no way to pass it yet. You can hold and check PDFs today without reading them.
+A PDF rarely stores an article as one run of readable bytes. The Engine, Checkable Law's program that installs Sources and answers lookups, has a digest check that expects each unit to start with `<` and end with `>`. Units from a PDF don't pass it. You can still hold PDFs and check their digests.
 
 ## Build the package
 
@@ -89,9 +89,9 @@ A PDF rarely stores an article as one run of readable bytes. The Engine's digest
 python3 source.py build-package <empty-folder>
 ```
 
-This writes the files, an index for each edition the reader can read, and `source.json`, in the format Checkable Law's Engine installs.
+This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
 
-The Engine isn't public yet, so you can't install the package yourself. `lookup` here tries your reader and is no substitute for the Engine, which also weighs when an edition was shown and registered.
+The Engine isn't public, so you can't install the package yourself. `lookup` here tries your reader and is no substitute for the Engine, which also weighs when an edition was shown and registered.
 
 ## What doesn't update by itself
 
@@ -101,7 +101,7 @@ The Engine isn't public yet, so you can't install the package yourself. `lookup`
 
 ## Ask for a review
 
-There is no command or form to submit a Source yet. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
+There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
 Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. Someone else has to check those answers against the publisher.
 
