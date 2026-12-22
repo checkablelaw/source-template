@@ -90,7 +90,7 @@ python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); t = sys.argv[2].enco
 
 The first number is how often the text occurs. When it isn't 1, the command gives the place of the first occurrence only. Give every edition your reader can read at least one `found` case. Include a whole article, a paragraph, a letter outside ASCII and a repealed paragraph when the law has them.
 
-An outline in `outline.json` is the whole file, line by line, with each article and paragraph replaced by its number, such as `[2(1)]` or `[2(2) repealed]`. Anything your reader skips, such as an annex, stays in the outline as text. A lookup that answers `not_indexed` prints the outline your reader makes. Compare it with the publisher's file before you copy it: every article and paragraph has its number, and no law text is left over. Without an outline, the package marks the edition as incomplete, and nobody can use it to prove that an article is absent.
+An outline in `outline.json` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number and whether it's repealed. `["2", "1", false]` is article 2(1), and `["2", null, false]` is article 2 as a whole. Anything your reader skips, such as an annex, stays in the outline as text. A lookup that answers `not_indexed` prints the outline your reader makes. Compare it with the publisher's file before you copy it: every article and paragraph has its own row with the right numbers, and no law text is left over. Without an outline, the package marks the edition as incomplete, and nobody can use it to prove that an article is absent.
 
 ### The edition a file names
 
@@ -120,7 +120,7 @@ python3 source.py build-package <empty-folder>
 
 This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
 
-The Engine isn't public, so you can't install the package yourself. `lookup` here tries your reader and is no substitute for the Engine, which also weighs when an edition was shown and registered.
+The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader: it shows what the reader makes of the file, right or wrong, and doesn't compare it with `cases.json`. `build-package` and the tests do. The Engine also weighs when an edition was shown and registered, which `lookup` ignores.
 
 ## What doesn't update by itself
 

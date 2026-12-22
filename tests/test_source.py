@@ -51,7 +51,9 @@ class SourceTest(unittest.TestCase):
 
     def test_every_case_gets_its_answer(self):
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
-        self.assertLessEqual({"found", "absent_in_edition"}, {case["outcome"] for case in cases})
+        outcomes = {case["outcome"] for case in cases}
+        self.assertIn("found", outcomes)
+        self.assertTrue(outcomes & {"absent_in_edition", "not_indexed"}, "no case asks for an article that isn't there")
         for case in cases:
             with self.subTest(case["title"]):
                 paragraph = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
@@ -73,15 +75,15 @@ class SourceTest(unittest.TestCase):
         manifest = json.loads((out / "source.json").read_text(encoding="utf-8"))
         editions = {(w["work"], e["edition"]): e for w in manifest["works"] for e in w["editions"]}
         for case in json.loads((ROOT / "cases.json").read_text(encoding="utf-8")):
-            if case["outcome"] not in ("found", "absent_in_edition"):
+            if case["outcome"] not in ("found", "absent_in_edition", "not_indexed"):
                 continue
             with self.subTest(case["title"]):
                 edition = editions[case["work"], case["edition"]]
                 index = json.loads((out / edition["index"]).read_text(encoding="utf-8"))
                 wanted = (case["article"], case.get("paragraph"))
                 units = [unit for unit in index["units"] if (unit["article"], unit["paragraph"]) == wanted]
-                if case["outcome"] == "absent_in_edition":
-                    self.assertEqual((units, index["complete"]), ([], True))
+                if case["outcome"] != "found":
+                    self.assertEqual((units, index["complete"]), ([], case["outcome"] == "absent_in_edition"))
                     continue
                 self.assertEqual(
                     [(unit["start"], unit["end"], unit["repealed"]) for unit in units],
@@ -114,19 +116,57 @@ class SourceTest(unittest.TestCase):
                 self.assert_refused(f"\t{field}: ", "build-package", self.folder / "package")
                 self.assertFalse((self.folder / "package").exists())
 
+    def test_a_unit_with_a_value_the_engine_cannot_use_stops_every_command(self):
+        untouched = (self.copy / "reader.py").read_bytes()
+        self.forget_outlines()
+        for change in (
+            "repealed=int(u.repealed)",
+            "start=float(u.start)",
+            "start=-1",
+            "end=u.start",
+            "end=10**9",
+            "article=''",
+            "paragraph=1",
+            "path=None",
+        ):
+            with self.subTest(change):
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.reader_makes_mistake(f"reading._replace(units=[u._replace({change}) for u in reading.units])")
+                self.assert_refused("reader.py returned a unit that can't be used")
+                self.assert_refused("reader.py returned", "build-package", self.folder / "package")
+        (self.copy / "reader.py").write_bytes(untouched)
+        self.reader_makes_mistake("reading._replace(edition='')")
+        self.assert_refused("reader.py returned an empty name")
+
+    def test_a_paragraph_passed_off_as_an_article_is_never_proven_absent(self):
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        cases = [case for case in cases if case["outcome"] == "found" and "paragraph" in case and stated(case)]
+        if not cases:
+            self.skipTest("no edition with an outline has a found case for a paragraph")
+        untouched = (self.copy / "reader.py").read_bytes()
+        for case in cases:
+            with self.subTest(case["title"]):
+                article, paragraph = case["article"], case["paragraph"]
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.reader_makes_mistake(
+                    f"reading._replace(units=[u._replace(article={f'{article}({paragraph})'!r}, paragraph=None) "
+                    f"if (u.article, u.paragraph) == {(article, paragraph)!r} else u for u in reading.units])"
+                )
+                question = ["lookup", case["work"], article, case["as_of"], "--paragraph", paragraph]
+                self.assert_refused("outline_differs", *question)
+
     def test_a_unit_the_reader_skips_is_never_proven_absent(self):
-        case = next(
-            case
-            for case in json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
-            if case["outcome"] == "found" and stated(case)
-        )
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        found = [case for case in cases if case["outcome"] == "found"]
+        case = next((case for case in found if stated(case)), found[0])
         question = ["lookup", case["work"], case["article"], case["as_of"]]
         question += ["--paragraph", case["paragraph"]] if "paragraph" in case else []
         self.reader_makes_mistake(
             f"reading._replace(units=[u for u in reading.units if u.article != {case['article']!r}])"
         )
-        self.assert_refused("outline_differs", *question)
-        self.assert_refused("outline_differs", "build-package", self.folder / "package")
+        if stated(case):
+            self.assert_refused("outline_differs", *question)
+            self.assert_refused("outline_differs", "build-package", self.folder / "package")
         self.forget_outlines()
         result = self.run_source(*question)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -136,8 +176,10 @@ class SourceTest(unittest.TestCase):
         if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
             self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
         self.forget_outlines()
-        self.assert_refused("outcome: 'not_indexed', not 'absent_in_edition'", "build-package", self.folder / "refused")
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        if any(case["outcome"] == "absent_in_edition" for case in cases):
+            finding = "outcome: 'not_indexed', not 'absent_in_edition'"
+            self.assert_refused(finding, "build-package", self.folder / "refused")
         cases = [case for case in cases if case["outcome"] != "absent_in_edition"]
         (self.copy / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
         result = self.run_source("build-package", self.folder / "package")

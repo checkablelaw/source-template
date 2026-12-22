@@ -160,7 +160,7 @@ def check_reading(root, work_id, label, path):
     """Compares the edition a file names with facts.json, and what the reader made of the file with outline.json."""
     data = (root / path).read_bytes()
     try:
-        reading = read(data)
+        reading = read_edition(data)
     except Unreadable:
         return []
     findings = []
@@ -168,22 +168,39 @@ def check_reading(root, work_id, label, path):
         findings.append(("file_names_another_edition", f"{path}\t{reading.work} {reading.edition}"))
     stated, found = stated_outline(root, work_id, label), outline(data, reading.units)
     if stated is not None and stated != found:
-        differs = ["+" + line for line in found if line not in stated] + ["-" + s for s in stated if s not in found]
-        findings.append(("outline_differs", "\t".join([path] + differs)))
+        rows = ["+" + json.dumps(row, ensure_ascii=False) for row in found if row not in stated]
+        rows += ["-" + json.dumps(row, ensure_ascii=False) for row in stated if row not in found]
+        findings.append(("outline_differs", "\t".join([path] + rows)))
     return findings
 
 
+def read_edition(data):
+    """What the reader returns, refused when a value would mean something else to the Engine than it does here."""
+    reading = read(data)
+    if "" in (reading.work, reading.edition):
+        raise Stop("reader.py returned an empty name for a law or edition; return None when the file states none")
+    for unit in reading.units:
+        labels = [unit.article, unit.path] + ([] if unit.paragraph is None else [unit.paragraph])
+        named = all(isinstance(label, str) and label for label in labels)
+        placed = type(unit.start) is int and type(unit.end) is int and 0 <= unit.start < unit.end <= len(data)
+        if not (named and placed and type(unit.repealed) is bool):
+            raise Stop(f"reader.py returned a unit that can't be used: {unit}")
+    return reading
+
+
 def outline(data, units):
-    """The file's lines with each unit's text replaced by its number, so whatever the reader skipped stays visible."""
+    """The file's lines, with [article, paragraph, repealed] for each unit. What the reader skipped stays text."""
     paragraphs = [u for u in units if u.paragraph is not None]
-    lines, at = [], 0
+    rows, at = [], 0
     for unit in sorted(units, key=lambda unit: (unit.start, unit.paragraph is not None)):
-        number = unit.article if unit.paragraph is None else f"{unit.article}({unit.paragraph})"
-        lines += [data[at : max(at, unit.start)], f"[{number}{' repealed' if unit.repealed else ''}]".encode("utf-8")]
+        rows += text_lines(data[at : max(at, unit.start)]) + [[unit.article, unit.paragraph, unit.repealed]]
         divided = unit.paragraph is None and any(unit.start <= p.start and p.end <= unit.end for p in paragraphs)
         at = max(at, unit.start if divided else unit.end)
-    text = b"\n".join(lines + [data[at:]]).decode("utf-8", "replace")
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    return rows + text_lines(data[at:])
+
+
+def text_lines(data):
+    return [line.strip() for line in data.decode("utf-8", "replace").splitlines() if line.strip()]
 
 
 def stated_outline(root, work_id, label):
@@ -209,7 +226,7 @@ def check_cases(root, facts):
                 findings.append(("answer_differs_from_case", detail))
     for (work_id, label), path in sorted(files.items()):
         try:
-            read((root / path).read_bytes())
+            read_edition((root / path).read_bytes())
         except Unreadable:
             continue
         if (work_id, label) not in proven:
@@ -228,7 +245,7 @@ def is_in(window, day):
 
 
 def lookup(root, facts, work_id, article, paragraph, as_of):
-    """What the reader finds for one day. It ignores when an edition was shown or registered: the Engine decides on those."""
+    """What the reader finds for one day. Only the Engine weighs when an edition was shown or registered."""
     work = next((w for w in facts["works"] if w["work"] == work_id), None)
     if work is None:
         return {"outcome": "work_not_in_package"}
@@ -243,7 +260,7 @@ def lookup(root, facts, work_id, article, paragraph, as_of):
         return answer
     data = (root / edition["file"]["path"]).read_bytes()
     try:
-        units = read(data).units
+        units = read_edition(data).units
     except Unreadable as error:
         return {**answer, "outcome": "unsupported_format", "unreadable": {"reason": error.reason, "at": error.at}}
     found = [u for u in units if (u.article, u.paragraph) == (article, paragraph)]
@@ -286,7 +303,7 @@ def build_package(root, facts, out):
         data = (root / file["path"]).read_bytes()
         file["size"] = len(data)
         try:
-            units = read(data).units
+            units = read_edition(data).units
         except Unreadable as error:
             edition["reading"] = "unsupported_format"
             edition["unreadable"] = {"reason": error.reason, "at": error.at}
@@ -331,7 +348,7 @@ def main():
             path = edition["file"]["path"]
             vouched = "own and publisher digest" if edition["file"]["publisher_sha512"] else "own digest only"
             try:
-                named = "names its edition" if read((ROOT / path).read_bytes()).edition else "names no edition"
+                named = "names its edition" if read_edition((ROOT / path).read_bytes()).edition else "names no edition"
             except Unreadable:
                 named = "not read"
             print(f"ok\t{path}\t{vouched}\t{named}")
