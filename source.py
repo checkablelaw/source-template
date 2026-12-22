@@ -13,7 +13,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from reader import Unreadable, read
+from reader import Unreadable, read, read_publisher_list
 
 ROOT = Path(__file__).resolve().parent
 OUR_RECORDS = {"inputs/PROVENANCE.md", "inputs/RETRIEVAL.tsv"}
@@ -26,7 +26,13 @@ class Stop(Exception):
 
 
 def load_facts(root):
-    return json.loads((root / "facts.json").read_text(encoding="utf-8"))
+    facts = json.loads((root / "facts.json").read_text(encoding="utf-8"))
+    seen = set()
+    for work in facts["works"]:
+        if work["work"] in seen:
+            raise Stop(f"facts.json lists {work['work']} more than once; put all its editions in one entry")
+        seen.add(work["work"])
+    return facts
 
 
 def held_editions(facts):
@@ -49,16 +55,41 @@ def check_inputs(root, facts):
         if str(len(data)) != recorded[path]["bytes"] or hashlib.sha256(data).hexdigest() != recorded[path]["sha256"]:
             findings.append(("own_digest_mismatch", path))
 
-    for work, edition in held_editions(facts):
-        path, stated = edition["file"]["path"], edition["file"]["publisher_sha512"]
+    for work in facts["works"]:
         manifest = work["publisher_manifest"]["path"]
-        if path not in recorded or manifest not in recorded:
-            findings.append(("not_in_retrieval_record", path if path not in recorded else manifest))
-        elif stated is not None and {path, manifest} <= present:
-            if hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
-                findings.append(("publisher_digest_mismatch", path))
-            if stated.encode("ascii") not in (root / manifest).read_bytes().lower():
-                findings.append(("publisher_digest_not_in_manifest", path))
+        paths = [manifest] + [edition["file"]["path"] for edition in work["editions"] if edition["held"]]
+        findings += [("not_in_retrieval_record", path) for path in paths if path not in recorded]
+        if manifest not in present:
+            continue
+        try:
+            listed = read_publisher_list((root / manifest).read_bytes())
+        except Unreadable as error:
+            findings.append(("publisher_list_unreadable", f"{manifest}\t{error}"))
+            continue
+        for edition in work["editions"]:
+            findings += check_edition(root, work["work"], edition, listed)
+    return findings
+
+
+def check_edition(root, work_id, edition, listed):
+    """Compares an edition's days, file and digest with one row of the publisher's list, so rows can't be mixed up."""
+    name = f"{work_id} {edition['edition']}"
+    rows = [row for row in listed if (row.work, row.edition) == (work_id, edition["edition"])]
+    if len(rows) != 1:
+        return [("edition_not_in_publisher_list" if not rows else "edition_twice_in_publisher_list", name)]
+    row = rows[0]
+    findings = []
+    if edition["in_force"] != row.in_force:
+        findings.append(("in_force_differs_from_publisher_list", name))
+    if not edition["held"]:
+        return findings
+    path, stated = edition["file"]["path"], edition["file"]["publisher_sha512"]
+    if Path(path).name != row.file:
+        return findings + [("file_differs_from_publisher_list", path)]
+    if stated != row.sha512:
+        findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
+    if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
+        findings.append(("publisher_digest_mismatch", path))
     return findings
 
 

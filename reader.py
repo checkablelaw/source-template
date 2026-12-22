@@ -1,10 +1,11 @@
-"""Finds the articles and paragraphs in one publisher file. Replace this file to read another format.
+"""Reads the publisher's files. Replace this file to read another format.
 
-read(data) gets the file's untouched bytes and returns every unit in it, or raises Unreadable. It never
-returns part of a file: a unit it leaves out counts as absent from that edition.
+read(data) finds the articles and paragraphs in one edition. read_publisher_list(data) reads the
+publisher's own list of editions. Both get a file's untouched bytes and return everything in it, or raise
+Unreadable. They never return part of a file: a unit that read leaves out counts as absent from that edition.
 """
 
-from typing import List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional
 from xml.parsers import expat
 
 
@@ -16,6 +17,16 @@ class Unit(NamedTuple):
     start: int  # byte offsets into the file, end not included
     end: int
     repealed: bool
+
+
+class Listed(NamedTuple):
+    """One edition as one row of the publisher's list states it. Never combine rows or fill in what a row leaves out."""
+
+    work: str
+    edition: str
+    in_force: Dict[str, str]  # "from", and "until" when the row states an end
+    file: Optional[str]  # the file's name
+    sha512: Optional[str]  # lowercase
 
 
 class Unreadable(Exception):
@@ -48,7 +59,9 @@ def read(data: bytes) -> List[Unit]:
         _, number, repealed, begin = opened.pop()
         if name not in ("article", "para"):
             return
-        if data[at : at + 2] != b"</":  # <para/> has no text and no closing tag
+        # After <para/>, expat already points at what follows, which can be the parent's closing tag.
+        closing_tag = data[at : data.find(b">", at) + 1]
+        if closing_tag[:2] != b"</" or closing_tag[2:-1].rstrip() != name.encode("ascii"):
             raise Unreadable("unsupported_structure", begin)
         article = opened[-1][1] if name == "para" else number
         parents = [f"Article{article}"] if name == "para" else []
@@ -71,3 +84,37 @@ def read(data: bytes) -> List[Unit]:
     if not units:
         raise Unreadable("no_articles", 0)
     return sorted(units, key=lambda unit: unit.start)
+
+
+def read_publisher_list(data: bytes) -> List[Listed]:
+    rows: List[Listed] = []
+    opened = []  # (element, work)
+    parser = expat.ParserCreate()
+
+    def start(name, attributes):
+        at = parser.CurrentByteIndex
+        if not opened and name == "editions" and attributes.get("work"):
+            opened.append((name, attributes["work"]))
+            return
+        if len(opened) != 1 or name != "edition" or not attributes.get("label") or not attributes.get("in-force"):
+            raise Unreadable("unsupported_structure", at)
+        in_force = {"from": attributes["in-force"]}
+        if "until" in attributes:
+            in_force["until"] = attributes["until"]
+        sha512 = attributes.get("sha512")
+        rows.append(
+            Listed(opened[0][1], attributes["label"], in_force, attributes.get("file"), sha512 and sha512.lower())
+        )
+        opened.append((name, None))
+
+    def doctype(*_):
+        raise Unreadable("unsupported_markup", parser.CurrentByteIndex)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _: opened.pop()
+    parser.StartDoctypeDeclHandler = doctype
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError:
+        raise Unreadable("malformed_xml", parser.ErrorByteIndex) from None
+    return rows

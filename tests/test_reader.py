@@ -2,6 +2,7 @@
 
 import unittest
 
+import reader
 from reader import Unreadable, read
 
 ACT = """<?xml version="1.0" encoding="UTF-8"?>
@@ -43,6 +44,48 @@ class ReaderTest(unittest.TestCase):
         self.assert_unreadable("not_examplia_xml", b"%PDF-1.4")
         self.assert_unreadable("no_articles", b"<act><title>Empty</title></act>")
         self.assert_unreadable("unsupported_markup", b"<!DOCTYPE act><act/>")
+
+    def test_a_self_closing_unit_never_takes_its_parents_closing_tag(self):
+        for old, new in (
+            (b"</act>", b'<article number="7"/></act>'),
+            (b"  </article>\n  <article", b'<para number="3"/></article>\n  <article'),
+        ):
+            with self.subTest(new):
+                self.assertEqual(ACT.count(old), 1)
+                self.assert_unreadable("unsupported_structure", ACT.replace(old, new))
+
+    def test_text_that_looks_like_a_self_closing_tag_is_text(self):
+        para = b'<para number="1">Later/></para >'
+        data = ACT.replace(b'<para number="1">Later.</para>', para)
+        last = read(data)[-1]
+        self.assertEqual(data[last.start : last.end], para)
+
+    def test_the_publishers_list_is_read_row_by_row(self):
+        rows = reader.read_publisher_list(
+            b'<editions work="W"><!-- edition label="c" sha512="CC" -->'
+            b'<edition label="a" in-force="2023-01-01" until="2023-12-31"/>'
+            b'<edition label="b" in-force="2024-01-01" file="b.xml" sha512="BB"/></editions>'
+        )
+        self.assertEqual(
+            [tuple(row) for row in rows],
+            [
+                ("W", "a", {"from": "2023-01-01", "until": "2023-12-31"}, None, None),
+                ("W", "b", {"from": "2024-01-01"}, "b.xml", "bb"),
+            ],
+        )
+
+    def test_a_publishers_list_it_does_not_know_is_refused(self):
+        for data in (
+            b"",
+            b"a list in plain text",
+            b'<editions work="W"><edition label="a" in-force="2023-01-01"/>',
+            b'<editions><edition label="a" in-force="2023-01-01"/></editions>',
+            b'<editions work="W"><edition in-force="2023-01-01"/></editions>',
+            b'<editions work="W"><edition label="a"/></editions>',
+            b'<editions work="W"><old><edition label="a" in-force="2023-01-01"/></old></editions>',
+        ):
+            with self.subTest(data), self.assertRaises(Unreadable):
+                reader.read_publisher_list(data)
 
     def test_a_structure_it_does_not_know_is_refused(self):
         for old, new in (

@@ -63,9 +63,9 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 1. Replace the folder `inputs/EX-LANTERN/` with the publisher's files, unchanged, and the publisher's own list of editions.
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
-3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. List an edition you know of but don't hold with `"held": false`.
+3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List an edition you know of but don't hold with `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
-5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's format.
+5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list.
 6. Replace the lookups in `cases.json`. Take the expected answers from the publisher's own text, never from your reader's output. Keep at least one article that is there and one that isn't.
 7. Run the check and the tests again, then replace this README.
 
@@ -75,13 +75,17 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
+`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. It doesn't compare `shown` and `registered_at`, so check those yourself. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
+
 If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none.
 
 ### XML, PDF and other formats
 
 `read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
-A PDF rarely stores an article as one run of readable bytes. The Engine, Checkable Law's program that installs Sources and answers lookups, has a digest check that expects each unit to start with `<` and end with `>`. Units from a PDF don't pass it. You can still hold PDFs and check their digests.
+A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests.
+
+The Engine is Checkable Law's program that installs Sources and answers lookups. It comes with a separate digest check, `verify-digests.sh`, which expects each unit to start with `<` and end with `>`. Units in any other format, such as plain text or a table with separators, fail that check even when the Engine installs the package and answers from it.
 
 ## Build the package
 
