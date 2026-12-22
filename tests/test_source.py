@@ -187,6 +187,32 @@ class SourceTest(unittest.TestCase):
             window.clear()
             window.update(good)
 
+    def test_a_period_the_publishers_list_gets_wrong_is_named(self):
+        work = self.facts["works"][0]
+        name = f"{work['work']} {work['editions'][0]['edition']}"
+        untouched = (self.copy / "reader.py").read_bytes()
+        for period in ({"from": "2025-2-01"}, {"from": "2025-01-01", "until": "2024-12-31"}, {}):
+            with self.subTest(period):
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.publisher_states(
+                    in_force=f"{period!r} if row.edition == {work['editions'][0]['edition']!r} else row.in_force"
+                )
+                self.assert_refused(f"publisher_period_invalid\t{name}")
+
+    def test_an_edition_listed_twice_stops_every_command(self):
+        work = self.facts["works"][0]
+        work["editions"].append(work["editions"][0])
+        self.save_facts()
+        finding = f"facts.json lists {work['work']} {work['editions'][0]['edition']} more than once"
+        self.assert_refused(finding)
+        self.assert_refused(finding, "build-package", self.folder / "package")
+
+    def test_a_misspelled_end_is_refused(self):
+        coverage = self.facts["works"][0]["coverage"]
+        coverage["untill"] = coverage.pop("until", "2025-12-31")
+        self.save_facts()
+        self.assert_refused("a period has 'from' and may have 'until'")
+
     def test_a_path_in_the_publishers_list_tells_files_with_one_name_apart(self):
         first, second = self.two_editions()
         folders = self.give_files_one_name()
@@ -279,14 +305,16 @@ class SourceTest(unittest.TestCase):
         self.assert_refused(finding, "build-package", self.folder / "package")
 
     def test_a_publisher_without_digests_passes_the_check_but_gets_no_package(self):
-        files = [edition["file"] for edition in held(self.facts)]
-        if len({Path(file["path"]).name for file in files}) < len(files):
-            self.skipTest("two files share a name, and only the publisher's digest or path tells them apart")
-        for file in files:
-            file["publisher_sha512"] = None
-        file = files[0]
+        paths = {}
+        for work in self.facts["works"]:
+            for edition in held({"works": [work]}):
+                edition["file"]["publisher_sha512"] = None
+                paths[work["work"], edition["edition"]] = edition["file"]["path"]
+        if len(set(paths.values())) < len(paths):
+            self.skipTest("two editions share one file")
+        file = held(self.facts)[0]["file"]
         self.save_facts()
-        self.publisher_states(sha512="None")
+        self.publisher_states(file=f"{paths!r}.get((row.work, row.edition))", sha512="None")
         result = self.run_source("check-inputs")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"ok\t{file['path']}\town digest only\n", result.stdout)

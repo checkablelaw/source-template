@@ -33,14 +33,13 @@ def load_facts(root):
         if work["work"] in seen:
             raise Stop(f"facts.json lists {work['work']} more than once; put all its editions in one entry")
         seen.add(work["work"])
-        for window in [work["coverage"]] + [edition["in_force"] for edition in work["editions"]]:
-            for date in window.values():
-                try:
-                    day(date)
-                except (TypeError, ValueError):
-                    raise Stop(f"facts.json, {work['work']}: {date!r} isn't a day written as YYYY-MM-DD") from None
-            if not overlap(window, window):
-                raise Stop(f"facts.json, {work['work']}: {window['from']} to {window['until']} ends before it starts")
+        editions = [edition["edition"] for edition in work["editions"]]
+        for edition in editions:
+            if editions.count(edition) > 1:
+                raise Stop(f"facts.json lists {work['work']} {edition} more than once")
+        for period in [work["coverage"]] + [edition["in_force"] for edition in work["editions"]]:
+            if period_problem(period):
+                raise Stop(f"facts.json, {work['work']}: {period_problem(period)}")
     for _, edition in held_editions(facts):
         stated = edition["file"]["publisher_sha512"]
         if stated is not None and not re.fullmatch("[0-9a-f]{128}", str(stated)):
@@ -52,6 +51,20 @@ def day(text):
     if datetime.date.fromisoformat(text).isoformat() != text:
         raise ValueError(text)
     return text
+
+
+def period_problem(period):
+    """What is wrong with a period, or None. Periods are compared as text, which only works for whole ISO dates."""
+    if "from" not in period or not set(period) <= {"from", "until"}:
+        return f"a period has 'from' and may have 'until', not {sorted(period)}"
+    for date in period.values():
+        try:
+            day(date)
+        except (TypeError, ValueError):
+            return f"{date!r} isn't a day written as YYYY-MM-DD"
+    if not overlap(period, period):
+        return f"{period['from']} to {period['until']} ends before it starts"
+    return None
 
 
 def overlap(a, b):
@@ -90,15 +103,21 @@ def check_inputs(root, facts):
     if set(lists) != manifests:
         return findings
     everything = [row for rows in lists.values() for row in rows]
+    ours = {work["work"] for work in facts["works"]}
+    invalid = [row for row in everything if row.work in ours and period_problem(row.in_force)]
+    if invalid:
+        return findings + [
+            ("publisher_period_invalid", f"{row.work} {row.edition}\t{period_problem(row.in_force)}") for row in invalid
+        ]
     for work in facts["works"]:
         listed = lists[work["publisher_manifest"]["path"]]
         for edition in work["editions"]:
             findings += check_edition(root, work["work"], edition, listed, everything, recorded)
-        ours = {edition["edition"] for edition in work["editions"]}
+        editions = {edition["edition"] for edition in work["editions"]}
         findings += [
             ("publisher_edition_left_out", f"{row.work} {row.edition}")
             for row in listed
-            if row.work == work["work"] and row.edition not in ours and overlap(row.in_force, work["coverage"])
+            if row.work == work["work"] and row.edition not in editions and overlap(row.in_force, work["coverage"])
         ]
     return findings
 
