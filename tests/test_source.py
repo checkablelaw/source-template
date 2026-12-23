@@ -71,8 +71,10 @@ class SourceTest(unittest.TestCase):
         self.facts = json.loads((self.copy / "facts.json").read_text(encoding="utf-8"))
 
     def run_source(self, *arguments):
+        # Python gives these two for the way a pattern is written, which says nothing about the Source.
+        quiet = ["-W", "ignore::SyntaxWarning", "-W", "ignore::FutureWarning"]
         return subprocess.run(
-            [sys.executable, "-B", "-W", "ignore::SyntaxWarning", str(self.copy / "source.py"), *map(str, arguments)],
+            [sys.executable, "-B", *quiet, str(self.copy / "source.py"), *map(str, arguments)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",
@@ -993,6 +995,27 @@ class SourceTest(unittest.TestCase):
         edition["file"]["publisher_sha512"] = hashlib.sha512(b"other bytes").hexdigest()
         self.save_facts()
         self.assert_refused(f"publisher_digest_mismatch\t{edition['file']['path']}")
+
+    def test_a_damaged_file_is_named_when_it_stops_the_reader(self):
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write("\n\ndef read(data):\n    raise LookupError\n\n\nread_publisher_list = read\n")
+        case = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))[0]
+        for path in (self.facts["works"][0]["publisher_manifest"]["path"], held(self.facts)[0]["file"]["path"]):
+            with self.subTest(path):
+                (self.copy / path).write_bytes(b"lost")
+                self.assert_refused(f"own_digest_mismatch\t{path}")
+                question = ["lookup", case["work"], case["article"], case["as_of"]]
+                self.assert_refused(f"own_digest_mismatch\t{path}", *question)
+                self.assert_refused(f"own_digest_mismatch\t{path}", "build-package", self.folder / "package")
+                (self.copy / path).write_bytes((ROOT / path).read_bytes())
+
+    def test_a_difference_with_the_publishers_list_is_named_when_a_reading_stops(self):
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write("\n\ndef read(data):\n    raise LookupError\n")
+        work, (edition, *_) = self.listed_editions()
+        edition["in_force"]["from"] = "1000-01-01"
+        self.save_facts()
+        self.assert_refused(f"in_force_differs_from_publisher_list\t{work['work']} {edition['edition']}")
 
     def test_a_file_that_differs_from_the_publishers_digest_is_named(self):
         file = held(self.facts)[0]["file"]

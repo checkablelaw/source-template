@@ -42,6 +42,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_a_file_it_cannot_read_in_full_gives_no_units(self):
         self.assert_unreadable("malformed_xml", ACT[: ACT.index(b"</act>")])
+        self.assert_unreadable("malformed_xml", ACT.replace(b"UTF-8", b"UTG-8"))
         self.assert_unreadable("not_examplia_xml", b"%PDF-1.4")
         self.assert_unreadable("no_articles", b'<act id="W" edition="E"><title>Empty</title></act>')
         self.assert_unreadable("unsupported_markup", b"<!DOCTYPE act><act/>")
@@ -85,6 +86,7 @@ class ReaderTest(unittest.TestCase):
         for data in (
             b"",
             b"a list in plain text",
+            b'<?xml version="1.0" encoding="TTF-8"?><editions work="W"/>',
             b'<editions work="W"><edition label="a" in-force="2023-01-01"/>',
             b'<editions><edition label="a" in-force="2023-01-01"/></editions>',
             b'<editions work="W"><edition in-force="2023-01-01"/></editions>',

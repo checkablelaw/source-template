@@ -178,8 +178,15 @@ def check_inputs(root, facts):
     manifests = {work["publisher_manifest"]["path"] for work in facts["works"]}
     used = manifests | {edition["file"]["path"] for _, edition in held_editions(facts)}
     findings += [("not_in_retrieval_record", path) for path in sorted(used - set(recorded))]
+    for _, edition in held_editions(facts):
+        path, stated = edition["file"]["path"], edition["file"]["publisher_sha512"]
+        if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
+            findings.append(("publisher_digest_mismatch", path))
+    # A reader can stop on a damaged file, and then nothing would name that file. So read nothing until all are intact.
+    if findings:
+        return findings
     lists = {}
-    for manifest in sorted(manifests & present):
+    for manifest in sorted(manifests):
         try:
             lists[manifest] = read_publisher_list((root / manifest).read_bytes())
         except Unreadable as error:
@@ -198,7 +205,7 @@ def check_inputs(root, facts):
     for work in facts["works"]:
         listed = lists[work["publisher_manifest"]["path"]]
         for edition in work["editions"]:
-            findings += check_edition(root, work["work"], edition, listed, everything, recorded)
+            findings += check_edition(work["work"], edition, listed, everything, recorded)
         editions = {edition["edition"] for edition in work["editions"]}
         findings += [
             ("publisher_edition_left_out", f"{row.work} {row.edition}")
@@ -212,20 +219,12 @@ def check_inputs(root, facts):
             for a, b in itertools.combinations([e for e in work["editions"] if "withdrawn" not in e], 2)
             if overlap(a["in_force"], b["in_force"], work["coverage"]) and overlap(a["shown"], b["shown"], askable)
         ]
-    # A reading can stop on a damaged file, its own or another one it uses, and then nothing would name that file.
-    if not DAMAGE & {code for code, _ in findings}:
-        for work, edition in held_editions(facts):
-            findings += check_reading(root, work["work"], edition["edition"], edition["file"]["path"])
+    # The same goes for a difference with the publisher's list, which can be why a reading stops.
+    if findings:
+        return findings
+    for work, edition in held_editions(facts):
+        findings += check_reading(root, work["work"], edition["edition"], edition["file"]["path"])
     return findings
-
-
-DAMAGE = {
-    "missing_file",
-    "not_in_retrieval_record",
-    "own_digest_mismatch",
-    "publisher_digest_mismatch",
-    "unlisted_file",
-}
 
 
 def names(listed_file, path):
@@ -234,8 +233,8 @@ def names(listed_file, path):
     return bool(parts) and PurePosixPath(path).parts[-len(parts) :] == parts
 
 
-def check_edition(root, work_id, edition, listed, everything, recorded):
-    """Compares an edition's days, file and digest with one row of the publisher's list, so rows can't be mixed up."""
+def check_edition(work_id, edition, listed, everything, recorded):
+    """Compares an edition's days, file name and digest with one row of the publisher's list, so rows can't mix."""
     name = f"{work_id} {edition['edition']}"
     rows = [row for row in listed if (row.work, row.edition) == (work_id, edition["edition"])]
     if edition.get("withdrawn", {}).get("how") == "removed_from_manifest":
@@ -257,8 +256,6 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
         findings.append(("file_ambiguous_in_publisher_list", path))
     if stated != row.sha512:
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
-    if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
-        findings.append(("publisher_digest_mismatch", path))
     return findings
 
 

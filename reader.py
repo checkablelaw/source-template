@@ -91,7 +91,7 @@ def read(data: bytes) -> Reading:
     parser.StartDoctypeDeclHandler = doctype
     try:
         parser.Parse(data, True)
-    except expat.ExpatError:
+    except (expat.ExpatError, LookupError):  # LookupError: an encoding Python doesn't know
         raise Unreadable("malformed_xml", parser.ErrorByteIndex) from None
     if not units:
         raise Unreadable("no_articles", 0)
@@ -129,6 +129,6 @@ def read_publisher_list(data: bytes) -> List[Listed]:
     parser.StartDoctypeDeclHandler = doctype
     try:
         parser.Parse(data, True)
-    except expat.ExpatError:
+    except (expat.ExpatError, LookupError):
         raise Unreadable("malformed_xml", parser.ErrorByteIndex) from None
     return rows
