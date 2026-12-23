@@ -335,10 +335,11 @@ def second_reading(data):
         parts, pattern = witness.parts(data), witness.ARTICLE
     except (Exception, SystemExit) as error:
         # The error's own text can quote the law.
-        at = error.__traceback__
-        while at.tb_next:
+        at, where = error.__traceback__, ""
+        while at:
+            file = Path(at.tb_frame.f_code.co_filename).resolve()
+            where = f"{file.name}:{at.tb_lineno}" if file.parent == ROOT else where
             at = at.tb_next
-        where = f"{Path(at.tb_frame.f_code.co_filename).name}:{at.tb_lineno}"
         raise Stop(f"witness.py stopped with {type(error).__name__} at {where}") from None
     if parts is None:
         return None
@@ -402,9 +403,9 @@ def labels_of(absent):
 
 
 def spelled(label):
-    """What a label says however it's written: 02, 2. and (2) all say 2."""
-    said = re.findall(r"\d+|[^\W\d_]+|[^\w\s.()\[\]-]", label.casefold())
-    return [str(int(word)) if word.isdecimal() else word for word in said] or [label]
+    """What a label says however it's written: 02, 2. and (2) all say 2. Inside it, 1.02 stays another than 1.2."""
+    said = " ".join(label.casefold().split()).strip(" .()[]-").lstrip("0")
+    return said or label
 
 
 def names_part(absent, part):
@@ -456,7 +457,8 @@ def places_to_check(data, units, parts, absent):
         return pieces
 
     def numbered(start, end, read, label):
-        word = re.compile(rb"(?<![0-9A-Za-z])" + re.escape(label.encode("utf-8")) + rb"(?![0-9A-Za-z])", re.I)
+        said = re.escape(spelled(label).encode("utf-8"))
+        word = re.compile(rb"(?<![0-9A-Za-z])0*" + said + rb"(?![0-9A-Za-z])", re.I)
         inside = [place for place in beside if start <= place[0] and place[1] <= end]
         return [place for place in inside if word.search(data, *place) and uncovered(data, *place, read)]
 
@@ -469,7 +471,8 @@ def places_to_check(data, units, parts, absent):
             if part.article is None and not part.no_law:
                 inside = [(start, end) for start, end in every_unit if part.start <= start and end <= part.end]
                 places += unread(part.start, part.end, inside)
-        return sorted(set(places + numbered(0, len(data), every_unit, absent["article"])))
+        # The heading of another article can name this one, so parts without law count inside articles too.
+        return sorted(set(places + numbered(0, len(data), [], absent["article"])))
     for article in same:
         whole = (article.start, article.end)
         paragraphs = [(u.start, u.end) for u in units if u.paragraph and whole[0] <= u.start and u.end <= whole[1]]
@@ -503,7 +506,7 @@ def unproven(data, units, every_absent, absent):
         return "each mention needs its own reason, in at least three words"
     elsewhere = {pair for other in every_absent if other is not absent for pair in given_reasons(other)}
     if elsewhere & set(given_reasons(absent)):
-        return "a mention repeats the place and reason of another entry; say why this article isn't there"
+        return "a mention repeats the place and reason of another entry; say why this article or paragraph isn't there"
     return None
 
 

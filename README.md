@@ -108,7 +108,7 @@ An entry only counts when nothing is left where the article could still be. Othe
 - text your reader left out, such as an annex: each annex that `witness.py` returns as its own part is a place of its own
 - for an article, any part inside another article that `witness.py` returns without a number, such as a list
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
-- markup, titles and other parts without law where the number occurs
+- markup, titles and other parts without law where the number occurs, for an article also inside other articles
 
 When you've read a place and the article isn't there, say so in the entry with the exact bytes, their SHA-256 and what they hold instead:
 
