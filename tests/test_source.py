@@ -61,6 +61,10 @@ def lantern():
     return data, units, (*units, *beside, LanternPart(*place(data, b"Art 2 cakes")), *markup)
 
 
+# A second reading of a register whose articles are numbered 7 or 7a.
+NUMBERED = SimpleNamespace(ARTICLE=re.compile("[0-9]+[a-z]*"))
+
+
 class SourceTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -398,7 +402,8 @@ class SourceTest(unittest.TestCase):
         _, _, data, units = next(row for row in self.outlined() if row[:2] == (case["work"], case["edition"]))
         article_99, article_98 = self.numbers_nobody_uses(data, units)
         proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
-        proven_before = [a for a in missing if source.unproven(data, units, missing, a) is None]
+        loose = source.loose_files(ROOT, self.facts)
+        proven_before = [a for a in missing if source.unproven(data, units, missing, a, loose) is None]
         missing += [self.accounted_for(data, units, absent) for absent in proven]
         no_number = "The annex that no register numbers"
         if not (source.witness and source.witness.ARTICLE.fullmatch(no_number)):
@@ -449,7 +454,13 @@ class SourceTest(unittest.TestCase):
         parts = source.second_reading(data)
         places = source.places_to_check(data, units, parts, absent) if parts else []
         mentions = [mention(data, place, f"{absent['article']} test reason {n}") for n, place in enumerate(places)]
+        mentions += self.loose_files_read(f"{absent['article']} test reason") if parts else []
         return {**absent, "mentions": mentions} if mentions else absent
+
+    def loose_files_read(self, reason):
+        """A mention for each recorded file that this Source ties to no edition."""
+        loose = source.loose_files(ROOT, self.facts).items()
+        return [{"file": path, "sha256": digest, "reason": f"{reason} for {path}"} for path, digest in loose]
 
     def second_reading_becomes(self, change):
         """Makes parts() return something else. The change is an expression over found, the parts, and data."""
@@ -656,10 +667,89 @@ class SourceTest(unittest.TestCase):
             (("1", "9"), [b"Art 1 of 9", b"loose text", *around]),
             (("2", "7"), [b"Art 2 cakes", b"[list seven]", *around]),
         ):
-            with self.subTest(absent):
+            with self.subTest(absent), mock.patch.object(source, "witness", NUMBERED):
                 absent = {"article": absent[0], "paragraph": absent[1]}
                 places = source.places_to_check(data, units, parts, absent)
                 self.assertEqual([data[slice(*place)] for place in places], wanted)
+
+    def test_a_label_that_can_hold_several_numbers_is_a_place(self):
+        data = b"Art A (1) Tea. (P) Cake.\nArt B Milk."
+        a, b = place(data, b"Art A (1) Tea. (P) Cake."), place(data, b"Art B Milk.")
+        first, second = place(data, b"(1) Tea."), place(data, b"(P) Cake.")
+        for label, paragraph, absent, wanted in (
+            ("7 and 8", "2", ("7", None), [b]),
+            ("7 and 8", "2", ("8", None), [b]),
+            ("5-9", "2", ("7", None), [b]),
+            ("5–9", "2", ("7", None), [b]),
+            ("5-9", "2", ("7", "1"), [b]),
+            ("5-9", "2", ("1", "3"), [b]),
+            ("Final article", "2", ("7", None), [b]),
+            ("7bis", "2", ("7", None), []),
+            ("7 A.", "2", ("7", None), []),
+            ("70", "2-4", ("7", None), []),
+            ("70", "2-4", ("1", "3"), [second]),
+            ("70", "2 and 3", ("1", "3"), [second]),
+            ("70", "2..4", ("1", "3"), [second]),
+            ("70", "1.2-1.4", ("1", "1.3"), [second]),
+            ("70", "2 a", ("1", "3"), []),
+            ("70", "1.2", ("1", "3"), []),
+            ("70", "(1)(b)", ("1", "3"), []),
+            ("70", "2-4", ("70", "3"), []),
+        ):
+            with self.subTest(f"{label}, {paragraph}, {absent}"), mock.patch.object(source, "witness", NUMBERED):
+                units = [LanternPart(*a, "1"), LanternPart(*first, "1", "1"), LanternPart(*second, "1", paragraph)]
+                units.append(LanternPart(*b, label))
+                markup = LanternPart(*place(data, b"Art A"), no_law=True)
+                absent = {"article": absent[0], "paragraph": absent[1]}
+                places = source.places_to_check(data, units, (*units, markup), absent)
+                # Article 70 has no paragraphs, so all of it is a place for one of its own.
+                self.assertEqual(places, [b] if absent["article"] == "70" else wanted)
+
+    def test_a_recorded_file_of_no_edition_leaves_every_absence_unproven(self):
+        work, edition, data, units = self.needs_second_reading()
+        article = self.numbers_nobody_uses(data, units)[0]
+        annex, path = b"Article seven. Seals sleep here.", "inputs/annex-of-a-test"
+        (self.copy / path).write_bytes(annex)
+        record = self.copy / "inputs/RETRIEVAL.tsv"
+        rows = record.read_text(encoding="utf-8").rstrip("\n") + "\n"
+        digest = hashlib.sha256(annex).hexdigest()
+        values = {"path": path, "bytes": str(len(annex)), "sha256": digest}
+        row = "\t".join(values.get(column, "-") for column in rows.splitlines()[0].split("\t")) + "\n"
+        record.write_text(rows + row, encoding="utf-8")
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        cases = [case for case in cases if case["outcome"] != "absent_in_edition"]
+        (self.copy / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
+        case = next((c for c in cases if (c["work"], c.get("edition")) == (work["work"], edition["edition"])), None)
+        if case is None:
+            self.skipTest("no case asks for the edition with a second reading")
+        whole_file = {"file": path, "sha256": digest, "reason": "the annex only tells where seals sleep"}
+        for name, mentions, finding in (
+            ("not accounted for", [], f"such as the whole file {path}"),
+            ("another digest", [{**whole_file, "sha256": "0" * 64}], "another SHA-256"),
+            ("a file that is no place", [whole_file, {**whole_file, "file": "inputs/none"}], "isn't one to check"),
+            ("accounted for", [whole_file], None),
+        ):
+            with self.subTest(name):
+                absent = self.accounted_for(data, units, {"article": article, "paragraph": None})
+                absent["mentions"] = absent.get("mentions", []) + mentions
+                stated = {"absent": [absent], "lines": source.outline(data, units)}
+                outlines = {work["work"]: {edition["edition"]: stated}}
+                (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+                result = self.run_source("check-inputs")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(finding or f"the whole file {path}", result.stdout)
+                self.assertEqual("absence not proven" in result.stdout, bool(finding))
+                result = self.run_source("lookup", work["work"], article, case["as_of"], *known(case))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outcome = "not_indexed" if finding else "absent_in_edition"
+                self.assertEqual(json.loads(result.stdout)["outcome"], outcome)
+                if self.why_no_package() is None:
+                    out = self.folder / name
+                    result = self.run_source("build-package", out)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    index = out / "editions" / work["work"] / f"{edition['edition']}.index.json"
+                    listed = [] if finding else [{"article": article, "paragraph": None}]
+                    self.assertEqual(json.loads(index.read_text(encoding="utf-8"))["absent"], listed)
 
     def test_a_title_with_the_number_is_a_place_however_it_is_written(self):
         for title, article, counts in (
@@ -718,21 +808,20 @@ class SourceTest(unittest.TestCase):
 
     def test_a_place_and_reason_repeated_for_another_article_prove_neither(self):
         data, units, parts = lantern()
-        register = SimpleNamespace(ARTICLE=re.compile("[0-9]+"))
 
         def entry(article, reason):
             absent = {"article": article, "paragraph": None}
             places = source.places_to_check(data, units, parts, absent)
             return {**absent, "mentions": [mention(data, at, f"{reason} {n}") for n, at in enumerate(places)]}
 
-        own = [entry("8", "holds no article 8"), entry("6", "holds no article 6")]
-        copied = [entry("8", "nobody read this"), entry("6", "Nobody  read THIS")]
-        with mock.patch.multiple(source, second_reading=lambda _: parts, witness=register):
-            self.assertEqual([source.unproven(data, units, own, absent) for absent in own], [None, None])
+        with mock.patch.multiple(source, second_reading=lambda _: parts, witness=NUMBERED):
+            own = [entry("8", "holds no article 8"), entry("6", "holds no article 6")]
+            copied = [entry("8", "nobody read this"), entry("6", "Nobody  read THIS")]
+            self.assertEqual([source.unproven(data, units, own, absent, {}) for absent in own], [None, None])
             for absent in copied:
-                self.assertIn("another entry", source.unproven(data, units, copied, absent))
+                self.assertIn("another entry", source.unproven(data, units, copied, absent, {}))
             annex = {"article": "9 annex", "paragraph": None}
-            self.assertIn("isn't an article number", source.unproven(data, units, [annex], annex))
+            self.assertIn("isn't an article number", source.unproven(data, units, [annex], annex, {}))
 
     def test_a_repeated_reason_counts_in_no_command_and_no_package(self):
         self.needs_second_reading()
@@ -764,7 +853,8 @@ class SourceTest(unittest.TestCase):
                     {
                         "article": article,
                         "paragraph": None,
-                        "mentions": [mention(data, at, reason(article, n)) for n, at in enumerate(places)],
+                        "mentions": [mention(data, at, reason(article, n)) for n, at in enumerate(places)]
+                        + self.loose_files_read(article),
                     }
                     for article in articles
                 ]
@@ -799,6 +889,7 @@ class SourceTest(unittest.TestCase):
         if len(gaps) < 2 or gaps[0][1] - gaps[0][0] < 2:
             self.skipTest("this edition has too little beside its articles")
         good = [mention(data, gap, f"test reason {n}") for n, gap in enumerate(gaps)]
+        good += self.loose_files_read("test reason")
         lines = source.outline(data, units)
         elsewhere = {**good[0], "at": [units[0].start, units[0].end], "reason": "yet another reason"}
 
@@ -827,7 +918,7 @@ class SourceTest(unittest.TestCase):
                     self.assertEqual("absence not proven" in result.stdout, bool(finding))
                     if not finding:
                         read_these = ", ".join(f"{start} to {end}" for start, end in gaps)
-                        self.assertIn(f"entry 1 in 'absent', bytes {read_these}\n", result.stdout)
+                        self.assertIn(f"entry 1 in 'absent', bytes {read_these}", result.stdout)
         for mentions in (
             None,
             {},
@@ -839,6 +930,9 @@ class SourceTest(unittest.TestCase):
             [{**good[0], "reason": " "}],
             [{**good[0], "reviewed": True}],
             [{"at": good[0]["at"], "reason": "no digest given"}],
+            [{**good[0], "file": "inputs/annex"}],
+            [{"file": ["inputs/annex"], "sha256": good[0]["sha256"], "reason": "not a path"}],
+            [{"sha256": good[0]["sha256"], "reason": "no place given"}],
         ):
             with self.subTest(mentions):
                 state(mentions)
