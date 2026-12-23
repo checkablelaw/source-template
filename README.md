@@ -68,7 +68,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list. Remove `witness.py` and `tests/test_witness.py` for now: every command except `build-package` works without them.
-6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says.
+6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails the tests until step 8, because one reading can't prove an absence.
 7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
 8. Write your own `witness.py` and its test, as [Read each file twice](#read-each-file-twice) says.
 9. Run the check, the tests and `build-package` again, then replace this README.
@@ -191,7 +191,7 @@ There is no command or form to submit a Source. Open an issue in [checkablelaw/.
 
 Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake that both readings make can still pass. Without a case or an outline, nothing checks `repealed`, and nothing ever checks `path` and `parents`. Someone else has to check your answers against the publisher, and also:
 
-- whether `witness.py` really takes another route than `reader.py`
+- whether `witness.py` takes another route than `reader.py`
 - whether each part with `no_law` holds nothing anyone could ask about
 - whether the reason in each mention is true for the bytes it points at
 
