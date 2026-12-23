@@ -112,23 +112,64 @@ An entry only counts when nothing is left where the article could still be. Othe
 
 The search for a number ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. State an absence in the spelling the file uses.
 
-When you've read a place and the article isn't there, say so in the entry with the exact bytes, their SHA-256 and what they hold instead:
+`mentions` is where you state that you read such a place and that the article isn't in it. Take this file, in which article 1 is bytes 0 to 21 and the annex is bytes 22 to 47:
+
+```text
+Article 1
+Tea is hot.
+Annex
+Cups hold 7 ounces.
+```
+
+The reader finds article 1 and leaves the annex out, so article 7 could still be in the annex. Read it, then write down the exact bytes, their SHA-256 and what they hold instead:
 
 ```json
 "absent": [{"article": "7", "paragraph": null, "mentions": [
-  {"at": [710, 768], "sha256": "<64 digits>", "reason": "the annex lists lamp sizes and has no article 7"}
+  {"at": [22, 47], "sha256": "594199a3348275aeeca1ffa982c79bf426b155e004ca8404f9af7d45b45e06af",
+   "reason": "the annex gives a cup size and has no article 7"}
 ]}]
 ```
 
-Give every place its own mention and its own reason. When two entries point at the same place, each says why its own article isn't there: a copied reason proves neither. Don't quote a protected text in the reason. This gives the SHA-256 of the bytes: `dd bs=1 skip=710 count=58 if=<file> 2>/dev/null | shasum -a 256`. A place that changed, is missing or doesn't belong there leaves the absence unproven. No check can tell whether a reason is true, so `check-inputs` prints `absence rests on your reasons` with the entry and the bytes a reviewer has to read.
+`mentions` stays in your repository: the package only says that article 7 is absent.
+
+Give every place its own mention and its own reason. When two entries point at the same place, each says why its own article isn't there: a copied reason proves neither. Don't quote a protected text in the reason. This gives the SHA-256 of the bytes: `dd bs=1 skip=22 count=25 if=<file> 2>/dev/null | shasum -a 256`, where `count` is the end minus the start. A place that changed, is missing or doesn't belong there leaves the absence unproven. No check can tell whether a reason is true, so `check-inputs` prints `absence rests on your reasons` with the entry and the bytes a reviewer has to read.
 
 ### Read each file twice
 
-`build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
+A reader that ends an article one byte early, or skips one, gives no error: the package holds a cut-off text or lacks the article. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
+
+`witness.py` needs three things: the class `Part`, the pattern `ARTICLE` and the function `parts(data)`. For the file with the annex above, a list made by hand is enough:
+
+```python
+import hashlib
+import re
+from typing import NamedTuple, Optional
+
+
+class Part(NamedTuple):
+    start: int
+    end: int
+    article: Optional[str] = None
+    paragraph: Optional[str] = None
+    no_law: bool = False
+
+
+ARTICLE = re.compile("[0-9]+")
+BY_HAND = {
+    # SHA-256 of the file: article 1, then the annex
+    "20ec454c81b89111ab083d51043b997c73106e0a41d17f0951cc24b3d8279921": [Part(0, 21, "1"), Part(22, 47)],
+}
+
+
+def parts(data):
+    return BY_HAND.get(hashlib.sha256(data).hexdigest())
+```
+
+For more or longer files, write a second parser. The `witness.py` in this template is one.
 
 `parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what an article number looks like. Return `None` for a file without a second route.
 
-The second reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
+A second script doesn't prove by itself that the reading is independent. It only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
 
 ### The edition a file names
 
