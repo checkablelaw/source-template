@@ -153,8 +153,10 @@ def check_inputs(root, facts):
     try:
         with open(root / "inputs/RETRIEVAL.tsv", encoding="utf-8", newline="") as rows:
             recorded = {row["path"]: row for row in csv.DictReader(rows, delimiter="\t")}
-    except UnicodeError as error:
+    except (UnicodeError, csv.Error) as error:
         raise Stop(f"inputs/RETRIEVAL.tsv: {error}") from None
+    except KeyError as error:
+        raise Stop(f"inputs/RETRIEVAL.tsv: the first line has no column {error}") from None
     present = {p.relative_to(root).as_posix() for p in (root / "inputs").rglob("*") if not p.is_dir()}
     findings += [("unlisted_file", path) for path in sorted(present - OUR_RECORDS - set(recorded))]
     findings += [("missing_file", path) for path in sorted(set(recorded) - present)]

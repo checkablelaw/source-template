@@ -134,7 +134,7 @@ Give an edition `"held": false` while no question can reach it, for instance bec
 
 Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. It doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
+`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. An edition with `removed_from_manifest` has no row to compare. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
 
 If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
 

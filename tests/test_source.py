@@ -264,14 +264,19 @@ class SourceTest(unittest.TestCase):
             self.assertFalse(repr(text[:-1])[1:-1] in result.stdout, "a finding prints the text of a case")
 
     def test_a_record_in_another_encoding_is_named(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
-        for name in ("facts.json", "outline.json", "cases.json", "inputs/RETRIEVAL.tsv"):
-            with self.subTest(name):
-                good = (self.copy / name).read_bytes()
-                (self.copy / name).write_bytes(good.decode("utf-8").encode("utf-16"))
-                self.assert_refused(f"{name}: ", "build-package", self.folder / "package")
-                (self.copy / name).write_bytes(good)
+        for name in ("facts.json", "outline.json", "inputs/RETRIEVAL.tsv", "cases.json"):
+            good = (self.copy / name).read_bytes()
+            # Without a byte order mark, UTF-16 can pass for UTF-8 with a NUL after each letter.
+            for encoding in ("utf-16", "utf-16-le"):
+                with self.subTest(f"{name} {encoding}"):
+                    command = ["check-inputs"]
+                    if name == "cases.json":
+                        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+                            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+                        command = ["build-package", self.folder / "package"]
+                    (self.copy / name).write_bytes(good.decode("utf-8").encode(encoding))
+                    self.assert_refused(f"{name}: ", *command)
+            (self.copy / name).write_bytes(good)
 
     def test_a_moved_start_or_end_differs_from_the_outline_without_any_case(self):
         (self.copy / "cases.json").write_text("[]", encoding="utf-8")
