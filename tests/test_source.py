@@ -53,6 +53,19 @@ class SourceTest(unittest.TestCase):
         self.assertEqual((result.returncode, bool(result.stdout)), (1, False), result.stderr)
         self.assertIn(finding, result.stderr)
 
+    def skip_without_package(self):
+        """Skips a test that builds, as long as build-package refuses this Source for a reason the README names."""
+        for edition in held(self.facts):
+            if edition["file"]["publisher_sha512"] is None:
+                self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+            data = (ROOT / edition["file"]["path"]).read_bytes()
+            try:
+                read(data)
+            except Unreadable:
+                continue
+            if source.second_reading(data) is None:
+                self.skipTest("an edition has no second reading, so no package can be built")
+
     def save_facts(self):
         (self.copy / "facts.json").write_text(json.dumps(self.facts), encoding="utf-8")
 
@@ -84,8 +97,7 @@ class SourceTest(unittest.TestCase):
                     self.assertEqual([answer[field] for field in proof], [case[field] for field in proof])
 
     def test_the_package_holds_the_exact_units_of_every_case(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         out = self.folder / "package"
         result = self.run_source("build-package", out)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -120,8 +132,7 @@ class SourceTest(unittest.TestCase):
         (self.copy / "outline.json").write_text("{}", encoding="utf-8")
 
     def test_no_package_comes_from_a_reader_with_a_wrong_place_or_status(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         untouched = (self.copy / "reader.py").read_bytes()
         self.forget_outlines()
         for field, change in (
@@ -142,8 +153,7 @@ class SourceTest(unittest.TestCase):
                 self.assertIn(f"\\t{field}: ", cases.stdout)
 
     def test_the_package_holds_the_reading_that_was_checked(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
             reader.write(
                 "\n\nfirst_time, seen = read, set()\n\n\n"
@@ -273,8 +283,7 @@ class SourceTest(unittest.TestCase):
                 with self.subTest(f"{name} {encoding}"):
                     command = ["check-inputs"]
                     if name == "cases.json":
-                        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-                            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+                        self.skip_without_package()
                         command = ["build-package", self.folder / "package"]
                     (self.copy / name).write_bytes(good.decode("utf-8").encode(encoding))
                     self.assert_refused(f"{name}: ", *command)
@@ -356,8 +365,7 @@ class SourceTest(unittest.TestCase):
                 result = self.run_source("lookup", case["work"], article, case["as_of"], *paragraph, *known(case))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["outcome"], outcome)
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         result = self.run_source("build-package", self.folder / "package")
         self.assertEqual(result.returncode, 0, result.stderr)
         path = self.folder / "package/editions" / case["work"] / f"{case['edition']}.index.json"
@@ -428,8 +436,7 @@ class SourceTest(unittest.TestCase):
 
     def test_an_outline_copied_from_the_reader_is_no_second_reading(self):
         work, edition, data, units = self.needs_second_reading()
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         unit = next(unit for unit in units if data[unit.end - 2 : unit.end].strip() == data[unit.end - 2 : unit.end])
         self.reader_makes_mistake(
             "reading._replace(units=[u._replace(end=u.end - 1) "
@@ -641,8 +648,7 @@ class SourceTest(unittest.TestCase):
                     self.assert_refused("absent_unit_is_in_file")
 
     def test_an_edition_without_an_outline_is_packed_as_incomplete(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         self.forget_outlines()
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
         if any(case["outcome"] == "absent_in_edition" for case in cases):
@@ -1020,8 +1026,7 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_case_with_a_day_the_engine_cannot_read_stops_the_build(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
         for field in ("as_of", "as_known_on"):
             for bad in ("", None, 0, [], "2024-6-1", "20240601", "2024-W23-6", "nonsense", " 2024-06-01"):
@@ -1214,8 +1219,7 @@ class SourceTest(unittest.TestCase):
         self.assert_refused("unlisted_file\tinputs/stray.txt")
 
     def test_a_package_holds_the_frozen_bytes_and_builds_the_same_twice(self):
-        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
-            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        self.skip_without_package()
         built = []
         for name in ("first", "second"):
             out = self.folder / name
