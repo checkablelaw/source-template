@@ -382,7 +382,7 @@ class SourceTest(unittest.TestCase):
         outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
         missing = outlines[case["work"]][case["edition"]]["absent"]
         _, _, data, units = next(row for row in self.outlined() if row[:2] == (case["work"], case["edition"]))
-        article_99, article_98 = self.numbers_nobody_uses(units)
+        article_99, article_98 = self.numbers_nobody_uses(data, units)
         proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
         proven_before = [a for a in missing if source.unproven(data, units, missing, a) is None]
         missing += [self.accounted_for(data, units, absent) for absent in proven]
@@ -408,9 +408,12 @@ class SourceTest(unittest.TestCase):
         expected = [{"article": a["article"], "paragraph": a["paragraph"]} for a in proven_before] + proven
         self.assertEqual((index["complete"], index["absent"]), (False, expected))
 
-    def numbers_nobody_uses(self, units):
-        """Two article numbers that look like this register's own and aren't in the edition."""
-        used = {source.spelled(unit.article) for unit in units}
+    def numbers_nobody_uses(self, data, units):
+        """Two article numbers that look like this register's own and aren't in a case or either reading."""
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        named = {case["article"] for case in cases} | {unit.article for unit in units}
+        named |= {part.article for part in source.second_reading(data) or [] if part.article}
+        used = {source.spelled(article) for article in named}
         numbered = {unit.article for unit in units if re.search("[0-9]", unit.article)}
         shapes = sorted({re.sub("[0-9]+", "\0", article, count=1) for article in numbered})
         tries = itertools.chain(range(9001, 9999), range(1, 9001))
@@ -627,6 +630,25 @@ class SourceTest(unittest.TestCase):
                 places = source.places_to_check(data, units, parts, absent)
                 self.assertEqual([data[slice(*place)] for place in places], wanted)
 
+    def test_a_title_with_the_number_is_a_place_however_it_is_written(self):
+        for title, article, counts in (
+            ("Article 7", "7", True),
+            ("Article 107", "7", False),
+            ("Article 70", "7", False),
+            ("ARTICLE IV", "iv", True),
+            ("Article 7Α", "7Α", True),
+            ("Article 7Б", "7б", True),
+            ("Article 7 a", "7a", True),
+            ("Article 7a", "7 A", True),
+            ("Articles 3 and 4", "4", True),
+            ("Articles 3 and 4", "3a", False),
+        ):
+            with self.subTest(f"{title}, {article}"):
+                data = title.encode("utf-8")
+                parts = [LanternPart(0, len(data), no_law=True)]
+                places = source.places_to_check(data, [], parts, {"article": article, "paragraph": None})
+                self.assertEqual(places, [(0, len(data))] if counts else [])
+
     def test_text_between_the_parts_inside_a_part_is_unaccounted(self):
         parts = [LanternPart(0, 11), LanternPart(0, 3), LanternPart(8, 11)]
         self.assertEqual(source.unaccounted(b"one two  six", parts), [(4, 7), (11, 12)])
@@ -639,6 +661,9 @@ class SourceTest(unittest.TestCase):
         dotted, dotted_again = (
             [row._replace(article="1.02") if row.article == "2" else row for row in rows] for rows in (units, parts)
         )
+        lettered, lettered_again = (
+            [row._replace(article="2a") if row.article == "2" else row for row in rows] for rows in (units, parts)
+        )
         for name, read_once, read_again, absent, finding in (
             ("nothing wrong", units, parts, ("8", None), None),
             ("another article number", [units[0]._replace(article="3"), *units[1:]], parts, None, "unit_differs"),
@@ -650,6 +675,8 @@ class SourceTest(unittest.TestCase):
             ("an absent paragraph only the second reading has", units[::2], parts, ("1", "1"), "absent_unit_in"),
             ("another spelling of an article", units, parts, ("02.", None), "absent_unit_in"),
             ("another spelling of a paragraph", units, parts, ("1", "(01)"), "absent_unit_in"),
+            ("another paragraph of the same article", units, parts, ("1", "2"), None),
+            ("a space before the letter", lettered, lettered_again, ("2 A", None), "absent_unit_in"),
             ("a number with a letter", units, parts, ("2a", None), None),
             ("a number with a star", units, parts, ("2*", None), None),
         ):
@@ -693,7 +720,7 @@ class SourceTest(unittest.TestCase):
             self.skipTest("no found case in an edition with a second reading")
         units = read(data).units
         parts = [part._replace(no_law=False) for part in source.second_reading(data)]
-        articles = self.numbers_nobody_uses(units)
+        articles = self.numbers_nobody_uses(data, units)
         places = source.places_to_check(data, units, parts, {"article": articles[0], "paragraph": None})
         if not places:
             self.skipTest("this edition has nothing beside its articles")
@@ -725,6 +752,7 @@ class SourceTest(unittest.TestCase):
                     out = self.folder / name
                     result = self.run_source("build-package", out)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.count("absence not proven"), 0 if proven else 2)
                     path = out / "editions" / case["work"] / f"{case['edition']}.index.json"
                     listed = [{"article": article, "paragraph": None} for article in articles] if proven else []
                     self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["absent"], listed)
@@ -734,7 +762,7 @@ class SourceTest(unittest.TestCase):
         (self.copy / "cases.json").write_text("[]", encoding="utf-8")
         # Whatever this file holds beside its articles now counts as text the reader left out.
         self.second_reading_becomes("[p._replace(no_law=False) for p in found]")
-        article = self.numbers_nobody_uses(units)[0]
+        article = self.numbers_nobody_uses(data, units)[0]
         parts = [part._replace(no_law=False) for part in source.second_reading(data)]
         gaps = source.places_to_check(data, units, parts, {"article": article, "paragraph": None})
         gaps.sort(key=lambda gap: gap[0] - gap[1])

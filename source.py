@@ -403,9 +403,9 @@ def labels_of(absent):
 
 
 def spelled(label):
-    """What a label says however it's written: 02, 2. and (2) all say 2. Inside it, 1.02 stays another than 1.2."""
+    """What a label says however it's written: 02, 2. and (2) all say 2, and 2 A says 2a. But 1.02 isn't 1.2."""
     said = " ".join(label.casefold().split()).strip(" .()[]-").lstrip("0")
-    return said or label
+    return re.sub(r"(?<=\d) (?=[^\W\d_])", "", said) or label
 
 
 def names_part(absent, part):
@@ -457,10 +457,15 @@ def places_to_check(data, units, parts, absent):
         return pieces
 
     def numbered(start, end, read, label):
-        said = re.escape(spelled(label).encode("utf-8"))
-        word = re.compile(rb"(?<![0-9A-Za-z])0*" + said + rb"(?![0-9A-Za-z])", re.I)
+        words = re.sub(r"(?<=\d)(?=[^\W\d_])", " ", spelled(label)).split()
+        word = re.compile(r"(?<![0-9A-Za-z])0*" + r"\s*".join(map(re.escape, words)) + r"(?![0-9A-Za-z])")
+
+        def named(place):
+            # As text, because bytes have no upper and lower case outside ASCII.
+            return word.search(data[slice(*place)].decode("utf-8", "replace").casefold())
+
         inside = [place for place in beside if start <= place[0] and place[1] <= end]
-        return [place for place in inside if word.search(data, *place) and uncovered(data, *place, read)]
+        return [place for place in inside if named(place) and uncovered(data, *place, read)]
 
     every_unit = [(unit.start, unit.end) for unit in units]
     places = unread(0, len(data), every_unit)
