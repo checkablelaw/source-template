@@ -53,11 +53,11 @@ def place(data, text):
 
 def lantern():
     """An invented file with its units and the parts of a second reading. Text in brackets is a list nobody divided."""
-    data = b"Title 7\nArt 1 of 9 (1) Tea. loose text\nArt 2 cakes [list seven]\nAnnex I.Annex II."
+    data = b"Title 07\nArt 1 of 9 (1) Tea. loose text\nArt 2 cakes [list seven]\nAnnex I.Annex II."
     first, second = place(data, b"Art 1 of 9 (1) Tea. loose text"), place(data, b"Art 2 cakes [list seven]")
     units = [LanternPart(*first, "1"), LanternPart(*place(data, b"(1) Tea."), "1", "1"), LanternPart(*second, "2")]
     beside = [LanternPart(*place(data, text)) for text in (b"loose text", b"[list seven]", b"Annex I.", b"Annex II.")]
-    markup = [LanternPart(*place(data, text), no_law=True) for text in (b"Title 7", b"Art 1 of 9")]
+    markup = [LanternPart(*place(data, text), no_law=True) for text in (b"Title 07", b"Art 1 of 9")]
     return data, units, (*units, *beside, LanternPart(*place(data, b"Art 2 cakes")), *markup)
 
 
@@ -615,9 +615,9 @@ class SourceTest(unittest.TestCase):
         around = [b"Annex I.", b"Annex II."]
         for absent, wanted in (
             (("8", None), [b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
-            (("7", None), [b"Title 7", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
+            (("7", None), [b"Title 07", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
             (("9", None), [b"Art 1 of 9", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
-            (("007", None), [b"Title 7", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
+            (("007", None), [b"Title 07", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
             (("1", "7"), [b"loose text", *around]),
             (("1", "9"), [b"Art 1 of 9", b"loose text", *around]),
             (("2", "7"), [b"Art 2 cakes", b"[list seven]", *around]),
