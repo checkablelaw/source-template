@@ -23,6 +23,8 @@ pub use scan::Part;
 
 use conf::Settings;
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// One article, or one paragraph of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +97,16 @@ pub struct Readers {
     pub parts: Box<ReadParts>,
     /// Who makes the second reading, for whoever has to judge how independent it is.
     pub second: String,
+    described: Rc<RefCell<Described>>,
+}
+
+/// What the readings that `reader.conf` describes were told to look for. Empty for a reading that
+/// something else makes.
+#[derive(Default)]
+struct Described {
+    repealed: Option<String>,
+    /// The names in `second.no_law` that no file read so far has.
+    unmet: Option<Vec<String>>,
 }
 
 impl Readers {
@@ -104,7 +116,10 @@ impl Readers {
         let [edition, list, parts] = settings
             .programs
             .map(|command| command.filter(|_| programs));
+        let described = Rc::new(RefCell::new(Described::default()));
+        let (first, second) = (described.clone(), described.clone());
         Readers {
+            described,
             second: match &parts {
                 Some(command) => format!("'{}'", command.join(" ")),
                 None => "the core's own tag scan".into(),
@@ -113,7 +128,10 @@ impl Readers {
                 (Some(command), _) => {
                     Box::new(move |data| answer::edition(&program::ask(&command, "edition", data)?))
                 }
-                (None, Some(mapping)) => Box::new(move |data| Ok(mapping.read(data))),
+                (None, Some(mapping)) => Box::new(move |data| {
+                    first.borrow_mut().repealed = mapping.repealed_value();
+                    Ok(mapping.read(data))
+                }),
                 _ => Box::new(|_| Err("reader.conf doesn't say how to read an edition".into())),
             },
             list: match (list, settings.list) {
@@ -130,6 +148,9 @@ impl Readers {
                     Box::new(move |data| answer::parts(&program::ask(&command, "parts", data)?))
                 }
                 (None, Some(scan)) => Box::new(move |data| {
+                    let mut described = second.borrow_mut();
+                    let unmet = described.unmet.get_or_insert_with(|| scan.no_law.clone());
+                    unmet.retain(|name| !scan::occurs(data, name));
                     let parts = scan.parts(data);
                     parts
                         .map(Some)

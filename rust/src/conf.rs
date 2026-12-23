@@ -21,25 +21,13 @@ impl Conf {
                 .map(|(key, value)| (key.trim(), value.trim()))
                 .filter(|(key, value)| !key.is_empty() && !value.is_empty())
                 .ok_or(format!("line {number} isn't 'key = value'"))?;
-            let names = match key {
-                "other" | "list.other" | "edition.program" | "list.program" | "parts.program" => "",
-                // The value after the attribute may hold a comma of its own.
-                "repealed" => match value.split_once(' ') {
-                    Some((_, value)) if value.trim_start().starts_with(',') => ",",
-                    Some((attribute, _)) => attribute,
-                    None => value,
-                },
-                // An article number can be written as 5,1.
-                "article.looks_like" if !value.contains(", ") && !value.contains(" ,") => "",
-                _ => value,
-            };
-            let comment = value.split_whitespace().any(|word| word.starts_with('#'));
-            if comment && !key.ends_with(".program") {
+            if value.contains('#') && !key.ends_with(".program") {
                 return Err(format!("'{key}': put a comment on a line of its own"));
             }
-            if names.contains(',') {
+            if let Some(wrong) = names(key, value).into_iter().find(|name| !is_name(name)) {
                 return Err(format!(
-                    "'{key}' takes no comma. Put a space between names, and '|' between alternatives"
+                    "'{key}': '{wrong}' isn't a name. Put a space between names, a comma only between the elements \
+                     in 'other', and '|' only between the places of a number"
                 ));
             }
             if lines.insert(key.into(), value.into()).is_some() {
@@ -60,6 +48,49 @@ impl Conf {
     pub fn words(&mut self, key: &str) -> Vec<String> {
         let line = self.take(key).unwrap_or_default();
         line.split_whitespace().map(str::to_string).collect()
+    }
+}
+
+/// Everything in a line that has to be the name of an element or attribute.
+fn names<'a>(key: &str, value: &'a str) -> Vec<&'a str> {
+    let place = |place: &'a str| -> Vec<&'a str> {
+        let (above, last) = place.rsplit_once('/').unzip();
+        let last = last.unwrap_or(place);
+        let above = above.into_iter().flat_map(|above| above.split('/'));
+        above
+            .chain([last.strip_prefix('@').unwrap_or(last)])
+            .collect()
+    };
+    match key {
+        "format" | "edition.program" | "list.program" | "parts.program" => Vec::new(),
+        // An article number can be written as 5,1.
+        "article.looks_like" if value.contains(", ") || value.contains(" ,") => vec![","],
+        "article.looks_like" => Vec::new(),
+        // The value after the attribute may hold a comma of its own.
+        "repealed" => match value.split_once(' ') {
+            Some((_, value)) if value.trim_start().starts_with(',') => vec![","],
+            Some((attribute, _)) => place(attribute),
+            None => place(value),
+        },
+        "other" | "list.other" => value.split(',').flat_map(str::split_whitespace).collect(),
+        "work" | "edition" | "path" | "list.work" | "list.edition" | "list.from" | "list.until"
+        | "list.file" | "list.sha512" => place(value),
+        _ if key.ends_with(".number") => value.split('|').map(str::trim).flat_map(place).collect(),
+        _ => value.split_whitespace().collect(),
+    }
+}
+
+/// Whether an element or attribute in a file the core can read could have this name.
+fn is_name(name: &str) -> bool {
+    let whole = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+    };
+    match name.split_once(':') {
+        Some((space, name)) => whole(space) && whole(name),
+        None => whole(name),
     }
 }
 

@@ -1,5 +1,6 @@
 //! An invented Source made on the spot, so these tests hold whatever this repository's own Source is.
 
+use crate::command::command;
 use crate::conf::Settings;
 use crate::digest::sha256;
 use crate::json::Value;
@@ -67,7 +68,10 @@ impl Default for Tide {
 
 struct Built {
     problem: String,
+    /// What `check-inputs` says.
     lines: String,
+    /// What `build-package` prints.
+    printed: String,
     outcome: String,
     index: Option<Value>,
 }
@@ -182,15 +186,16 @@ impl Tide {
                 .unwrap()
         });
         let index = fs::read(out.join("editions/TIDE/A.index.json"));
+        fs::write(root.join("reader.conf"), &self.conf).unwrap();
+        let run = |arguments: &[&str]| {
+            let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+            command(&root, &arguments, |_| {}).unwrap_or_default()
+        };
+        let again = root.join("again");
         let built = Built {
             problem,
-            lines: if clean {
-                [source.describe().unwrap(), source.absences().unwrap()]
-                    .concat()
-                    .join("\n")
-            } else {
-                String::new()
-            },
+            lines: run(&["check-inputs"]),
+            printed: run(&["build-package", again.to_str().unwrap()]),
             outcome: answer.map_or("refused".into(), |answer| {
                 answer.get("outcome").unwrap().text().unwrap().into()
             }),
@@ -451,6 +456,116 @@ fn a_comment_behind_a_line_is_refused() {
 }
 
 #[test]
+fn text_that_cannot_be_a_name_is_refused() {
+    for (right, wrong) in [
+        ("second.no_law = title", "second.no_law = title // annex"),
+        ("second.no_law = title", "second.no_law = title; annex"),
+        ("second.no_law = title", "second.no_law = title (annex)"),
+        ("second.no_law = title", "second.no_law = title: annex"),
+        ("second.no_law = title", "second.no_law = title | annex"),
+        ("second.no_law = title", "second.no_law = title# annex"),
+        ("root = act", "root = act\n    skip = quote; note"),
+        ("root = act", "root = act;"),
+        (
+            "article = article in act",
+            "article = article in act // part",
+        ),
+        ("title in act,", "title in act; note in act,"),
+        ("list.until = @until", "list.until = @until;"),
+        ("article.number = @number", "article.number = @number;"),
+        ("@repealed yes", "@repealed: yes"),
+        ("@repealed yes", "@repealed yes# gone law"),
+    ] {
+        assert!(CONF.contains(right), "{right}");
+        let conf = CONF.replacen(right, wrong, 1);
+        assert!(Settings::new(&conf).is_err(), "{wrong}");
+    }
+    for (right, other) in [
+        (
+            "second.no_law = title",
+            "second.no_law = meta-data x.y dc:title _h1 Kop",
+        ),
+        ("root = act", "root = dc:act"),
+        (
+            "article.number = @number",
+            "article.number = kop/nr | kop/@dc:label|@n",
+        ),
+        ("list.until = @until", "list.until = metadata/eind_datum"),
+        ("@repealed yes", "@dc:status gone-2024"),
+    ] {
+        assert!(CONF.contains(right), "{right}");
+        let conf = CONF.replacen(right, other, 1);
+        assert_eq!(Settings::new(&conf).err(), None, "{other}");
+    }
+}
+
+#[test]
+fn loose_words_behind_a_name_never_make_an_article_absent() {
+    let annex = "<annex>Article seven: seals sleep here.</annex>";
+    let with = |names: &str| {
+        let tide = Tide::with(annex);
+        let paragraph = "<para number='1'>Old.</para>";
+        Tide {
+            law: tide.law.replace("<p>An <i>old</i> tide.</p>", paragraph),
+            conf: CONF.replace("no_law = title", &format!("no_law = {names}")),
+            ..tide
+        }
+        .build()
+    };
+    let right = with("title");
+    assert_eq!((&*right.problem, &*right.outcome), ("", "not_indexed"));
+    let loose = with("title the annex stays open");
+    assert_eq!(
+        (&*loose.outcome, &*loose.absent()),
+        ("refused", "no package")
+    );
+    for word in ["the", "stays", "open"] {
+        let named = format!("no_law_name_in_no_file\treader.conf\t'{word}'");
+        assert!(loose.problem.contains(&named), "{}", loose.problem);
+    }
+    assert!(!loose.problem.contains("'annex'") && !loose.problem.contains("'title'"));
+}
+
+#[test]
+fn loose_text_behind_a_repealed_value_never_makes_repealed_law_valid() {
+    let with = |rule: &str, status: &str| {
+        let law = Tide::default().law;
+        Tide {
+            law: law.replace("repealed='yes'", &format!("repealed='{status}'")),
+            conf: CONF.replace("@repealed yes", rule),
+            ..Tide::default()
+        }
+        .build()
+    };
+    for rule in [
+        "@repealed yes // gone law",
+        "@repealed yes gone law",
+        "@repealed yes;",
+        "@repealed = yes",
+        "@repealed \"yes\"",
+        "@repealed yes | gone",
+    ] {
+        let built = with(rule, "yes");
+        let code = built.problem.split('\t').next();
+        assert_eq!(code, Some("repealed_value_in_no_file"), "{rule}");
+        assert!(built.index.is_none(), "{rule}");
+    }
+    for value in ["yes", "gone, in part", "no longer in force"] {
+        let built = with(&format!("@repealed {value}"), value);
+        assert_eq!(built.problem, "", "{value}");
+        let index = built.index.unwrap();
+        let last = index.get("units").unwrap().array().unwrap().last().unwrap();
+        assert_eq!(last.get("repealed"), Some(&Value::Bool(true)), "{value}");
+    }
+    let own_reader = Tide {
+        conf: CONF.replace("@repealed yes", "@repealed yes gone law"),
+        ..Tide::default()
+    }
+    .build_with(Some(Box::new(|_| {})));
+    assert_eq!(own_reader.problem, "");
+}
+
+#[test]
 fn a_source_where_nothing_is_repealed_says_so() {
     let says = |conf: String| {
         let built = Tide {
@@ -459,10 +574,13 @@ fn a_source_where_nothing_is_repealed_says_so() {
         }
         .build();
         assert_eq!(built.problem, "");
-        built.lines.contains("nothing is marked as repealed")
+        let line = "nothing is marked as repealed";
+        let printed = built.printed.contains(line);
+        assert_eq!(built.lines.contains(line), printed, "{}", built.printed);
+        printed
     };
     assert!(!says(CONF.into()));
-    for wrong in ["@repeald yes", "@repealed Yes", "@repealed = yes"] {
+    for wrong in ["@repeald yes", "@repealed Yes"] {
         assert!(says(CONF.replace("@repealed yes", wrong)), "{wrong}");
     }
     assert!(!says(CONF.replace("repealed = @repealed yes", "")));
@@ -781,7 +899,7 @@ impl Dated {
             let paragraph = paragraph(label);
             files.push((
                 format!("inputs/{label}.xml"),
-                format!("<act id='TIDE' edition='{label}'><article number='1'>{paragraph}</article></act>"),
+                format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1'>{paragraph}</article></act>"),
             ));
             editions.push(format!(
                 r#"{{"edition": "{label}", "in_force": {{"from": "{from}"{until}}}, "shown": {shown},

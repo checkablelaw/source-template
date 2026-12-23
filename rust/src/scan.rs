@@ -53,6 +53,18 @@ pub fn elements(data: &[u8]) -> Option<HashSet<(usize, usize)>> {
     (open.is_empty() && !found.is_empty()).then_some(found)
 }
 
+/// Whether an element with this name is in the file.
+pub fn occurs(data: &[u8], name: &str) -> bool {
+    let mut at = 0;
+    while let Some(Some((start, end))) = markup_at(data, at) {
+        if name_in(&data[start..end]) == name.as_bytes() {
+            return true;
+        }
+        at = end;
+    }
+    false
+}
+
 /// The next markup from `at`, as `Some(None)` at the end of the file and `None` when it's unclosed.
 #[allow(clippy::option_option)]
 fn markup_at(data: &[u8], at: usize) -> Option<Option<(usize, usize)>> {

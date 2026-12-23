@@ -802,7 +802,54 @@ impl Source {
         for (work, edition, file) in self.held() {
             findings.extend(self.check_reading(work, edition, &file.path)?);
         }
+        let described = self.readers.described.borrow();
+        for name in described.unmet.iter().flatten() {
+            let detail = format!(
+                "reader.conf\t'{name}' in second.no_law is no element in any file. Take it out, because a loose \
+                 word can also be the name of a part with law"
+            );
+            findings.push(("no_law_name_in_no_file", detail));
+        }
+        // One plain word can be right in a law without repealed articles. More than that can be a
+        // remark, and then every repealed article would pass for valid.
+        let plain = |value: &str| {
+            value
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_".contains(c))
+        };
+        let value = described.repealed.as_ref().filter(|value| !plain(value));
+        if let Some(value) = value
+            && self.marks_nothing()?
+        {
+            let detail = format!(
+                "reader.conf\tno article or paragraph has '{value}', which 'repealed' takes as the whole value. \
+                 Correct it, or leave 'repealed' out until a file has it"
+            );
+            findings.push(("repealed_value_in_no_file", detail));
+        }
         Ok(findings)
+    }
+
+    /// Whether the files give a repeal status and never say repealed.
+    fn marks_nothing(&self) -> Result<bool, String> {
+        let mut statuses = HashSet::new();
+        for (_, _, file) in self.held() {
+            if let Ok(reading) = self.reading(&*self.file(&file.path)?)? {
+                statuses.extend(reading.units.iter().map(|unit| unit.repealed));
+            }
+        }
+        Ok(statuses.contains(&Some(false)) && !statuses.contains(&Some(true)))
+    }
+
+    /// Asks to check a source in which nothing is repealed.
+    pub fn unmarked(&self) -> Result<Vec<String>, String> {
+        let line = "nothing is marked as repealed\tcheck in the files that this is right, because a misspelt \
+                    attribute or value gives the same";
+        Ok(self
+            .marks_nothing()?
+            .then(|| line.into())
+            .into_iter()
+            .collect())
     }
 
     /// Compares the edition a file names with `facts.json`, and what the reader made of the file
@@ -1257,11 +1304,7 @@ impl Source {
     /// What `check-inputs` prints about each file.
     pub fn describe(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
-        let mut statuses = HashSet::new();
         for (_, _, file) in self.held() {
-            if let Ok(reading) = self.reading(&*self.file(&file.path)?)? {
-                statuses.extend(reading.units.iter().map(|unit| unit.repealed));
-            }
             let vouched = match file.publisher_sha512 {
                 Some(_) => "own and publisher digest",
                 None => "own digest only",
@@ -1301,13 +1344,6 @@ impl Source {
                 }
             };
             lines.push(format!("ok\t{}\t{vouched}\t{named}", file.path));
-        }
-        if statuses.contains(&Some(false)) && !statuses.contains(&Some(true)) {
-            lines.push(
-                "nothing is marked as repealed\tcheck in the files that this is right, because a misspelt \
-                 attribute or value gives the same"
-                    .into(),
-            );
         }
         for (path, _) in self.loose()? {
             lines.push(format!(

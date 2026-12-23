@@ -22,7 +22,7 @@ Run it in the Source's folder.
   read edition|list|parts [<file>]
       print what reader.conf makes of one file, or of standard input, without any check";
 
-enum Failure {
+pub enum Failure {
     Usage(String),
     Source(String),
 }
@@ -31,7 +31,7 @@ enum Failure {
 /// own only changes how a file is read and never what is checked.
 pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let done = command(&arguments, own).and_then(|answer| {
+    let done = command(Path::new("."), &arguments, own).and_then(|answer| {
         let written = std::io::stdout().write_all(format!("{answer}\n").as_bytes());
         written.map_err(|error| Failure::Source(format!("standard output: {error}")))
     });
@@ -48,7 +48,11 @@ pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
     }
 }
 
-fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<String, Failure> {
+pub fn command(
+    root: &Path,
+    arguments: &[String],
+    own: impl FnOnce(&mut Readers),
+) -> Result<String, Failure> {
     let usage = |problem: &str| Failure::Usage(problem.into());
     let (command, arguments) = arguments.split_first().ok_or(usage("Give a command."))?;
     if matches!(command.as_str(), "help" | "--help" | "-h") {
@@ -74,9 +78,9 @@ fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<Strin
             .ok_or(usage(&format!("{argument} needs a value.")))?;
         *option = Some(value.as_str());
     }
-    let root = Path::new(".");
     let settings = || {
-        let text = std::fs::read_to_string("reader.conf").map_err(|error| error.to_string());
+        let text = std::fs::read_to_string(root.join("reader.conf"));
+        let text = text.map_err(|error| error.to_string());
         let settings = text.and_then(|text| Settings::new(&text));
         settings.map_err(|problem| Failure::Source(format!("reader.conf: {problem}")))
     };
@@ -93,8 +97,9 @@ fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<Strin
             let source = source(Box::new(own))?;
             let check = || {
                 source.require_clean_inputs()?;
-                let found = [source.describe()?, source.days()?, source.absences()?];
-                Ok(lines(found.concat()))
+                let found = [source.describe()?, source.unmarked()?];
+                let rests = [source.days()?, source.absences()?];
+                Ok(lines([found, rests].concat().concat()))
             };
             check().map_err(Failure::Source)
         }
@@ -117,8 +122,9 @@ fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<Strin
             let build = || {
                 source.build_package(Path::new(out))?;
                 let built = format!("built {} in {out}", source.name()?);
-                let found = [vec![built], source.days()?, source.absences()?];
-                Ok(lines(found.concat()))
+                let found = [vec![built], source.unmarked()?];
+                let rests = [source.days()?, source.absences()?];
+                Ok(lines([found, rests].concat().concat()))
             };
             build().map_err(Failure::Source)
         }

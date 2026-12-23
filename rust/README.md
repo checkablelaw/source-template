@@ -26,7 +26,7 @@ You need Python only for a reader written in Python.
 
 ## Describe a format in `reader.conf`
 
-Each line is `key = value`. A comment starts with `#` and has a line of its own. The example's own [`reader.conf`](../reader.conf) describes Examplia's XML. A key that doesn't exist, or half a description, stops every command.
+Each line is `key = value`. A comment starts with `#` and has a line of its own. The example's own [`reader.conf`](../reader.conf) describes Examplia's XML. A key that doesn't exist, or half a description, stops every command. So does text such as `//` or `title;` where the name of an element or attribute belongs.
 
 | Key | Meaning |
 | --- | --- |
@@ -36,12 +36,12 @@ Each line is `key = value`. A comment starts with `#` and has a line of its own.
 | `article`, `paragraph` | The element, and the elements it may stand directly in: `para in article` |
 | `article.number`, `paragraph.number` | Where the number is. `a \| b` takes the first that isn't empty |
 | `path` | An attribute with a unique path. Without it, the path is made from the numbers |
-| `repealed` | An attribute and the value that means repealed: `@status gone`. Leave it out when the file doesn't say, and the status is `null` |
+| `repealed` | An attribute and the value that means repealed: `@status gone`. Everything after the attribute is the value, without quotes: `@status gone, in part`. Leave the line out when the file doesn't say, and the status is `null` |
 | `skip` | Elements to pass over, such as quoted law |
 | `other` | Every other element that may occur, as `title in act`, or `any` |
 | `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.sha512`, `list.other` | The same for the publisher's list of editions. This only works for a list about one law, named once outside the rows. For a list that names the law in each row, name a program in `list.program` or write that reader in Rust |
 | `second.article`, `second.article.number`, `second.paragraph`, `second.paragraph.number` | The second reading, described again |
-| `second.no_law` | Elements nobody could ask about, such as a title, and an element that only holds an article's or paragraph's number |
+| `second.no_law` | Elements nobody could ask about, such as a title, and an element that only holds an article's or paragraph's number. Each name has to occur in a file your reader can read |
 | `second.skip` | Elements whose articles belong to another text |
 | `article.looks_like` | What the number of one article looks like: `9` is digits, `a` is small letters or none, anything else is itself. `9a \| 9:9a` allows two shapes. Nothing else can be stated absent. Don't give a shape that fits a range, such as `9-9` when `5-9` means five articles |
 
@@ -139,7 +139,9 @@ No check knows whether a reason in a mention is true. `check-inputs` therefore p
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
-- The core can't tell a misspelt attribute or value in `repealed` from a law without repealed articles. `check-inputs` prints `nothing is marked as repealed` for both. When the law has a repealed article or paragraph, add a case for it: `build-package` refuses when the two differ.
+- The core can't tell a misspelt attribute or value in `repealed` from a law without repealed articles. `check-inputs` and `build-package` print `nothing is marked as repealed` for both. When the law has a repealed article or paragraph, add a case for it: `build-package` refuses when the two differ.
+- A value in `repealed` that isn't one plain word, such as `gone, in part`, is refused until an article or paragraph has it. The core can't tell it from a value with a remark behind it.
+- A wrong name in `second.no_law` that does occur in a file isn't noticed. With `title annex`, an article that stands in an annex can be stated absent.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
 - In the BWB register, `repealed` can't be `null`, because the BWB marks each repeal.
 - The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.

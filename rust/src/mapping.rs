@@ -89,6 +89,11 @@ impl Mapping {
         }))
     }
 
+    /// The value that means repealed.
+    pub fn repealed_value(&self) -> Option<String> {
+        self.repealed.as_ref().map(|(_, value)| value.clone())
+    }
+
     /// Every article and paragraph, or why the file can't be read in full.
     pub fn read(&self, data: &[u8]) -> Result<Reading, Unreadable> {
         if !data.starts_with(b"<") {
