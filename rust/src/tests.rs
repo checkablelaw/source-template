@@ -674,12 +674,17 @@ struct Dated {
     list: Vec<(&'static str, &'static str, Option<&'static str>)>,
     editions: Vec<(&'static str, &'static str)>,
     coverage: (&'static str, &'static str),
+    open_end: &'static str,
     cases: Vec<(&'static str, Option<&'static str>, &'static str)>,
 }
 
+const SINCE: &str = r#"{"from": "2011-01-01"}"#;
+const STATED: &str = r#""open_end": {"statement": "The register states the end of every edition that has ended.",
+    "source": "the register's manual", "checked_on": "2024-12-31"},"#;
+
 impl Dated {
-    /// The problem that stops the package.
-    fn build(&self) -> Result<(), String> {
+    /// The problem that stops the package, or what `check-inputs` says about its days.
+    fn build(&self) -> Result<String, String> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("checkable-source-dated-{}-{number}", std::process::id());
@@ -719,9 +724,9 @@ impl Dated {
             fs::write(root.join(path), text).unwrap();
         }
         fs::write(root.join("inputs/RETRIEVAL.tsv"), record).unwrap();
-        let (from, until) = self.coverage;
+        let ((from, until), open_end) = (self.coverage, self.open_end);
         let facts = format!(
-            r#"{{"package": {{"name": "tide", "version": "1"}}, "register": "TIDES", "works": [{{"work": "TIDE",
+            r#"{{"package": {{"name": "tide", "version": "1"}}, "register": "TIDES", "works": [{{"work": "TIDE", {open_end}
             "publisher_manifest": {{"path": "inputs/list.xml", "generated_at": "2025-01-01T12:00:00+00:00"}},
             "coverage": {{"from": "{from}", "until": "{until}"}}, "editions": [{}]}}]}}"#,
             editions.join(", ")
@@ -745,10 +750,19 @@ impl Dated {
         fs::write(root.join("outline.json"), "{}").unwrap();
         let mut settings = Settings::new(CONF).unwrap();
         let shapes = std::mem::take(&mut settings.numbers);
-        let built = Source::load(&root, Readers::new(settings, true), shapes)
-            .and_then(|source| source.build_package(&root.join("package")));
+        let built = Source::load(&root, Readers::new(settings, true), shapes).and_then(|source| {
+            source.build_package(&root.join("package"))?;
+            Ok(source.days()?.join("\n"))
+        });
         fs::remove_dir_all(&root).unwrap();
         built
+    }
+
+    fn code(&self) -> String {
+        match self.build() {
+            Ok(_) => "built".into(),
+            Err(problem) => problem.split('\t').next().unwrap().into(),
+        }
     }
 }
 
@@ -762,6 +776,7 @@ fn a_case_is_asked_as_known_on_its_own_day() {
             ("B", r#"{"from": "2024-07-01"}"#),
         ],
         coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
         cases: vec![
             ("2024-05-01", Some("2024-06-30"), "A"),
             ("2024-05-01", None, "B"),
@@ -769,7 +784,7 @@ fn a_case_is_asked_as_known_on_its_own_day() {
             ("2024-05-01", Some("2024-03-01"), "A"),
         ],
     };
-    assert_eq!(law.build(), Ok(()));
+    assert_eq!(law.build(), Ok(String::new()));
     let swapped = Dated {
         cases: vec![
             ("2024-05-01", Some("2024-06-30"), "B"),
@@ -779,4 +794,195 @@ fn a_case_is_asked_as_known_on_its_own_day() {
     };
     let problem = swapped.build().unwrap_err();
     assert_eq!(problem.matches("edition: ").count(), 2, "{problem}");
+}
+
+#[test]
+fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_it() {
+    let (a, b, c) = ("2011-11-22", "2018-07-01", "2022-05-28");
+    let all = vec![("A", a, None), ("B", b, None), ("C", c, None)];
+    let one = |list: &[_], label: &'static str, day, until, open_end| Dated {
+        list: list.to_vec(),
+        editions: vec![(label, SINCE)],
+        coverage: (day, until),
+        open_end,
+        cases: vec![(day, None, label)],
+    };
+    let today = "2025-01-01";
+    for (name, law, code) in [
+        (
+            "short list, own day",
+            one(&all[..1], "A", a, a, ""),
+            "built",
+        ),
+        (
+            "short list, the day after",
+            one(&all[..1], "A", a, "2011-11-23", ""),
+            "end_not_stated",
+        ),
+        (
+            "short list, until today",
+            one(&all[..1], "A", a, today, ""),
+            "end_not_stated",
+        ),
+        (
+            "short list, a later day only",
+            one(&all[..1], "A", "2019-01-01", "2019-01-01", ""),
+            "end_not_stated",
+        ),
+        (
+            "full list, first on its own day",
+            one(&all, "A", a, a, ""),
+            "built",
+        ),
+        (
+            "full list, second on its own day",
+            one(&all, "B", b, b, ""),
+            "built",
+        ),
+        (
+            "full list, third on its own day",
+            one(&all, "C", c, c, ""),
+            "built",
+        ),
+        (
+            "full list, first until the second",
+            one(&all, "A", a, "2018-06-30", ""),
+            "end_not_stated",
+        ),
+        (
+            "full list, second a day longer",
+            one(&all, "B", b, "2018-07-02", ""),
+            "publisher_edition_left_out",
+        ),
+        (
+            "explained, the only edition",
+            one(&all[..1], "A", a, today, STATED),
+            "built",
+        ),
+        (
+            "explained, after the list was made",
+            one(&all[..1], "A", a, "2025-01-02", STATED),
+            "end_not_stated",
+        ),
+        (
+            "explained, but the list goes on",
+            one(&all, "A", a, "2018-06-30", STATED),
+            "open_end_contradicted",
+        ),
+        (
+            "explained, so the first still counts",
+            one(&all, "B", b, b, STATED),
+            "publisher_edition_left_out",
+        ),
+        (
+            "explained, with a next one announced",
+            one(
+                &[("A", a, None), ("B", "2025-07-01", None)],
+                "A",
+                a,
+                today,
+                STATED,
+            ),
+            "built",
+        ),
+        (
+            "an end the publisher states",
+            one(
+                &[("A", a, Some("2018-06-30")), ("B", b, None)],
+                "A",
+                a,
+                "2018-06-30",
+                "",
+            ),
+            "built",
+        ),
+        (
+            "a short list with an end, a day longer",
+            one(
+                &[("A", a, Some("2018-06-30"))],
+                "A",
+                a,
+                "2018-07-01",
+                STATED,
+            ),
+            "day_without_edition",
+        ),
+        (
+            "a day before the first edition",
+            Dated {
+                coverage: ("2011-11-21", a),
+                ..one(&all[..1], "A", a, a, "")
+            },
+            "day_without_edition",
+        ),
+        (
+            "an end of 9999-12-31 the publisher states",
+            one(&[("A", a, Some("9999-12-31"))], "A", a, "2026-12-31", ""),
+            "built",
+        ),
+        (
+            "another edition from the same day",
+            one(&[("A", b, None), ("B", b, None)], "B", b, b, ""),
+            "publisher_edition_left_out",
+        ),
+        (
+            "another edition with an end that holds the day",
+            one(
+                &[("A", a, Some("2020-01-01")), ("B", b, None)],
+                "B",
+                b,
+                b,
+                "",
+            ),
+            "publisher_edition_left_out",
+        ),
+    ] {
+        assert_eq!(law.code(), code, "{name}: {:?}", law.build());
+    }
+
+    let replaced = Dated {
+        list: vec![("A", a, None), ("B", b, None)],
+        editions: vec![
+            ("A", r#"{"from": "2011-11-22", "until": "2023-12-31"}"#),
+            ("B", r#"{"from": "2024-01-01"}"#),
+        ],
+        coverage: (b, today),
+        open_end: STATED,
+        cases: vec![(b, Some("2023-12-31"), "A"), (b, None, "B")],
+    };
+    assert_eq!(replaced.code(), "built", "{:?}", replaced.build());
+
+    let lines = one(&all, "B", b, b, "").build().unwrap();
+    assert!(
+        lines.contains("TIDE A\tlisted from 2011-11-22 without an end"),
+        "{lines}"
+    );
+    let lines = one(&all[..1], "A", a, today, STATED).build().unwrap();
+    assert!(
+        lines.contains("The register states the end of every edition"),
+        "{lines}"
+    );
+}
+
+#[test]
+fn what_the_publisher_says_about_an_open_end_has_a_source_and_a_day() {
+    for open_end in [
+        r#""open_end": true,"#,
+        r#""open_end": {"statement": "It ends when it ends."},"#,
+        r#""open_end": {"statement": " ", "source": "manual", "checked_on": "2024-12-31"},"#,
+        r#""open_end": {"statement": "Yes.", "source": "manual", "checked_on": "last week"},"#,
+    ] {
+        let law = Dated {
+            list: vec![("A", "2024-01-01", None)],
+            editions: vec![("A", SINCE)],
+            coverage: ("2024-01-01", "2024-12-31"),
+            open_end,
+            cases: vec![("2024-01-01", None, "A")],
+        };
+        let problem = law.build().unwrap_err();
+        assert!(
+            problem.starts_with("facts.json, TIDE: 'open_end'"),
+            "{open_end}: {problem}"
+        );
+    }
 }

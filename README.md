@@ -27,10 +27,11 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
+   days rest on the publisher's word	EX-LANTERN 2025-01-01	in force after 2025-01-01: The register lists every edition and states the last day of each one that has ended. (inputs/PROVENANCE.md, checked on 2026-12-22)
    absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words, such as bytes 171 to 203
    ```
 
-   The last line asks a person to look: article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+   The last two lines ask a person to look. The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
 
 3. Look up article 2(1) on a day in 2024.
 
@@ -81,7 +82,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 1. Replace the folder `inputs/EX-LANTERN/` with the publisher's files, unchanged, and the publisher's own list of editions.
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
-3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
+3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`. Remove `open_end`, unless [your publisher explains an edition without an end date](#editions-without-an-end-date).
 4. Rewrite `inputs/PROVENANCE.md` for your files and `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `not read` for a file your reader should read, `core read edition <file>` gives the reason and the byte.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
@@ -214,11 +215,20 @@ Give an edition `"held": false` while no question can reach it, for instance bec
 
 ### Editions without an end date
 
-Some publishers state when a consolidation starts, but not when it ends. CELLAR, the EU's repository, is one. Two such editions are both in force on every later day, so `check-inputs` refuses them in one Source. Don't fill in an end date yourself: that another consolidation exists doesn't say when this one stopped.
+Some publishers state when an edition starts, but not when it ends. Then only its first day is proven, and `check-inputs` refuses a longer `coverage` as `end_not_stated`. Don't fill in an end date yourself: that another edition exists doesn't say when this one stopped.
 
-Give each consolidation a Source of its own, with a publisher's list of only that consolidation, and let `coverage` run from and until the date the publisher gives it. A question about that day gets its text, and any other day gets `outside_coverage`.
+What you can do depends on what the publisher says about its list:
 
-With such a short list, a wider `coverage` gives wrong answers without a warning. A consolidation of 2011 with `coverage` until today answers a question about 2019, even when the publisher has another one of 2018. With the full list, `check-inputs` refuses that as `publisher_edition_left_out`. It then also refuses each later consolidation on its own day, because the earlier ones have no end there either.
+- When it says nothing, only the first day counts. CELLAR, the EU's repository, gives each consolidation a date and no end. Give each consolidation a Source of its own, with the publisher's full list, only that edition in `facts.json`, and `coverage` from and until its date. That day gets its text, and any other day gets `outside_coverage`. For each earlier edition without an end, `check-inputs` prints `end not known`, because it may still have been in force.
+- When it says that an edition without an end is still in force, quote that for the law in `facts.json`, with its source and the day you checked it:
+
+  ```json
+  "open_end": {"statement": "<what the publisher says>", "source": "<where it says so>", "checked_on": "2026-12-22"}
+  ```
+
+  `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on the publisher's word`. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless `shown` keeps the two apart.
+
+The core can't see that a list is incomplete, so freeze the publisher's whole list. An end date the publisher does state counts as it is, `9999-12-31` included. A day in `coverage` on which no edition was in force is refused as `day_without_edition`.
 
 ### Two digests
 
@@ -274,6 +284,7 @@ A package that builds doesn't make a Source Verified. It shows that your files a
 - whether each part with `no_law` holds nothing anyone could ask about
 - whether `article.looks_like` fits only the number of one article
 - whether the reason in each mention is true for the bytes or the file it points at
+- whether the publisher says what `open_end` quotes, and whether its list is complete
 
 ## Licence
 

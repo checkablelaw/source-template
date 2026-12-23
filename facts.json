@@ -32,6 +32,11 @@
         "from": "2022-01-01",
         "until": "2025-12-31"
       },
+      "open_end": {
+        "statement": "The register lists every edition and states the last day of each one that has ended.",
+        "source": "inputs/PROVENANCE.md",
+        "checked_on": "2026-12-22"
+      },
       "editions": [
         {
           "edition": "2022-01-01",

@@ -172,8 +172,18 @@ def main():
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(starter, filter="data")
         (starter / "python_reader.py").write_bytes((ROOT / "python/python_reader.py").read_bytes())
-        # Every package holds this page, and only its wording changed since.
-        (starter / "inputs/PROVENANCE.md").write_bytes((ROOT / "inputs/PROVENANCE.md").read_bytes())
+        # Every package holds this page and these facts. Since then the page got other words, and the facts say why the
+        # 2025 edition counts after its first day.
+        for name in ("inputs/PROVENANCE.md", "facts.json"):
+            (starter / name).write_bytes((ROOT / name).read_bytes())
+        # The starter's tests let a third edition begin before the list was made, while the two before it state no end.
+        # The core refuses such a list, so here the third is only announced.
+        tests = starter / "tests/test_source.py"
+        text = tests.read_text(encoding="utf-8")
+        for quoted in ('{"from": "2031-01-01"}', "'2031-01-01'}}"):
+            assert quoted in text
+            text = text.replace(quoted, quoted.replace("2031-01-01", "2031-07-01"))
+        tests.write_text(text, encoding="utf-8")
         (starter / "reader.conf").write_text(CONF, encoding="utf-8")
         sys.path[:0] = [str(starter), str(starter / "tests")]
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"

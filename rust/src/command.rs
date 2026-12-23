@@ -93,7 +93,8 @@ fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<Strin
             let source = source(Box::new(own))?;
             let check = || {
                 source.require_clean_inputs()?;
-                Ok(lines([source.describe()?, source.absences()?].concat()))
+                let found = [source.describe()?, source.days()?, source.absences()?];
+                Ok(lines(found.concat()))
             };
             check().map_err(Failure::Source)
         }
@@ -116,7 +117,8 @@ fn command(arguments: &[String], own: impl FnOnce(&mut Readers)) -> Result<Strin
             let build = || {
                 source.build_package(Path::new(out))?;
                 let built = format!("built {} in {out}", source.name()?);
-                Ok(lines([vec![built], source.absences()?].concat()))
+                let found = [vec![built], source.days()?, source.absences()?];
+                Ok(lines(found.concat()))
             };
             build().map_err(Failure::Source)
         }

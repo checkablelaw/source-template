@@ -2,7 +2,7 @@
 
 use crate::absence::{Evidence, compare, ordered, silent_words, unproven};
 use crate::answer::{unit_json, unreadable_json};
-use crate::date::{Instant, amsterdam_day, end_of_day, instant, is_day};
+use crate::date::{Instant, amsterdam_day, end_of_day, instant, is_day, next_day};
 use crate::digest::{sha256, sha512};
 use crate::json::{Value, object};
 use crate::scan::{Part, elements};
@@ -59,7 +59,81 @@ struct Work {
     generated_at: Instant,
     coverage: Period,
     live_from: Option<Instant>,
+    /// What the publisher says an edition without an end means, with the source and the day it was
+    /// checked.
+    open_end: Option<String>,
     editions: Vec<Edition>,
+}
+
+impl Work {
+    fn made_on(&self) -> String {
+        amsterdam_day(self.generated_at)
+    }
+
+    /// Whether the only day it covers is the first day of one of its editions.
+    fn covers_one_first_day(&self) -> bool {
+        let day = &self.coverage.from;
+        let starts = |edition: &Edition| !edition.withdrawn && edition.in_force.from == *day;
+        self.coverage.end() == day && self.editions.iter().any(starts)
+    }
+
+    /// Whether the publisher lists an edition that began earlier, and nothing says if it was still
+    /// in force on the one day this covers.
+    fn leaves_open(&self, row: &Listed) -> bool {
+        let earlier = row.until.is_none() && row.from < self.coverage.from;
+        earlier && self.open_end.is_none() && self.covers_one_first_day()
+    }
+
+    fn lists(&self, row: &Listed) -> bool {
+        self.editions.iter().any(|own| own.label == row.edition)
+    }
+
+    /// The first day it covers on which no edition is in force. The Engine stops on such a day.
+    fn day_without_edition(&self) -> Option<String> {
+        let mut day = self.coverage.from.clone();
+        loop {
+            let on = self.editions.iter().filter(|e| e.in_force.holds(&day));
+            let Some(end) = on.map(|edition| edition.in_force.end()).max() else {
+                return Some(day);
+            };
+            if end >= self.coverage.end() {
+                return None;
+            }
+            day = next_day(end)?;
+        }
+    }
+
+    /// Whether it covers days after the first of an edition without an end.
+    fn passes_first_day(&self, edition: &Edition) -> bool {
+        let open = edition.in_force.until.is_none();
+        open && self.coverage.end() > edition.in_force.from.as_str()
+    }
+
+    /// Why nothing proves that an edition without an end was in force on every day this covers.
+    fn open_end_problem(&self, edition: &Edition, listed: &[&Listed]) -> Option<Finding> {
+        if !self.passes_first_day(edition) {
+            return None;
+        }
+        let from = &edition.in_force.from;
+        let name = format!("{} {}", self.id, edition.label);
+        let made_on = self.made_on();
+        if self.open_end.is_none() {
+            let why = "the publisher states no end, so only its first day is proven";
+            return Some(("end_not_stated", format!("{name}\t{from}: {why}")));
+        }
+        if self.coverage.end() > made_on.as_str() {
+            let why = "the publisher made its list on that day, so nothing later is proven";
+            return Some(("end_not_stated", format!("{name}\t{made_on}: {why}")));
+        }
+        let replaces = |row: &&&Listed| {
+            let own = self.editions.iter().find(|own| own.label == row.edition);
+            let apart = own.is_some_and(|own| !own.shown.overlaps(&[&edition.shown]));
+            row.work == self.id && row.from > *from && row.from <= made_on && !apart
+        };
+        let later = listed.iter().find(replaces)?;
+        let why = format!("{} began on {}", later.edition, later.from);
+        Some(("open_end_contradicted", format!("{name}\t{why}")))
+    }
 }
 
 struct Edition {
@@ -283,6 +357,16 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     })
 }
 
+fn load_open_end(stated: &Value) -> Option<String> {
+    let text = |key| {
+        let text = stated.get(key)?.text()?;
+        (!text.trim().is_empty()).then_some(text)
+    };
+    let (statement, source) = (text("statement")?, text("source")?);
+    let day = text("checked_on").filter(|day| is_day(day))?;
+    (stated.object()?.len() == 3).then(|| format!("{statement} ({source}, checked on {day})"))
+}
+
 fn load_work(stated: &Value) -> Result<Work, String> {
     let id = need_name(stated, "work", "facts.json")?;
     let place = format!("facts.json, {id}");
@@ -315,6 +399,13 @@ fn load_work(stated: &Value) -> Result<Work, String> {
         live_from: match start {
             Some(_) => Some(time(stated, "register_live_from", &place)?),
             None => None,
+        },
+        open_end: match stated.get("open_end") {
+            None => None,
+            Some(open_end) => Some(load_open_end(open_end).ok_or(format!(
+                "{place}: 'open_end' isn't {{\"statement\": \"...\", \"source\": \"...\", \"checked_on\": \
+                 \"YYYY-MM-DD\"}}"
+            ))?),
         },
         editions,
         id,
@@ -674,16 +765,18 @@ impl Source {
                 ));
             }
             for row in listed.iter().filter(|row| row.work == work.id) {
-                let known = work
-                    .editions
-                    .iter()
-                    .any(|edition| edition.label == row.edition);
-                if !known && in_force(row).overlaps(&[&work.coverage]) {
+                let covered = in_force(row).overlaps(&[&work.coverage]);
+                if !work.lists(row) && covered && !work.leaves_open(row) {
                     let name = format!("{} {}", row.work, row.edition);
                     findings.push(("publisher_edition_left_out", name));
                 }
             }
-            let made_on = amsterdam_day(work.generated_at);
+            if let Some(day) = work.day_without_edition() {
+                findings.push(("day_without_edition", format!("{}\t{day}", work.id)));
+            }
+            let open = |edition| work.open_end_problem(edition, &listed);
+            findings.extend(work.editions.iter().filter_map(open));
+            let made_on = work.made_on();
             let askable = Period {
                 from: "1996-01-01".to_string().min(made_on.clone()),
                 until: Some(made_on),
@@ -1252,6 +1345,36 @@ impl Source {
         Ok(lines)
     }
 
+    /// Names the days that rest on what the publisher says about an edition without an end, and the
+    /// earlier editions that may still have been in force.
+    pub fn days(&self) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        for work in &self.works {
+            for edition in work.editions.iter().filter(|e| work.passes_first_day(e)) {
+                lines.push(format!(
+                    "days rest on the publisher's word\t{} {}\tin force after {}: {}",
+                    work.id,
+                    edition.label,
+                    edition.in_force.from,
+                    work.open_end.as_deref().unwrap_or_default()
+                ));
+            }
+            let Ok(list) = (self.readers.list)(&self.file(&work.list)?.data)? else {
+                continue;
+            };
+            for row in list
+                .iter()
+                .filter(|row| row.work == work.id && !work.lists(row) && work.leaves_open(row))
+            {
+                lines.push(format!(
+                    "end not known\t{} {}\tlisted from {} without an end, so it may still have been in force on {}",
+                    work.id, row.edition, row.from, work.coverage.from
+                ));
+            }
+        }
+        Ok(lines)
+    }
+
     pub fn name(&self) -> Result<String, String> {
         let package = need(&self.facts, "package", "facts.json")?;
         let text = |key| need_text(package, key, "facts.json");
@@ -1472,6 +1595,7 @@ mod tests {
             generated_at: moment(generated_at),
             coverage: days("2030-01-01", None),
             live_from: live_from.map(moment),
+            open_end: None,
             editions: editions.collect(),
         }
     }

@@ -57,6 +57,10 @@ fn written(day: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+pub fn next_day(text: &str) -> Option<String> {
+    day_number(text).map(|day| written(day + 1))
+}
+
 /// A time written as `YYYY-MM-DDTHH:MM:SS+HH:MM`, with up to nine decimals.
 pub fn instant(text: &str) -> Option<Instant> {
     let day = day_number(text.get(..10)?)?;
