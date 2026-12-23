@@ -34,6 +34,8 @@ WORDS = (("the reader returned", "reader.py returned"), ("the second reading", "
 WORDS += ((f"'{sys.executable} python_reader.py parts'", "witness.py"),)
 # The core also names who made the second reading.
 NAMED = f", again by '{sys.executable} python_reader.py'"
+# The core names every place left to check, and the starter the first five.
+PLACES = ("place(s) where it could be: ", "place(s) where it could be, such as ")
 # The starter's tests that have to fail, and why.
 DIFFERENT = {
     ("test_an_outline_copied_from_the_reader_is_no_second_reading", ""): "a cut-off unit is refused without one too",
@@ -55,7 +57,7 @@ def run_starter_tests(starter):
         result = subprocess.run([CORE, *map(str, arguments)], cwd=test.copy, encoding="utf-8", **PIPES)
         for ours, theirs in WORDS:
             result.stderr = result.stderr.replace(ours, theirs)
-        result.stdout = result.stdout.replace(NAMED, "")
+        result.stdout = result.stdout.replace(NAMED, "").replace(*PLACES)
         return result
 
     test_source.SourceTest.run_source = run_core

@@ -305,6 +305,73 @@ fn an_absence_counts_only_when_nothing_is_left_where_the_article_could_be() {
 }
 
 #[test]
+fn every_place_an_absence_rests_on_is_named_however_many_there_are() {
+    let titles: String = (1..=6)
+        .map(|n| format!("<title>Tide {n}0</title>"))
+        .collect();
+    let line = |annex: &str| {
+        let tide = Tide::with(&format!("{titles}{annex}"));
+        let law = tide
+            .law
+            .replace("<p>An <i>old</i> tide.</p>", "<para number='1'>Old.</para>");
+        let start = law.find(annex).unwrap();
+        let place = format!("{start} to {}", start + annex.len());
+        let built = Tide {
+            law,
+            conf: CONF.replace("no_law = title", "no_law = title annex"),
+            ..tide
+        }
+        .build();
+        assert_eq!(built.problem, "");
+        let find = |text: &str| {
+            let code = "absence rests on parts without law";
+            let mut lines = text.lines().filter(|line| line.starts_with(code));
+            lines.next().unwrap_or_default().to_string()
+        };
+        let checked = find(&built.lines);
+        assert_eq!(checked, find(&built.printed));
+        (checked, place)
+    };
+    for annex in [
+        "<annex>Article seven: seals sleep here.</annex>",
+        "<annex><![CDATA[Article seven: seals sleep here.]]></annex>",
+    ] {
+        let (rests, place) = line(annex);
+        assert!(rests.contains("\t8 part(s) with words: bytes "), "{rests}");
+        assert!(rests.ends_with(&format!(", {place}")), "{rests}");
+    }
+    let empty = "<annex><!-- seals --></annex>";
+    let (rests, place) = line(empty);
+    assert!(rests.contains("\t7 part(s) with words: bytes "), "{rests}");
+    assert!(!rests.contains(&place), "{rests}");
+
+    let annexes: String = (1..=6)
+        .map(|n| format!("<annex>Seal {n}0.</annex>"))
+        .collect();
+    let last = "<annex>Seal 60.</annex>";
+    let built = Tide {
+        law: Tide::with(&annexes)
+            .law
+            .replace("<p>An <i>old</i> tide.</p>", "<para number='1'>Old.</para>"),
+        ..Tide::default()
+    };
+    let start = built.law.find(last).unwrap();
+    let place = format!(", {start} to {}", start + last.len());
+    let built = built.build();
+    for text in [&built.lines, &built.printed] {
+        let open = text
+            .lines()
+            .find(|line| line.starts_with("absence not proven"));
+        let open = open.unwrap_or_default();
+        assert!(
+            open.contains("6 place(s) where it could be: bytes "),
+            "{open}"
+        );
+        assert!(open.ends_with(&place), "{open}");
+    }
+}
+
+#[test]
 fn a_package_needs_a_second_reading_that_agrees_on_every_place() {
     let conf: Vec<&str> = CONF
         .lines()
@@ -563,6 +630,20 @@ fn loose_text_behind_a_repealed_value_never_makes_repealed_law_valid() {
     }
     .build_with(Some(Box::new(|_| {})));
     assert_eq!(own_reader.problem, "");
+
+    // A Source of which no file can be read has no article that could pass for valid.
+    let unread = Tide {
+        conf: CONF
+            .replace("@repealed yes", "@repealed gone, in part")
+            .replace("root = act", "root = law"),
+        ..Tide::default()
+    }
+    .build();
+    assert!(
+        !unread.problem.contains("repealed_value_in_no_file"),
+        "{}",
+        unread.problem
+    );
 }
 
 #[test]
@@ -874,6 +955,20 @@ const STATED: &str = r#""open_end": {"statement": "The register states the end o
 impl Dated {
     /// The problem that stops the package, or what `check-inputs` says about its days.
     fn build(&self) -> Result<String, String> {
+        let root = self.write("");
+        let mut settings = Settings::new(CONF).unwrap();
+        let shapes = std::mem::take(&mut settings.numbers);
+        let built = Source::load(&root, Readers::new(settings, true), shapes).and_then(|source| {
+            source.build_package(&root.join("package"))?;
+            Ok(source.days()?.join("\n"))
+        });
+        fs::remove_dir_all(&root).unwrap();
+        built
+    }
+
+    /// Makes the Source's folder, with `more` behind the article of each file. `EDITION` in it
+    /// stands for the edition's label.
+    fn write(&self, more: &str) -> PathBuf {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("checkable-source-dated-{}-{number}", std::process::id());
@@ -897,9 +992,10 @@ impl Dated {
             let (_, from, until) = self.list.iter().find(|row| row.0 == *label).unwrap();
             let until = end(*until, r#", "until": ""#, "\"");
             let paragraph = paragraph(label);
+            let more = more.replace("EDITION", label);
             files.push((
                 format!("inputs/{label}.xml"),
-                format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1'>{paragraph}</article></act>"),
+                format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1'>{paragraph}</article>{more}</act>"),
             ));
             editions.push(format!(
                 r#"{{"edition": "{label}", "in_force": {{"from": "{from}"{until}}}, "shown": {shown},
@@ -937,14 +1033,8 @@ impl Dated {
         let cases: Vec<String> = cases.collect();
         fs::write(root.join("cases.json"), format!("[{}]", cases.join(", "))).unwrap();
         fs::write(root.join("outline.json"), "{}").unwrap();
-        let mut settings = Settings::new(CONF).unwrap();
-        let shapes = std::mem::take(&mut settings.numbers);
-        let built = Source::load(&root, Readers::new(settings, true), shapes).and_then(|source| {
-            source.build_package(&root.join("package"))?;
-            Ok(source.days()?.join("\n"))
-        });
-        fs::remove_dir_all(&root).unwrap();
-        built
+        fs::write(root.join("reader.conf"), CONF).unwrap();
+        root
     }
 
     fn code(&self) -> String {
@@ -983,6 +1073,44 @@ fn a_case_is_asked_as_known_on_its_own_day() {
     };
     let problem = swapped.build().unwrap_err();
     assert_eq!(problem.matches("edition: ").count(), 2, "{problem}");
+}
+
+#[test]
+fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
+    let law = Dated {
+        list: vec![
+            ("yes", "2024-01-01", Some("2024-06-30")),
+            ("lapsed", "2024-07-01", Some("2024-12-31")),
+        ],
+        editions: vec![("yes", SINCE), ("lapsed", SINCE)],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-05-01", None, "yes"), ("2024-08-01", None, "lapsed")],
+    };
+    let says = |status: &str| {
+        let root = law.write(&format!(
+            "<article number='2' repealed='{status}'><para number='1'>Old.</para></article>"
+        ));
+        let package = root.join("package");
+        let run = |arguments: &[&str]| {
+            let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+            let answer = command(&root, &arguments, |_| {});
+            let answer = answer.unwrap_or_else(|_| panic!("{arguments:?} refused"));
+            let lines = answer.lines().filter(|line| line.contains("as repealed"));
+            let lines =
+                lines.map(|line| line.splitn(3, '\t').take(2).collect::<Vec<_>>().join(" "));
+            lines.collect::<Vec<_>>()
+        };
+        let checked = run(&["check-inputs"]);
+        assert_eq!(checked, run(&["build-package", package.to_str().unwrap()]));
+        fs::remove_dir_all(&root).unwrap();
+        checked
+    };
+    let nothing = |label| format!("nothing is marked as repealed TIDE {label}");
+    let some = |label| format!("marked as repealed TIDE {label}");
+    assert_eq!(says("EDITION"), [some("yes"), nothing("lapsed")]);
+    assert_eq!(says("yes"), [some("yes"), some("lapsed")]);
+    assert_eq!(says("no"), [nothing("yes"), nothing("lapsed")]);
 }
 
 #[test]

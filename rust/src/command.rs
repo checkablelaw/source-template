@@ -97,7 +97,7 @@ pub fn command(
             let source = source(Box::new(own))?;
             let check = || {
                 source.require_clean_inputs()?;
-                let found = [source.describe()?, source.unmarked()?];
+                let found = [source.describe()?, source.repeals()?];
                 let rests = [source.days()?, source.absences()?];
                 Ok(lines([found, rests].concat().concat()))
             };
@@ -122,7 +122,7 @@ pub fn command(
             let build = || {
                 source.build_package(Path::new(out))?;
                 let built = format!("built {} in {out}", source.name()?);
-                let found = [vec![built], source.unmarked()?];
+                let found = [vec![built], source.repeals()?];
                 let rests = [source.days()?, source.absences()?];
                 Ok(lines([found, rests].concat().concat()))
             };

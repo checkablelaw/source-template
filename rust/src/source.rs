@@ -818,8 +818,11 @@ impl Source {
                 .all(|c| c.is_alphanumeric() || "-_".contains(c))
         };
         let value = described.repealed.as_ref().filter(|value| !plain(value));
+        let editions = self.repealed()?;
+        let nothing = editions.iter().all(|(_, repealed, _)| *repealed == 0);
         if let Some(value) = value
-            && self.marks_nothing()?
+            && nothing
+            && !editions.is_empty()
         {
             let detail = format!(
                 "reader.conf\tno article or paragraph has '{value}', which 'repealed' takes as the whole value. \
@@ -830,26 +833,37 @@ impl Source {
         Ok(findings)
     }
 
-    /// Whether the files give a repeal status and never say repealed.
-    fn marks_nothing(&self) -> Result<bool, String> {
-        let mut statuses = HashSet::new();
-        for (_, _, file) in self.held() {
-            if let Ok(reading) = self.reading(&*self.file(&file.path)?)? {
-                statuses.extend(reading.units.iter().map(|unit| unit.repealed));
+    /// Each edition whose file gives a repeal status, with how many articles and paragraphs are
+    /// repealed and how many there are.
+    fn repealed(&self) -> Result<Vec<(String, usize, usize)>, String> {
+        let mut editions = Vec::new();
+        for (work, edition, file) in self.held() {
+            if let Ok(reading) = self.reading(&*self.file(&file.path)?)?
+                && reading.units.iter().any(|unit| unit.repealed.is_some())
+            {
+                let repealed = reading.units.iter().filter(|u| u.repealed == Some(true));
+                let name = format!("{} {}", work.id, edition.label);
+                editions.push((name, repealed.count(), reading.units.len()));
             }
         }
-        Ok(statuses.contains(&Some(false)) && !statuses.contains(&Some(true)))
+        Ok(editions)
     }
 
-    /// Asks to check a source in which nothing is repealed.
-    pub fn unmarked(&self) -> Result<Vec<String>, String> {
-        let line = "nothing is marked as repealed\tcheck in the files that this is right, because a misspelt \
-                    attribute or value gives the same";
-        Ok(self
-            .marks_nothing()?
-            .then(|| line.into())
-            .into_iter()
-            .collect())
+    /// Asks to check each edition for repealed law that its reader takes for valid. One edition says
+    /// nothing about the next, because a publisher can change its marks.
+    pub fn repeals(&self) -> Result<Vec<String>, String> {
+        let editions = self.repealed()?.into_iter();
+        let lines = editions.map(|(name, repealed, all)| match repealed {
+            0 => format!(
+                "nothing is marked as repealed\t{name}\tcheck in the file that this is right, because a misspelt \
+                 attribute or value gives the same"
+            ),
+            _ => format!(
+                "marked as repealed\t{name}\t{repealed} of {all} articles and paragraphs. Check in the file that no \
+                 other is repealed, because one with another mark counts as in force"
+            ),
+        });
+        Ok(lines.collect())
     }
 
     /// Compares the edition a file names with `facts.json`, and what the reader made of the file
@@ -1371,10 +1385,10 @@ impl Source {
                 }
                 let silent = silent_words(&held.data, self.parts(&held)?.unwrap_or_default());
                 if !silent.is_empty() {
-                    let places = silent.iter().take(5).map(|(s, e)| format!("{s} to {e}"));
+                    let places = silent.iter().map(|(s, e)| format!("{s} to {e}"));
                     let places: Vec<String> = places.collect();
                     lines.push(format!(
-                        "absence rests on parts without law\t{name}\t{} part(s) with words, such as bytes {}",
+                        "absence rests on parts without law\t{name}\t{} part(s) with words: bytes {}",
                         silent.len(),
                         places.join(", ")
                     ));

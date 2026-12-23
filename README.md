@@ -27,11 +27,13 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
+   nothing is marked as repealed	EX-LANTERN 2024-01-01	check in the file that this is right, because a misspelt attribute or value gives the same
+   marked as repealed	EX-LANTERN 2025-01-01	1 of 8 articles and paragraphs. Check in the file that no other is repealed, because one with another mark counts as in force
    days rest on the publisher's word	EX-LANTERN 2025-01-01	in force after 2025-01-01: The register lists every edition and states the last day of each one that has ended. (inputs/PROVENANCE.md, checked on 2026-12-22)
-   absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words, such as bytes 171 to 203
+   absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words: bytes 171 to 203
    ```
 
-   The last two lines ask a person to look. The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+   The last four lines ask a person to look, and `build-package` prints them too. The 2024 edition has no repealed article or paragraph, and the 2025 edition has one: article 2(2). The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
 
 3. Look up article 2(1) on a day in 2024.
 

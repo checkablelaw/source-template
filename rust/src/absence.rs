@@ -729,11 +729,14 @@ fn places_to_check(
 /// Parts without law that do hold words, such as a title. Whoever called them that has to be right.
 pub fn silent_words(data: &[u8], parts: &[Part]) -> Vec<Place> {
     let words = |part: &&Part| {
+        let bytes = &data[part.start..part.end];
         let mut inside = false;
-        data[part.start..part.end].iter().any(|b| {
-            inside = *b == b'<' || inside && *b != b'>';
-            !inside && *b != b'>' && !b.is_ascii_whitespace()
-        })
+        // The text of a CDATA section stands between a `<` and a `>`.
+        bytes.windows(9).any(|w| w == b"<![CDATA[")
+            || bytes.iter().any(|b| {
+                inside = *b == b'<' || inside && *b != b'>';
+                !inside && *b != b'>' && !b.is_ascii_whitespace()
+            })
     };
     let silent = parts.iter().filter(|part| part.no_law).filter(words);
     silent.map(|part| (part.start, part.end)).collect()
@@ -785,16 +788,15 @@ pub fn unproven(evidence: &Evidence, every_absent: &[Absent], this: usize) -> Op
     let here = places_to_check(data, units, parts, shapes, absent);
     let files = loose.iter().map(|(path, _)| Spot::File(path.clone()));
     let bytes = here.iter().map(|&(start, end)| Spot::Bytes(start, end));
-    // Files first, because only the first five places are named.
     let places: Vec<Spot> = files.chain(bytes).collect();
     let stated: Vec<&Spot> = absent.mentions.iter().map(|mention| &mention.at).collect();
     let missing = places.iter().filter(|place| !stated.contains(place));
     let missing: Vec<&Spot> = missing.collect();
     if !missing.is_empty() {
         return Some(format!(
-            "nobody accounted for {} place(s) where it could be, such as {}",
+            "nobody accounted for {} place(s) where it could be: {}",
             missing.len(),
-            named_spots(&missing[..missing.len().min(5)])
+            named_spots(&missing)
         ));
     }
     if stated.len() != places.len() {
