@@ -5,7 +5,9 @@ use crate::conf::looks_like;
 use crate::digest::sha256;
 use crate::json::Value;
 use crate::scan::{Part, elements};
-use crate::source::{Absent, Finding, Mention, Spot, labels_json, named_spots};
+use crate::source::{
+    Absent, Finding, Mention, Spot, json_line, labels_json, named_spots, one_line,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type Place = (usize, usize);
@@ -155,7 +157,7 @@ pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -
         let labels = (unit.article.as_str(), unit.paragraph.as_deref());
         *once.entry(labels).or_default() += 1;
         if !places.contains(&(labels, unit.start, unit.end)) {
-            let detail = format!("{} {} {}", unit.path, unit.start, unit.end);
+            let detail = format!("{} {} {}", one_line(&unit.path), unit.start, unit.end);
             findings.push(("unit_differs_from_second_reading", detail));
         }
     }
@@ -163,12 +165,13 @@ pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -
     for (labels, count) in again {
         if (1..count).contains(once.get(&labels).unwrap_or(&0)) {
             let labels = Value::Array(vec![labels.0.into(), labels.1.into()]);
-            findings.push(("unit_twice_in_second_reading", labels.line()));
+            findings.push(("unit_twice_in_second_reading", json_line(&labels)));
         }
     }
     for absent in absent {
         if parts.iter().any(|part| names_part(absent, part)) {
-            findings.push(("absent_unit_in_second_reading", labels_json(absent).line()));
+            let labels = json_line(&labels_json(absent));
+            findings.push(("absent_unit_in_second_reading", labels));
         }
     }
     findings

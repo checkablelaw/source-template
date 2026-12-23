@@ -45,6 +45,7 @@ impl Period {
             .flatten()
         {
             if !is_day(day) {
+                let day = one_line(day);
                 return Some(format!("'{day}' isn't a day written as YYYY-MM-DD"));
             }
         }
@@ -115,7 +116,7 @@ impl Work {
             return None;
         }
         let from = &edition.in_force.from;
-        let name = format!("{} {}", self.id, edition.label);
+        let name = one_line(&format!("{} {}", self.id, edition.label));
         let made_on = self.made_on();
         if self.open_end.is_none() {
             let why = "the publisher states no end, so only its first day is proven";
@@ -131,7 +132,7 @@ impl Work {
             row.work == self.id && row.from > *from && row.from <= made_on && !apart
         };
         let later = listed.iter().find(replaces)?;
-        let why = format!("{} began on {}", later.edition, later.from);
+        let why = format!("{} began on {}", one_line(&later.edition), later.from);
         Some(("open_end_contradicted", format!("{name}\t{why}")))
     }
 }
@@ -170,7 +171,7 @@ pub fn named_spots(spots: &[&Spot]) -> String {
                 named.push(format!("bytes {start} to {end}"));
             }
             Spot::Bytes(start, end) => named.push(format!("{start} to {end}")),
-            Spot::File(path) => files.push(format!("the whole file {path}")),
+            Spot::File(path) => files.push(format!("the whole file {}", one_line(path))),
         }
     }
     named.extend(files);
@@ -200,14 +201,29 @@ impl Absent {
     }
 }
 
-/// A label as the messages show it. It comes from the publisher's file, so a line break in it could
+fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// A value as the messages show it. It comes from a file or a reader, so a line break in it could
 /// pass for a message of the core.
-fn one_line(label: &str) -> String {
-    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\\');
+pub fn one_line(value: &str) -> String {
     let mut shown = String::new();
-    for c in label.chars() {
-        match breaks(c) {
+    for c in value.chars() {
+        match breaks_line(c) || c == '\\' {
             true => shown.extend(c.escape_default()),
+            false => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// The same for JSON, which already escapes a backslash and the oldest line breaks.
+pub fn json_line(value: &Value) -> String {
+    let mut shown = String::new();
+    for c in value.line().chars() {
+        match breaks_line(c) {
+            true => shown.push_str(&format!("\\u{:04x}", c as u32)),
             false => shown.push(c),
         }
     }
@@ -247,7 +263,7 @@ pub struct Source {
 }
 
 fn read_file(root: &Path, name: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(root.join(name)).map_err(|error| format!("{name}: {error}"))
+    std::fs::read(root.join(name)).map_err(|error| format!("{}: {error}", one_line(name)))
 }
 
 fn read_json(root: &Path, name: &str) -> Result<Value, String> {
@@ -281,14 +297,14 @@ fn period(value: &Value, key: &str, place: &str) -> Result<Period, String> {
     if !whole || stated.get("from").is_none() {
         return Err(format!(
             "{place}: a period has 'from' and may have 'until', not {}",
-            stated.line()
+            json_line(stated)
         ));
     }
     let day = |name| match stated.get(name) {
         None => Ok(None),
         Some(day) => day.text().map(|day| Some(day.to_string())).ok_or(format!(
             "{place}: {} isn't a day written as YYYY-MM-DD",
-            day.line()
+            json_line(day)
         )),
     };
     let period = Period {
@@ -305,7 +321,7 @@ fn time(value: &Value, key: &str, place: &str) -> Result<Instant, String> {
     let stated = need(value, key, place)?;
     stated.text().and_then(instant).ok_or(format!(
         "{place}: {} isn't a time written as YYYY-MM-DDTHH:MM:SS+HH:MM",
-        stated.line()
+        json_line(stated)
     ))
 }
 
@@ -319,10 +335,11 @@ fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String> {
 }
 
 fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
-    let place = format!("facts.json, {work}");
+    let place = format!("facts.json, {}", one_line(work));
     let label = need_name(stated, "edition", &place)?;
+    let name = one_line(&label);
     let held = need(stated, "held", &place)?.bool();
-    let held = held.ok_or(format!("{place}: 'held' of {label} isn't true or false"))?;
+    let held = held.ok_or(format!("{place}: 'held' of {name} isn't true or false"))?;
     let withdrawn = stated.get("withdrawn");
     let removed = match withdrawn {
         None => false,
@@ -330,7 +347,7 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
             let seen = withdrawn.get("last_seen_generated_at");
             if held || seen.is_none() {
                 return Err(format!(
-                    "{place}: {label} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
+                    "{place}: {name} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
                      'withdrawn', which may be null"
                 ));
             }
@@ -345,12 +362,13 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
         true => {
             let file = need(stated, "file", &place)?;
             let path = need_text(file, "path", &place)?;
-            let digest = need(file, "publisher_sha512", &path)?;
+            let shown = one_line(&path);
+            let digest = need(file, "publisher_sha512", &shown)?;
             let lower = |text: &&str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
             let whole = digest.text().filter(|text| text.len() == 128).filter(lower);
             if whole.is_none() && *digest != Value::Null {
                 return Err(format!(
-                    "{path}: publisher_sha512 must be null or 128 lowercase hex digits"
+                    "{shown}: publisher_sha512 must be null or 128 lowercase hex digits"
                 ));
             }
             let publisher_sha512 = whole.map(str::to_string);
@@ -383,15 +401,15 @@ fn load_open_end(stated: &Value) -> Option<String> {
 
 fn load_work(stated: &Value) -> Result<Work, String> {
     let id = need_name(stated, "work", "facts.json")?;
-    let place = format!("facts.json, {id}");
+    let place = format!("facts.json, {}", one_line(&id));
     let manifest = need(stated, "publisher_manifest", &place)?;
     let mut editions: Vec<Edition> = Vec::new();
     for edition in need_list(stated, "editions", &place)? {
         let edition = load_edition(edition, &id)?;
         if editions.iter().any(|other| other.label == edition.label) {
             return Err(format!(
-                "facts.json lists {id} {} more than once",
-                edition.label
+                "facts.json lists {} more than once",
+                one_line(&format!("{id} {}", edition.label))
             ));
         }
         editions.push(edition);
@@ -513,11 +531,12 @@ fn names(listed: &Option<String>, path: &str) -> bool {
 
 /// Every file below `folder` as a path from the root, links included.
 fn files_below(root: &Path, folder: &str, found: &mut BTreeSet<String>) -> Result<(), String> {
-    let wrong = |error: std::io::Error| format!("{folder}: {error}");
+    let shown = one_line(folder);
+    let wrong = |error: std::io::Error| format!("{shown}: {error}");
     for entry in std::fs::read_dir(root.join(folder)).map_err(wrong)? {
         let entry = entry.map_err(wrong)?;
         let name = entry.file_name().into_string();
-        let name = name.map_err(|_| format!("{folder} holds a name that isn't UTF-8"))?;
+        let name = name.map_err(|_| format!("{shown} holds a name that isn't UTF-8"))?;
         let path = format!("{folder}/{name}");
         match entry.file_type().map_err(wrong)?.is_dir() {
             true => files_below(root, &path, found)?,
@@ -543,7 +562,7 @@ impl Source {
             if works.iter().any(|other| other.id == work.id) {
                 return Err(format!(
                     "facts.json lists {} more than once; put all its editions in one entry",
-                    work.id
+                    one_line(&work.id)
                 ));
             }
             works.push(work);
@@ -584,7 +603,8 @@ impl Source {
     /// it does here.
     fn reading<'a>(&self, file: &'a Held) -> Result<Result<&'a Reading, &'a Unreadable>, String> {
         let reading = file.reading.get_or_init(|| {
-            let reading = match (self.readers.edition)(&file.data)? {
+            let reading = (self.readers.edition)(&file.data).map_err(|error| one_line(&error));
+            let reading = match reading? {
                 Err(refusal) => return Ok(Err(refusal)),
                 Ok(reading) => reading,
             };
@@ -599,7 +619,9 @@ impl Source {
                 if !named || unit.start >= unit.end || unit.end > file.data.len() {
                     return Err(format!(
                         "the reader returned a unit that can't be used: {} {} {}",
-                        unit.path, unit.start, unit.end
+                        one_line(&unit.path),
+                        unit.start,
+                        unit.end
                     ));
                 }
             }
@@ -611,12 +633,16 @@ impl Source {
     /// The parts that the second reading finds, or `None` without one.
     fn parts<'a>(&self, file: &'a Held) -> Result<Option<&'a [Part]>, String> {
         let parts = file.parts.get_or_init(|| {
-            let parts = (self.readers.parts)(&file.data)?;
+            let parts = (self.readers.parts)(&file.data).map_err(|error| one_line(&error))?;
             parts
                 .map(|parts| ordered(parts, file.data.len()))
                 .transpose()
         });
         parts.as_ref().map(Option::as_deref).map_err(String::clone)
+    }
+
+    fn list(&self, path: &str) -> Result<Result<Vec<Listed>, Unreadable>, String> {
+        (self.readers.list)(&self.file(path)?.data).map_err(|error| one_line(&error))
     }
 
     fn outlines(&self) -> Result<&BTreeMap<(String, String), Outline>, String> {
@@ -628,7 +654,8 @@ impl Source {
         let mut outlines = BTreeMap::new();
         for (work, editions) in stated.object().ok_or(shape)? {
             for (label, outline) in editions.object().ok_or(shape)? {
-                let outline = load_outline(outline, &format!("outline.json, {work} {label}"))?;
+                let name = one_line(&format!("{work} {label}"));
+                let outline = load_outline(outline, &format!("outline.json, {name}"))?;
                 outlines.insert((work.clone(), label.clone()), outline);
             }
         }
@@ -694,23 +721,23 @@ impl Source {
         files_below(&self.root, "inputs", &mut present)?;
         for path in &present {
             if !recorded.contains_key(path) && !OUR_RECORDS.contains(&path.as_str()) {
-                findings.push(("unlisted_file", path.clone()));
+                findings.push(("unlisted_file", one_line(path)));
             }
         }
         for path in recorded.keys().filter(|path| !present.contains(*path)) {
-            findings.push(("missing_file", path.clone()));
+            findings.push(("missing_file", one_line(path)));
         }
         for (path, row) in recorded.iter().filter(|(path, _)| present.contains(*path)) {
             let data = &self.file(path)?.data;
             if data.len().to_string() != row.bytes || sha256(data) != row.sha256 {
-                findings.push(("own_digest_mismatch", path.clone()));
+                findings.push(("own_digest_mismatch", one_line(path)));
             }
         }
         let lists: BTreeSet<&str> = self.works.iter().map(|work| work.list.as_str()).collect();
         let mut used: BTreeSet<&str> = self.held().map(|(_, _, file)| file.path.as_str()).collect();
         used.extend(&lists);
         for path in used.iter().filter(|path| !recorded.contains_key(**path)) {
-            findings.push(("not_in_retrieval_record", path.to_string()));
+            findings.push(("not_in_retrieval_record", one_line(path)));
         }
         for (_, _, file) in self
             .held()
@@ -718,7 +745,7 @@ impl Source {
         {
             let stated = file.publisher_sha512.as_ref();
             if stated.is_some_and(|s| self.file(&file.path).is_ok_and(|f| sha512(&f.data) != *s)) {
-                findings.push(("publisher_digest_mismatch", file.path.clone()));
+                findings.push(("publisher_digest_mismatch", one_line(&file.path)));
             }
         }
         // A reader can stop on a damaged file, and then nothing would name that file. So read
@@ -728,11 +755,12 @@ impl Source {
         }
         let mut rows: BTreeMap<&str, Vec<Listed>> = BTreeMap::new();
         for &path in &lists {
-            match (self.readers.list)(&self.file(path)?.data)? {
+            match self.list(path)? {
                 Ok(list) => {
                     rows.insert(path, list);
                 }
                 Err(error) => {
+                    let (path, error) = (one_line(path), one_line(&error.to_string()));
                     findings.push(("publisher_list_unreadable", format!("{path}\t{error}")))
                 }
             }
@@ -742,7 +770,8 @@ impl Source {
                 .held()
                 .any(|(w, edition, _)| w.id == *work && edition.label == *label)
             {
-                findings.push(("outline_without_held_edition", format!("{work} {label}")));
+                let name = one_line(&format!("{work} {label}"));
+                findings.push(("outline_without_held_edition", name));
             }
         }
         if rows.len() != lists.len() {
@@ -759,8 +788,8 @@ impl Source {
             .filter(|row| self.works.iter().any(|w| w.id == row.work))
         {
             if let Some(problem) = in_force(row).problem() {
-                let detail = format!("{} {}\t{problem}", row.work, row.edition);
-                invalid.push(("publisher_period_invalid", detail));
+                let name = one_line(&format!("{} {}", row.work, row.edition));
+                invalid.push(("publisher_period_invalid", format!("{name}\t{problem}")));
             }
         }
         if !invalid.is_empty() {
@@ -781,12 +810,13 @@ impl Source {
             for row in listed.iter().filter(|row| row.work == work.id) {
                 let covered = in_force(row).overlaps(&[&work.coverage]);
                 if !work.lists(row) && covered && !work.leaves_open(row) {
-                    let name = format!("{} {}", row.work, row.edition);
+                    let name = one_line(&format!("{} {}", row.work, row.edition));
                     findings.push(("publisher_edition_left_out", name));
                 }
             }
             if let Some(day) = work.day_without_edition() {
-                findings.push(("day_without_edition", format!("{}\t{day}", work.id)));
+                let detail = format!("{}\t{day}", one_line(&work.id));
+                findings.push(("day_without_edition", detail));
             }
             let open = |edition| work.open_end_problem(edition, &listed);
             findings.extend(work.editions.iter().filter_map(open));
@@ -802,7 +832,7 @@ impl Source {
                     if a.in_force.overlaps(&[&b.in_force, &work.coverage])
                         && a.shown.overlaps(&[&b.shown, &askable])
                     {
-                        let names = format!("{} {} {}", work.id, a.label, b.label);
+                        let names = one_line(&format!("{} {} {}", work.id, a.label, b.label));
                         findings.push(("editions_shown_on_the_same_days", names));
                     }
                 }
@@ -839,8 +869,9 @@ impl Source {
             && !editions.is_empty()
         {
             let detail = format!(
-                "reader.conf\tno article or paragraph has '{value}', which 'repealed' takes as the whole value. \
-                 Correct it, or leave 'repealed' out until a file has it"
+                "reader.conf\tno article or paragraph has '{}', which 'repealed' takes as the whole value. \
+                 Correct it, or leave 'repealed' out until a file has it",
+                one_line(value)
             );
             findings.push(("repealed_value_in_no_file", detail));
         }
@@ -896,15 +927,17 @@ impl Source {
         path: &str,
     ) -> Result<Vec<Finding>, String> {
         let file = self.file(path)?;
+        let whole = whole_places(path, &file.data);
+        let path = one_line(path);
         let stated = self.outline(work, edition)?;
         let Ok(reading) = self.reading(&file)? else {
-            let finding = ("outline_for_unreadable_file", path.to_string());
+            let finding = ("outline_for_unreadable_file", path);
             return Ok(stated.map(|_| finding).into_iter().collect());
         };
         let mut findings: Vec<Finding> = Vec::new();
         let differs = |name: &Option<String>, ours: &str| name.as_ref().is_some_and(|n| n != ours);
         if differs(&reading.work, &work.id) || differs(&reading.edition, &edition.label) {
-            let name = |name: &Option<String>| name.clone().unwrap_or("not stated".into());
+            let name = |name: &Option<String>| one_line(name.as_deref().unwrap_or("not stated"));
             let detail = format!("{path}\t{} {}", name(&reading.work), name(&reading.edition));
             findings.push(("file_names_another_edition", detail));
         }
@@ -925,14 +958,16 @@ impl Source {
             .iter()
             .filter(|unit| !paths.insert(&unit.path))
         {
-            findings.push(("path_used_twice", format!("{path}\t{}", unit.path)));
+            let detail = format!("{path}\t{}", one_line(&unit.path));
+            findings.push(("path_used_twice", detail));
         }
         for problem in impossible_bounds(&file.data, &reading.units) {
             findings.push(("unit_bounds_impossible", format!("{path}\t{problem}")));
         }
-        if let Some(whole) = whole_places(path, &file.data) {
+        if let Some(whole) = whole {
             for unit in reading.units.iter().filter(|unit| !whole.holds(unit)) {
-                let detail = format!("{path}\t{} {} {}", unit.path, unit.start, unit.end);
+                let own = one_line(&unit.path);
+                let detail = format!("{path}\t{own} {} {}", unit.start, unit.end);
                 findings.push(("unit_is_not_one_element", detail));
             }
         }
@@ -947,7 +982,7 @@ impl Source {
         };
         let found = outline(&file.data, &reading.units);
         if stated.lines != found {
-            let mut rows = vec![path.to_string()];
+            let mut rows = vec![path.clone()];
             for (whose, these, others) in [
                 ("reader", &found, &stated.lines),
                 ("outline", &stated.lines, &found),
@@ -958,7 +993,7 @@ impl Source {
                         // A CI log can be public, so anything but a unit's labels and place is
                         // only counted.
                         let place = if is_unit_row(row) {
-                            row.line()
+                            json_line(row)
                         } else {
                             "text".into()
                         };
@@ -977,7 +1012,7 @@ impl Source {
                 absent.article == unit.article && paragraph
             };
             if reading.units.iter().any(same) {
-                let detail = format!("{path}\t{}", labels_json(absent).line());
+                let detail = format!("{path}\t{}", json_line(&labels_json(absent)));
                 findings.push(("absent_unit_is_in_file", detail));
             }
         }
@@ -1031,7 +1066,7 @@ impl Source {
         if editions().next().is_none() {
             return Err(format!(
                 "facts.json lists no edition of {} in force on {as_of}, a day it covers",
-                work.id
+                one_line(&work.id)
             ));
         }
         let shown: Vec<&Edition> = editions().filter(|e| e.shown.holds(&shown_on)).collect();
@@ -1043,8 +1078,8 @@ impl Source {
                 return Err(format!(
                     "{} editions of {} in force on {as_of} were shown on {shown_on}: {}",
                     names.len(),
-                    work.id,
-                    names.join(", ")
+                    one_line(&work.id),
+                    one_line(&names.join(", "))
                 ));
             }
         };
@@ -1150,12 +1185,12 @@ impl Source {
         let cases = read_json(&self.root, "cases.json")?;
         let (mut findings, mut proven) = (Vec::new(), HashSet::new());
         for case in cases.array().ok_or("cases.json isn't a list")? {
-            let title = need_text(case, "title", "cases.json")?;
+            let title = one_line(&need_text(case, "title", "cases.json")?);
             let place = format!("cases.json, {title}");
             for field in ["as_of", "as_known_on"] {
                 let day = case.get(field);
                 if let Some(day) = day.filter(|day| !day.text().is_some_and(is_day)) {
-                    let day = day.line();
+                    let day = json_line(day);
                     return Err(format!(
                         "{place}: {field} {day} isn't a day written as YYYY-MM-DD"
                     ));
@@ -1169,7 +1204,8 @@ impl Source {
                 let label = text("edition")?;
                 let mut held = self.held();
                 let file = held.find(|(w, edition, _)| w.id == work && edition.label == label);
-                let (_, _, file) = file.ok_or(format!("{place}: {work} {label} isn't held"))?;
+                let name = one_line(&format!("{work} {label}"));
+                let (_, _, file) = file.ok_or(format!("{place}: {name} isn't held"))?;
                 let offset = |key| {
                     let offset = need(case, key, &place)?.offset();
                     offset.ok_or(format!("{place}: '{key}' isn't a byte offset"))
@@ -1197,8 +1233,8 @@ impl Source {
                 let wanted = case.get(field).unwrap_or(&null);
                 if own != wanted {
                     let shown = |value: &Value| match value {
-                        Value::String(text) => format!("'{text}'"),
-                        value => value.line(),
+                        Value::String(text) => format!("'{}'", one_line(text)),
+                        value => json_line(value),
                     };
                     let detail = match field {
                         "text" => "differs".into(),
@@ -1212,7 +1248,7 @@ impl Source {
         for (work, edition, file) in self.held() {
             let readable = self.reading(&*self.file(&file.path)?)?.is_ok();
             if readable && !proven.contains(&(work.id.clone(), edition.label.clone())) {
-                let name = format!("{} {}", work.id, edition.label);
+                let name = one_line(&format!("{} {}", work.id, edition.label));
                 findings.push(("edition_without_found_case", name));
             }
         }
@@ -1233,7 +1269,7 @@ impl Source {
                 return Err(format!(
                     "no_second_reading\t{}\tthe articles and paragraphs have to be found again by another route than \
                      the reader. Until then, nothing can tell whether a start or end is right.",
-                    file.path
+                    one_line(&file.path)
                 ));
             }
         }
@@ -1360,7 +1396,8 @@ impl Source {
                     let read = match self.parts(&held)? {
                         None => "read once, so no package".into(),
                         Some(parts) => {
-                            let twice = format!("read twice, again by {}", self.readers.second);
+                            let second = one_line(&self.readers.second);
+                            let twice = format!("read twice, again by {second}");
                             let skipped = parts.iter().filter(|part| {
                                 let article = part.article.as_ref();
                                 article.is_some_and(|a| !labels.contains(&(a, &part.paragraph)))
@@ -1378,11 +1415,13 @@ impl Source {
                     }
                 }
             };
-            lines.push(format!("ok\t{}\t{vouched}\t{named}", file.path));
+            let path = one_line(&file.path);
+            lines.push(format!("ok\t{path}\t{vouched}\t{named}"));
         }
         for (path, _) in self.loose()? {
             lines.push(format!(
-                "in no edition\t{path}\tany article could be in it, so each absence needs a mention of the whole file"
+                "in no edition\t{}\tany article could be in it, so each absence needs a mention of the whole file",
+                one_line(path)
             ));
         }
         Ok(lines)
@@ -1398,8 +1437,9 @@ impl Source {
             };
             let held = self.file(&file.path)?;
             for (this, absent) in stated.absent.iter().enumerate() {
-                let labels = labels_json(absent).line();
-                let name = format!("{} {}\t{labels}", work.id, edition.label);
+                let labels = json_line(&labels_json(absent));
+                let name = one_line(&format!("{} {}", work.id, edition.label));
+                let name = format!("{name}\t{labels}");
                 if let Some(why) = self.unproven(&held, stated, this)? {
                     lines.push(format!("absence not proven\t{name}\t{why}"));
                     continue;
@@ -1434,14 +1474,13 @@ impl Source {
         for work in &self.works {
             for edition in work.editions.iter().filter(|e| work.passes_first_day(e)) {
                 lines.push(format!(
-                    "days rest on the publisher's word\t{} {}\tin force after {}: {}",
-                    work.id,
-                    edition.label,
+                    "days rest on the publisher's word\t{}\tin force after {}: {}",
+                    one_line(&format!("{} {}", work.id, edition.label)),
                     edition.in_force.from,
-                    work.open_end.as_deref().unwrap_or_default()
+                    one_line(work.open_end.as_deref().unwrap_or_default())
                 ));
             }
-            let Ok(list) = (self.readers.list)(&self.file(&work.list)?.data)? else {
+            let Ok(list) = self.list(&work.list)? else {
                 continue;
             };
             for row in list
@@ -1449,8 +1488,10 @@ impl Source {
                 .filter(|row| row.work == work.id && !work.lists(row) && work.leaves_open(row))
             {
                 lines.push(format!(
-                    "end not known\t{} {}\tlisted from {} without an end, so it may still have been in force on {}",
-                    work.id, row.edition, row.from, work.coverage.from
+                    "end not known\t{}\tlisted from {} without an end, so it may still have been in force on {}",
+                    one_line(&format!("{} {}", work.id, row.edition)),
+                    row.from,
+                    work.coverage.from
                 ));
             }
         }
@@ -1460,7 +1501,8 @@ impl Source {
     pub fn name(&self) -> Result<String, String> {
         let package = need(&self.facts, "package", "facts.json")?;
         let text = |key| need_text(package, key, "facts.json");
-        Ok(format!("{} {}", text("name")?, text("version")?))
+        let name = format!("{} {}", text("name")?, text("version")?);
+        Ok(one_line(&name))
     }
 }
 
@@ -1485,7 +1527,7 @@ fn check_edition(
     everything: &[&Listed],
     recorded: &BTreeMap<String, Row>,
 ) -> Vec<Finding> {
-    let name = format!("{} {}", work.id, edition.label);
+    let name = one_line(&format!("{} {}", work.id, edition.label));
     let same = |row: &&&Listed| row.work == work.id && row.edition == edition.label;
     let rows: Vec<&&Listed> = listed.iter().filter(same).collect();
     if edition.removed {
@@ -1504,8 +1546,9 @@ fn check_edition(
     let Some(file) = &edition.file else {
         return findings;
     };
+    let path = one_line(&file.path);
     if !names(&row.file, &file.path) {
-        findings.push(("file_differs_from_publisher_list", file.path.clone()));
+        findings.push(("file_differs_from_publisher_list", path));
         return findings;
     }
     let files = recorded
@@ -1517,14 +1560,14 @@ fn check_edition(
         .filter(|other| names(&other.file, &file.path));
     let claims: HashSet<_> = claims.map(|other| (&other.work, &other.edition)).collect();
     if row.sha512.is_none() && (files > 1 || claims.len() > 1) {
-        findings.push(("file_ambiguous_in_publisher_list", file.path.clone()));
+        findings.push(("file_ambiguous_in_publisher_list", path.clone()));
     }
     if file.publisher_sha512 != row.sha512 {
         let code = match file.publisher_sha512 {
             Some(_) => "publisher_digest_not_in_list",
             None => "publisher_digest_left_out",
         };
-        findings.push((code, file.path.clone()));
+        findings.push((code, path));
     }
     findings
 }
@@ -1580,12 +1623,13 @@ fn impossible_bounds(data: &[u8], units: &[Unit]) -> Vec<String> {
         if blank(unit.start) || blank(unit.end - 1) {
             problems.push(format!(
                 "{} starts or ends with a space or line break",
-                unit.path
+                one_line(&unit.path)
             ));
         }
         while around.pop_if(|last| last.end <= unit.start).is_some() {}
         if let Some(last) = around.last().filter(|last| unit.end > last.end) {
-            problems.push(format!("{} lies partly in {}", unit.path, last.path));
+            let (own, around) = (one_line(&unit.path), one_line(&last.path));
+            problems.push(format!("{own} lies partly in {around}"));
         }
         around.push(unit);
     }

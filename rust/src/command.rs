@@ -4,7 +4,7 @@ use crate::Readers;
 use crate::answer::{edition_json, list_json, parts_json};
 use crate::conf::Settings;
 use crate::date::is_day;
-use crate::source::Source;
+use crate::source::{Source, one_line};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -82,7 +82,7 @@ pub fn command(
         let text = std::fs::read_to_string(root.join("reader.conf"));
         let text = text.map_err(|error| error.to_string());
         let settings = text.and_then(|text| Settings::new(&text));
-        settings.map_err(|problem| Failure::Source(format!("reader.conf: {problem}")))
+        settings.map_err(|problem| Failure::Source(format!("reader.conf: {}", one_line(&problem))))
     };
     let source = |own: Box<dyn FnOnce(&mut Readers) + '_>| {
         let mut settings = settings()?;
@@ -143,7 +143,8 @@ pub fn command(
                 "list" => (readers.list)(&data).map(|answer| list_json(&answer)),
                 _ => (readers.parts)(&data).map(|answer| parts_json(&answer)),
             };
-            answer.map(|json| json.line()).map_err(Failure::Source)
+            let answer = answer.map(|json| json.line());
+            answer.map_err(|problem| Failure::Source(one_line(&problem)))
         }
         _ => Err(usage(&format!(
             "{command} doesn't take these arguments, or isn't a command."

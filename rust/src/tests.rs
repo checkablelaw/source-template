@@ -2,14 +2,14 @@
 
 use crate::Part;
 use crate::absence::silent_words;
-use crate::command::command;
+use crate::command::{Failure, command};
 use crate::conf::Settings;
 use crate::digest::sha256;
 use crate::json::Value;
 use crate::source::Source;
-use crate::{Readers, Reading};
+use crate::{Listed, Readers, Reading};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CONF: &str = "
@@ -1381,5 +1381,792 @@ fn what_the_publisher_says_about_an_open_end_has_a_source_and_a_day() {
             problem.starts_with("facts.json, TIDE: 'open_end'"),
             "{open_end}: {problem}"
         );
+    }
+}
+
+const PLAIN: &str = "Plain";
+/// Every character that starts a line somewhere, with a status line behind it.
+const FORGED: &str =
+    "P\nok\tinputs/B.xml\town and publisher digest\rok\u{85}ok\u{b}ok\u{2028}ok\u{2029}ok\\n";
+/// The same for a value that can't hold a tab, a line feed or a backslash.
+const FORGED_NAME: &str = "P\rok inputs-B.xml\u{85}ok\u{b}ok\u{2028}ok\u{2029}ok";
+
+fn swap(root: &Path, file: &str, from: &str, to: &str) {
+    let text = fs::read_to_string(root.join(file)).unwrap();
+    assert!(text.contains(from), "{file} lacks {from}");
+    fs::write(root.join(file), text.replace(from, to)).unwrap();
+}
+
+/// A text as it stands between the quotes of a JSON file.
+fn quoted(value: &str) -> String {
+    let line = Value::from(value).line();
+    line[1..line.len() - 1].into()
+}
+
+fn reread(readers: &mut Readers, change: impl Fn(&mut Reading) + 'static) {
+    let read = std::mem::replace(&mut readers.edition, Box::new(|_| Err(String::new())));
+    readers.edition = Box::new(move |data| {
+        let mut reading = read(data)?;
+        reading.iter_mut().for_each(&change);
+        Ok(reading)
+    });
+}
+
+fn relist(readers: &mut Readers, change: impl Fn(&mut Vec<Listed>) + 'static) {
+    let read = std::mem::replace(&mut readers.list, Box::new(|_| Err(String::new())));
+    readers.list = Box::new(move |data| {
+        let mut rows = read(data)?;
+        rows.iter_mut().for_each(&change);
+        Ok(rows)
+    });
+}
+
+fn reparts(readers: &mut Readers, change: impl Fn(&mut Vec<Part>) + 'static) {
+    let read = std::mem::replace(&mut readers.parts, Box::new(|_| Err(String::new())));
+    readers.parts = Box::new(move |data| {
+        let mut parts = read(data)?;
+        parts.iter_mut().for_each(&change);
+        Ok(parts)
+    });
+}
+
+/// Calls the law and its edition A by this name, in the records and in the files.
+fn rename(root: &Path, name: &str, readers: &mut Readers) {
+    for file in ["facts.json", "cases.json"] {
+        swap(
+            root,
+            file,
+            r#""work": "TIDE""#,
+            &format!(r#""work": "{}""#, quoted(name)),
+        );
+        swap(
+            root,
+            file,
+            r#""edition": "A""#,
+            &format!(r#""edition": "{}""#, quoted(name)),
+        );
+    }
+    let own = name.to_string();
+    reread(readers, move |reading| {
+        reading.work = Some(own.clone());
+        if reading.edition.as_deref() == Some("A") {
+            reading.edition = Some(own.clone());
+        }
+    });
+    let own = name.to_string();
+    relist(readers, move |rows| {
+        for row in rows {
+            row.work = own.clone();
+            if row.edition == "A" {
+                row.edition = own.clone();
+            }
+        }
+    });
+}
+
+/// Gives edition A's file this name.
+fn move_law(root: &Path, name: &str, readers: &mut Readers) {
+    let file = format!("inputs/{name}.xml");
+    fs::rename(root.join("inputs/A.xml"), root.join(&file)).unwrap();
+    swap(root, "facts.json", "inputs/A.xml", &quoted(&file));
+    swap(root, "inputs/RETRIEVAL.tsv", "inputs/A.xml", &file);
+    let own = format!("{name}.xml");
+    relist(readers, move |rows| {
+        for row in rows.iter_mut().filter(|row| row.edition == "A") {
+            row.file = Some(own.clone());
+        }
+    });
+}
+
+const LOOSE: &str = "About seals.";
+
+fn add_loose(root: &Path, name: &str) {
+    let path = format!("inputs/{name}.txt");
+    let row = format!("{path}\t{}\t{}\n", LOOSE.len(), sha256(LOOSE.as_bytes()));
+    let record = fs::read_to_string(root.join("inputs/RETRIEVAL.tsv")).unwrap();
+    fs::write(root.join("inputs/RETRIEVAL.tsv"), record + &row).unwrap();
+    fs::write(root.join(path), LOOSE).unwrap();
+}
+
+/// An outline of edition A of this law, with one absent article.
+fn state_absent(root: &Path, law: &str, article: &str, mentions: &str) {
+    let ask = ["lookup", "TIDE", "9", "2024-08-01"].map(String::from);
+    fs::write(root.join("outline.json"), "{}").unwrap();
+    let Ok(answer) = command(root, &ask, |_| {}) else {
+        panic!("no outline to copy");
+    };
+    let answer = Value::parse(answer.as_bytes()).unwrap();
+    let lines = answer.get("outline").unwrap().get("lines").unwrap().line();
+    let label = if law == "TIDE" { "A" } else { law };
+    let (law, label, article) = (quoted(law), quoted(label), quoted(article));
+    let text = format!(
+        r#"{{"{law}": {{"{label}": {{"absent": [{{"article": "{article}", "paragraph": null{mentions}}}], "lines": {lines}}}}}}}"#
+    );
+    fs::write(root.join("outline.json"), text).unwrap();
+}
+
+/// Takes the end of edition A away, in the publisher's list and in `facts.json`.
+fn open(root: &Path, readers: &mut Readers) {
+    swap(
+        root,
+        "facts.json",
+        r#""from": "2024-07-01", "until": "2024-12-31""#,
+        r#""from": "2024-07-01""#,
+    );
+    relist(readers, |rows| {
+        for row in rows.iter_mut().filter(|row| row.from == "2024-07-01") {
+            row.until = None;
+        }
+    });
+}
+
+fn explain(root: &Path, statement: &str) {
+    let text = quoted(statement);
+    let stated = format!(
+        r#""open_end": {{"statement": "{text}", "source": "{text}", "checked_on": "2024-12-31"}}, "publisher_manifest""#
+    );
+    swap(root, "facts.json", r#""publisher_manifest""#, &stated);
+}
+
+fn listed(edition: &str, from: &str, until: Option<&str>) -> Listed {
+    Listed {
+        work: "TIDE".into(),
+        edition: edition.into(),
+        from: from.into(),
+        until: until.map(str::to_string),
+        file: Some("other.xml".into()),
+        sha512: None,
+    }
+}
+
+type Scene = fn(&Path, &str, &mut Readers);
+
+#[test]
+#[cfg_attr(windows, ignore = "Windows has no line break in a file name")]
+fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
+    let both = Dated {
+        list: vec![
+            ("B", "2024-01-01", Some("2024-06-30")),
+            ("A", "2024-07-01", Some("2024-12-31")),
+        ],
+        editions: vec![("B", SINCE), ("A", SINCE)],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-03-01", None, "B"), ("2024-08-01", None, "A")],
+    };
+    let one = Dated {
+        list: vec![("A", "2024-07-01", None)],
+        editions: vec![("A", SINCE)],
+        coverage: ("2024-07-01", "2024-07-01"),
+        open_end: "",
+        cases: vec![("2024-07-01", None, "A")],
+    };
+    let names: Vec<(&str, &Dated, Scene)> = vec![
+        ("ok", &both, move_law),
+        ("in no edition", &both, |root, value, _| {
+            add_loose(root, value)
+        }),
+        ("nothing is marked as repealed", &both, rename),
+        ("marked as repealed", &both, |root, value, readers| {
+            rename(root, value, readers);
+            reread(readers, |reading| {
+                let second = reading.units.iter_mut().filter(|unit| unit.article == "2");
+                second.for_each(|unit| unit.repealed = Some(true));
+            });
+        }),
+        ("absence not proven", &both, |root, value, readers| {
+            state_absent(root, value, value, "");
+            rename(root, value, readers);
+        }),
+        ("absence not proven", &both, |root, value, _| {
+            add_loose(root, value);
+            state_absent(root, "TIDE", "7", "");
+        }),
+        (
+            "absence rests on parts without law",
+            &both,
+            |root, value, readers| {
+                state_absent(root, value, "7", "");
+                rename(root, value, readers);
+            },
+        ),
+        (
+            "absence rests on your reasons",
+            &both,
+            |root, value, readers| {
+                add_loose(root, value);
+                let (file, digest) = (quoted(value), sha256(LOOSE.as_bytes()));
+                let mention = format!(
+                    r#", "mentions": [{{"file": "inputs/{file}.txt", "sha256": "{digest}", "reason": "about seals only"}}]"#
+                );
+                state_absent(root, value, "7", &mention);
+                rename(root, value, readers);
+            },
+        ),
+        (
+            "days rest on the publisher's word",
+            &both,
+            |root, value, readers| {
+                open(root, readers);
+                explain(root, value);
+                rename(root, value, readers);
+            },
+        ),
+        ("end not known", &one, |root, value, readers| {
+            relist(readers, |rows| {
+                rows.push(listed("early", "2023-01-01", None))
+            });
+            rename(root, value, readers);
+        }),
+        ("missing_file", &both, |root, value, _| {
+            add_loose(root, value);
+            fs::remove_file(root.join(format!("inputs/{value}.txt"))).unwrap();
+        }),
+        ("own_digest_mismatch", &both, |root, value, _| {
+            add_loose(root, value);
+            fs::write(root.join(format!("inputs/{value}.txt")), "Changed.").unwrap();
+        }),
+        (
+            "publisher_digest_mismatch",
+            &both,
+            |root, value, readers| {
+                move_law(root, value, readers);
+                let digest = format!(r#""publisher_sha512": "{}""#, "0".repeat(128));
+                swap(root, "facts.json", r#""publisher_sha512": null"#, &digest);
+            },
+        ),
+        ("outline_without_held_edition", &both, |root, value, _| {
+            state_absent(root, value, "7", "");
+        }),
+        ("publisher_period_invalid", &both, |root, value, readers| {
+            rename(root, value, readers);
+            let day = value.to_string();
+            relist(readers, move |rows| rows[1].from = day.clone());
+        }),
+        (
+            "publisher_edition_left_out",
+            &both,
+            |root, value, readers| {
+                relist(readers, |rows| {
+                    rows.push(listed("C", "2024-01-01", Some("2024-12-31")));
+                });
+                rename(root, value, readers);
+            },
+        ),
+        ("day_without_edition", &both, |root, value, readers| {
+            swap(
+                root,
+                "facts.json",
+                r#""until": "2024-12-31"}, "editions""#,
+                r#""until": "2025-01-31"}, "editions""#,
+            );
+            rename(root, value, readers);
+        }),
+        ("end_not_stated", &both, |root, value, readers| {
+            open(root, readers);
+            rename(root, value, readers);
+        }),
+        ("end_not_stated", &both, |root, value, readers| {
+            open(root, readers);
+            explain(root, "It says so.");
+            swap(
+                root,
+                "facts.json",
+                r#""until": "2024-12-31"}, "editions""#,
+                r#""until": "2025-01-31"}, "editions""#,
+            );
+            rename(root, value, readers);
+        }),
+        ("open_end_contradicted", &both, |root, value, readers| {
+            open(root, readers);
+            explain(root, "It says so.");
+            relist(readers, |rows| rows.push(listed("C", "2024-09-01", None)));
+            rename(root, value, readers);
+        }),
+        (
+            "editions_shown_on_the_same_days",
+            &both,
+            |root, value, readers| {
+                swap(
+                    root,
+                    "facts.json",
+                    r#""until": "2024-06-30""#,
+                    r#""until": "2024-07-31""#,
+                );
+                relist(readers, |rows| rows[0].until = Some("2024-07-31".into()));
+                rename(root, value, readers);
+            },
+        ),
+        (
+            "edition_not_in_publisher_list",
+            &both,
+            |root, value, readers| {
+                rename(root, value, readers);
+                relist(readers, |rows| rows.truncate(1));
+            },
+        ),
+        (
+            "file_differs_from_publisher_list",
+            &both,
+            |root, value, readers| {
+                move_law(root, value, readers);
+                relist(readers, |rows| rows[1].file = Some("other.xml".into()));
+            },
+        ),
+        (
+            "file_ambiguous_in_publisher_list",
+            &both,
+            |root, value, readers| {
+                move_law(root, value, readers);
+                let file = format!("{value}.xml");
+                relist(readers, move |rows| rows[0].file = Some(file.clone()));
+            },
+        ),
+        (
+            "publisher_digest_left_out",
+            &both,
+            |root, value, readers| {
+                move_law(root, value, readers);
+                relist(readers, |rows| rows[1].sha512 = Some("0".repeat(128)));
+            },
+        ),
+        (
+            "outline_for_unreadable_file",
+            &both,
+            |root, value, readers| {
+                state_absent(root, "TIDE", "7", "");
+                move_law(root, value, readers);
+                readers.edition = Box::new(|_| Ok(Err(crate::unreadable("unknown", 0))));
+            },
+        ),
+        ("repealed_unknown_in_bwb", &both, |root, value, readers| {
+            swap(
+                root,
+                "facts.json",
+                r#""register": "TIDES""#,
+                r#""register": "BWB""#,
+            );
+            move_law(root, value, readers);
+            reread(readers, |reading| {
+                reading
+                    .units
+                    .iter_mut()
+                    .for_each(|unit| unit.repealed = None);
+            });
+        }),
+        ("no_second_reading", &one, |root, value, readers| {
+            move_law(root, value, readers);
+            readers.parts = Box::new(|_| Ok(None));
+        }),
+        (
+            "edition_without_found_case",
+            &both,
+            |root, value, readers| {
+                rename(root, value, readers);
+                fs::write(root.join("cases.json"), "[]").unwrap();
+            },
+        ),
+        ("facts.json lists", &both, |root, value, readers| {
+            swap(root, "facts.json", r#""edition": "B""#, r#""edition": "A""#);
+            rename(root, value, readers);
+        }),
+        ("facts.json lists", &both, |root, value, readers| {
+            rename(root, value, readers);
+            let facts = fs::read(root.join("facts.json")).unwrap();
+            let mut facts = Value::parse(&facts).unwrap();
+            let work = facts.get("works").unwrap().array().unwrap()[0].clone();
+            facts.set("works", Value::Array(vec![work.clone(), work]));
+            fs::write(root.join("facts.json"), facts.page()).unwrap();
+        }),
+        ("facts.json,", &both, |root, value, readers| {
+            rename(root, value, readers);
+            let day = format!(r#""coverage": {{"from": "{}""#, quoted(value));
+            swap(
+                root,
+                "facts.json",
+                r#""coverage": {"from": "2024-01-01""#,
+                &day,
+            );
+        }),
+        ("facts.json,", &both, |root, value, readers| {
+            rename(root, value, readers);
+            let period = format!(r#""coverage": {{"{}": 1, "from""#, quoted(value));
+            swap(root, "facts.json", r#""coverage": {"from""#, &period);
+        }),
+        ("facts.json,", &both, |root, value, readers| {
+            rename(root, value, readers);
+            let time = format!(r#""generated_at": "{}""#, quoted(value));
+            swap(
+                root,
+                "facts.json",
+                r#""generated_at": "2025-01-01T12:00:00+00:00""#,
+                &time,
+            );
+        }),
+        ("facts.json,", &one, |root, value, readers| {
+            rename(root, value, readers);
+            swap(root, "facts.json", r#""held": true"#, r#""held": 1"#);
+        }),
+        ("facts.json,", &one, |root, value, _| {
+            let day = format!(r#""coverage": {{"from": ["{}"]"#, quoted(value));
+            swap(
+                root,
+                "facts.json",
+                r#""coverage": {"from": "2024-07-01""#,
+                &day,
+            );
+        }),
+        ("publisher_list_unreadable", &one, |root, value, readers| {
+            let file = format!("inputs/{value}.xml");
+            fs::rename(root.join("inputs/list.xml"), root.join(&file)).unwrap();
+            swap(root, "facts.json", "inputs/list.xml", &quoted(&file));
+            swap(root, "inputs/RETRIEVAL.tsv", "inputs/list.xml", &file);
+            readers.list = Box::new(|_| Ok(Err(crate::unreadable("unknown", 0))));
+        }),
+        ("facts.json,", &one, |root, value, readers| {
+            rename(root, value, readers);
+            swap(
+                root,
+                "facts.json",
+                r#""held": true"#,
+                r#""held": true, "withdrawn": {}"#,
+            );
+        }),
+        ("inputs/", &one, |root, value, readers| {
+            move_law(root, value, readers);
+            swap(
+                root,
+                "facts.json",
+                r#""publisher_sha512": null"#,
+                r#""publisher_sha512": 1"#,
+            );
+        }),
+        ("inputs/", &one, |root, value, readers| {
+            move_law(root, value, readers);
+            swap(root, "facts.json", r#", "publisher_sha512": null"#, "");
+        }),
+    ];
+    let texts: Vec<(&str, &Dated, Scene)> = vec![
+        ("ok", &both, |_, value, readers| {
+            readers.second = value.into()
+        }),
+        (
+            "days rest on the publisher's word",
+            &both,
+            |root, value, readers| {
+                open(root, readers);
+                explain(root, value);
+            },
+        ),
+        ("end not known", &one, |_, value, readers| {
+            let row = listed(value, "2023-01-01", None);
+            relist(readers, move |rows| rows.push(row.clone()));
+        }),
+        ("absence not proven", &both, |root, value, _| {
+            state_absent(root, "TIDE", value, "");
+        }),
+        ("built", &both, |root, value, _| {
+            let own = format!(r#""name": "{0}", "version": "{0}""#, quoted(value));
+            swap(
+                root,
+                "facts.json",
+                r#""name": "tide", "version": "1""#,
+                &own,
+            );
+        }),
+        ("unlisted_file", &both, |root, value, _| {
+            let name = value.replace('/', "-");
+            fs::write(root.join("inputs").join(name), "").unwrap();
+        }),
+        ("not_in_retrieval_record", &both, |root, value, _| {
+            swap(root, "facts.json", "inputs/A.xml", &quoted(value));
+        }),
+        ("publisher_list_unreadable", &both, |_, value, readers| {
+            let (reason, at) = (value.to_string().into(), 0);
+            let error = crate::Unreadable { reason, at };
+            readers.list = Box::new(move |_| Ok(Err(error.clone())));
+        }),
+        ("publisher_edition_left_out", &both, |_, value, readers| {
+            let row = listed(value, "2024-01-01", Some("2024-12-31"));
+            relist(readers, move |rows| rows.push(row.clone()));
+        }),
+        ("open_end_contradicted", &both, |root, value, readers| {
+            open(root, readers);
+            explain(root, "It says so.");
+            let row = listed(value, "2024-09-01", None);
+            relist(readers, move |rows| rows.push(row.clone()));
+        }),
+        ("file_names_another_edition", &both, |_, value, readers| {
+            let name = value.to_string();
+            reread(readers, move |reading| {
+                (reading.work, reading.edition) = (Some(name.clone()), Some(name.clone()));
+            });
+        }),
+        ("path_used_twice", &both, |_, value, readers| {
+            let path = value.to_string();
+            reread(readers, move |reading| {
+                reading
+                    .units
+                    .iter_mut()
+                    .for_each(|unit| unit.path = path.clone());
+            });
+        }),
+        ("unit_bounds_impossible", &both, |_, value, readers| {
+            let path = value.to_string();
+            reread(readers, move |reading| {
+                let unit = &mut reading.units[0];
+                (unit.path, unit.end) = (path.clone(), unit.end - 12);
+                reading.units[1].path = format!("{path}/1");
+            });
+        }),
+        ("unit_bounds_impossible", &both, |_, value, readers| {
+            let path = value.to_string();
+            reread(readers, move |reading| {
+                let unit = &mut reading.units[0];
+                (unit.path, unit.start) = (path.clone(), unit.start + 8);
+            });
+        }),
+        ("unit_is_not_one_element", &both, |_, value, readers| {
+            let path = value.to_string();
+            reread(readers, move |reading| {
+                let unit = &mut reading.units[0];
+                (unit.path, unit.start) = (path.clone(), unit.start + 1);
+            });
+        }),
+        (
+            "unit_differs_from_second_reading",
+            &both,
+            |_, value, readers| {
+                let own = value.to_string();
+                reread(readers, move |reading| {
+                    let unit = reading.units.last_mut().unwrap();
+                    (unit.path, unit.paragraph) = (own.clone(), Some(own.clone()));
+                });
+            },
+        ),
+        (
+            "unit_twice_in_second_reading",
+            &both,
+            |_, value, readers| {
+                let own = value.to_string();
+                reread(readers, move |reading| {
+                    reading.units.last_mut().unwrap().paragraph = Some(own.clone());
+                });
+                let own = value.to_string();
+                reparts(readers, move |parts| {
+                    let last = parts.iter_mut().rfind(|part| part.paragraph.is_some());
+                    last.unwrap().paragraph = Some(own.clone());
+                    let first = parts
+                        .iter_mut()
+                        .find(|part| part.article.is_none())
+                        .unwrap();
+                    (first.article, first.paragraph) = (Some("2".into()), Some(own.clone()));
+                    first.no_law = false;
+                });
+            },
+        ),
+        (
+            "absent_unit_in_second_reading",
+            &both,
+            |root, value, readers| {
+                state_absent(root, "TIDE", value, "");
+                let own = value.to_string();
+                reparts(readers, move |parts| {
+                    parts.iter_mut().for_each(|part| {
+                        if part.article.as_deref() == Some("2") {
+                            part.article = Some(own.clone());
+                        }
+                    });
+                });
+            },
+        ),
+        ("absent_unit_is_in_file", &both, |root, value, readers| {
+            state_absent(root, "TIDE", value, "");
+            let own = value.to_string();
+            reread(readers, move |reading| {
+                let second = reading.units.iter_mut().filter(|unit| unit.article == "2");
+                second.for_each(|unit| unit.article = own.clone());
+            });
+        }),
+        ("outline_differs", &both, |root, value, _| {
+            state_absent(root, "TIDE", "7", "");
+            let row = format!(r#"["{}", null, false"#, quoted(value));
+            swap(root, "outline.json", r#"["2", null, false"#, &row);
+        }),
+        ("the edition stopped", &both, |_, value, readers| {
+            let problem = format!("the edition stopped at {value}");
+            readers.edition = Box::new(move |_| Err(problem.clone()));
+        }),
+        ("the list stopped", &both, |_, value, readers| {
+            let problem = format!("the list stopped at {value}");
+            readers.list = Box::new(move |_| Err(problem.clone()));
+        }),
+        ("the parts stopped", &both, |_, value, readers| {
+            let problem = format!("the parts stopped at {value}");
+            readers.parts = Box::new(move |_| Err(problem.clone()));
+        }),
+        ("the reader returned a unit", &both, |_, value, readers| {
+            let path = value.to_string();
+            reread(readers, move |reading| {
+                let unit = &mut reading.units[0];
+                (unit.path, unit.end) = (path.clone(), unit.start);
+            });
+        }),
+        ("outline.json,", &both, |root, value, _| {
+            let name = quoted(value);
+            let text = format!(r#"{{"{name}": {{"{name}": {{}}}}}}"#);
+            fs::write(root.join("outline.json"), text).unwrap();
+        }),
+        ("cases.json,", &both, |root, value, _| {
+            let (title, name) = (quoted("2024-08-01 None"), quoted(value));
+            swap(root, "cases.json", &title, &name);
+            swap(
+                root,
+                "cases.json",
+                r#""edition": "A""#,
+                &format!(r#""edition": "{name}""#),
+            );
+        }),
+        ("cases.json,", &both, |root, value, _| {
+            let (title, name) = (quoted("2024-08-01 None"), quoted(value));
+            swap(root, "cases.json", &title, &name);
+            swap(
+                root,
+                "cases.json",
+                r#""as_of": "2024-08-01""#,
+                &format!(r#""as_of": "{name}""#),
+            );
+        }),
+        ("case_differs_from_file", &both, |root, value, _| {
+            swap(root, "cases.json", "2024-08-01 None", &quoted(value));
+            swap(root, "cases.json", "Tide A.", "Tide Z.");
+        }),
+        ("answer_differs_from_case", &both, |root, value, _| {
+            swap(root, "cases.json", "2024-08-01 None", &quoted(value));
+            let outcome = format!(r#""outcome": "{}""#, quoted(value));
+            swap(root, "cases.json", r#""outcome": "found""#, &outcome);
+        }),
+        ("answer_differs_from_case", &both, |root, value, _| {
+            let status = format!(r#""repealed": ["{}"]"#, quoted(value));
+            swap(root, "cases.json", r#""repealed": false"#, &status);
+        }),
+    ];
+    let says = |law: &Dated, name: &str, value: &str, scene: Scene| {
+        let root = law.write("<article number='2'><para number='1'>Old.</para></article>");
+        let package = root.join("package").to_str().unwrap().to_string();
+        let arguments: Vec<String> = match name {
+            "check-inputs" => vec![name.into()],
+            _ => vec![name.into(), package],
+        };
+        let answer = command(&root, &arguments, |readers| scene(&root, value, readers));
+        let (clean, text) = match answer {
+            Ok(text) => (true, text),
+            Err(Failure::Source(text)) => (false, text),
+            Err(Failure::Usage(text)) => panic!("{text}"),
+        };
+        fs::remove_dir_all(&root).unwrap();
+        (clean, text.replace(root.to_str().unwrap(), "ROOT"))
+    };
+    let mut wrong = Vec::new();
+    let names = names.into_iter().map(|scene| (scene, FORGED_NAME));
+    let texts = texts.into_iter().map(|scene| (scene, FORGED));
+    for (number, ((code, law, scene), forged)) in names.chain(texts).enumerate() {
+        let mut reached = false;
+        for name in ["check-inputs", "build-package"] {
+            let (clean, plain) = says(law, name, PLAIN, scene);
+            reached |= plain
+                .lines()
+                .any(|line| line.starts_with(code) && line.contains(PLAIN));
+            let forged = match code {
+                "unlisted_file" => forged.replace('/', "-"),
+                _ => forged.into(),
+            };
+            let json = |c: char| match c {
+                '\u{85}' | '\u{2028}' | '\u{2029}' => format!("\\u{:04x}", c as u32),
+                c => quoted(&c.to_string()),
+            };
+            let in_json: String = forged.chars().map(json).collect();
+            let shown = forged
+                .replace('\\', r"\\")
+                .replace('\n', r"\n")
+                .replace('\r', r"\r")
+                .replace('\t', r"\t")
+                .replace('\u{85}', r"\u{85}")
+                .replace('\u{b}', r"\u{b}")
+                .replace('\u{2028}', r"\u{2028}")
+                .replace('\u{2029}', r"\u{2029}");
+            let expected = plain
+                .replace(&format!("\"{PLAIN}\""), &format!("\"{in_json}\""))
+                .replace(PLAIN, &shown);
+            let sorted = |text: &str| {
+                let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+                lines.sort();
+                lines
+            };
+            let own = says(law, name, &forged, scene);
+            if (own.0, sorted(&own.1)) != (clean, sorted(&expected)) {
+                wrong.push(format!(
+                    "{number} {code}, {name}:\n{:?}\n{expected:?}",
+                    own.1
+                ));
+            }
+        }
+        if !reached {
+            let (_, plain) = says(law, "build-package", PLAIN, scene);
+            wrong.push(format!("{number} {code} isn't reached: {plain}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_name_in_reader_conf_never_starts_a_line_of_its_own() {
+    let law = Dated {
+        list: vec![("A", "2024-01-01", Some("2024-12-31"))],
+        editions: vec![("A", SINCE)],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-05-01", None, "A")],
+    };
+    let breaks = ("a\rok\u{85}ok\u{2028}b", r"a\rok\u{85}ok\u{2028}b");
+    for (from, to, (name, shown), said) in [
+        ("format", "NAME = own\nformat", breaks, "'NAME' isn't a key"),
+        (
+            "format",
+            "NAME = #\nformat",
+            breaks,
+            "'NAME': put a comment",
+        ),
+        ("work = @id", "work = @NAME", breaks, "'NAME' isn't a name"),
+        (
+            "article in act",
+            "article NAME",
+            breaks,
+            "'article NAME' isn't written as",
+        ),
+        ("repealed yes", "repealed NAME", breaks, "has 'NAME'"),
+        (
+            "list.row",
+            "edition.program = NAME\nlist.row",
+            ("a\u{1b}b", r"a\u{1b}b"),
+            "'NAME edition' can't start",
+        ),
+    ] {
+        let root = law.write("");
+        swap(&root, "reader.conf", from, &to.replace("NAME", name));
+        let Err(Failure::Source(problem)) = command(&root, &["check-inputs".into()], |_| {}) else {
+            panic!("{said}: not refused");
+        };
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            problem.contains(&said.replace("NAME", shown)),
+            "{said}: {problem:?}"
+        );
+        assert_eq!(problem.lines().count(), 1, "{problem:?}");
     }
 }
