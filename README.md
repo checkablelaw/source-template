@@ -285,6 +285,8 @@ A package that builds doesn't make a Source Verified. It shows that your files a
 - whether `article.looks_like` fits only the number of one article
 - whether the reason in each mention is true for the bytes or the file it points at
 - whether the publisher says what `open_end` quotes, and whether its list is complete
+- whether an edition without an end date in `facts.json` has none in the publisher's list either
+- whether `generated_at` is when the publisher made its list, and not later than you retrieved it
 
 ## Licence
 

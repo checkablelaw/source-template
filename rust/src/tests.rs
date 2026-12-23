@@ -923,6 +923,17 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
             "built",
         ),
         (
+            "explained, with a next one from the day of the list",
+            one(
+                &[("A", a, None), ("B", today, None)],
+                "A",
+                a,
+                "2024-12-31",
+                STATED,
+            ),
+            "open_end_contradicted",
+        ),
+        (
             "a short list with an end, a day longer",
             one(
                 &[("A", a, Some("2018-06-30"))],

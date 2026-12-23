@@ -1642,6 +1642,29 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawn_edition_does_not_excuse_leaving_out_an_earlier_one() {
+        let old = "2020-01-01T00:00:00+00:00";
+        let mut work = law(
+            "2031-06-01T12:00:00+00:00",
+            &[days("2020-01-01", None)],
+            None,
+            old,
+        );
+        work.coverage = days("2030-01-01", Some("2030-01-01"));
+        let earlier = Listed {
+            work: "ANY".into(),
+            edition: "0".into(),
+            from: "2025-01-01".into(),
+            until: None,
+            file: None,
+            sha512: None,
+        };
+        assert!(work.leaves_open(&earlier));
+        work.editions[0].withdrawn = true;
+        assert!(!work.leaves_open(&earlier));
+    }
+
+    #[test]
     fn days_end_on_amsterdam_time_to_the_nanosecond() {
         let old = "2020-01-01T00:00:00+00:00";
         for (day, end) in [
