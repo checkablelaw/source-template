@@ -398,6 +398,32 @@ fn a_comma_between_names_that_take_a_space_is_refused() {
 }
 
 #[test]
+fn a_comma_in_any_other_name_is_refused() {
+    for (right, wrong) in [
+        ("repealed = @repealed yes", "repealed = @repealed, yes"),
+        ("repealed = @repealed yes", "repealed = @repealed , yes"),
+        ("root = act", "root = act,"),
+        ("root = act", "root = act\npath = @path,"),
+        ("\n    work = @id", "\n    work = @id,"),
+        ("list.until = @until", "list.until = @until,"),
+        ("second.article = article", "second.article = article, part"),
+        (
+            "second.article.number = @number",
+            "second.article.number = @number,",
+        ),
+        ("second.paragraph = para", "second.paragraph = para,"),
+        ("article.looks_like = 9a", "article.looks_like = 9a, 9"),
+    ] {
+        assert!(CONF.contains(right), "{right}");
+        let conf = CONF.replacen(right, wrong, 1);
+        let problem = Settings::new(&conf).err().unwrap_or_default();
+        assert!(problem.contains("comma"), "{wrong}: {problem}");
+    }
+    let value = CONF.replace("@repealed yes", "@repealed gone, in part");
+    assert_eq!(Settings::new(&value).err(), None);
+}
+
+#[test]
 fn a_damaged_file_is_named_and_never_read() {
     let built = Tide {
         damage: true,

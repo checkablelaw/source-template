@@ -21,6 +21,21 @@ impl Conf {
                 .map(|(key, value)| (key.trim(), value.trim()))
                 .filter(|(key, value)| !key.is_empty() && !value.is_empty())
                 .ok_or(format!("line {number} isn't 'key = value'"))?;
+            let names = match key {
+                "other" | "list.other" | "edition.program" | "list.program" | "parts.program" => "",
+                // The value after the attribute may hold a comma of its own.
+                "repealed" => match value.split_once(' ') {
+                    Some((_, value)) if value.trim_start().starts_with(',') => ",",
+                    Some((attribute, _)) => attribute,
+                    None => value,
+                },
+                _ => value,
+            };
+            if names.contains(',') {
+                return Err(format!(
+                    "'{key}' takes no comma. Put a space between names, and '|' between alternatives"
+                ));
+            }
             if lines.insert(key.into(), value.into()).is_some() {
                 return Err(format!("line {number} gives '{key}' again"));
             }
@@ -39,15 +54,6 @@ impl Conf {
     pub fn words(&mut self, key: &str) -> Vec<String> {
         let line = self.take(key).unwrap_or_default();
         line.split_whitespace().map(str::to_string).collect()
-    }
-
-    /// Names of elements, with a space between them.
-    pub fn names(&mut self, key: &str) -> Result<Vec<String>, String> {
-        let names = self.words(key);
-        match names.iter().any(|name| name.contains(',')) {
-            true => Err(format!("'{key}' takes a space between names, not a comma")),
-            false => Ok(names),
-        }
     }
 }
 
@@ -80,8 +86,8 @@ impl Settings {
                     None => None,
                     Some(name) => Some((name, alternatives(conf.need("second.paragraph.number")?))),
                 },
-                no_law: conf.names("second.no_law")?,
-                skip: conf.names("second.skip")?,
+                no_law: conf.words("second.no_law"),
+                skip: conf.words("second.skip"),
             }),
         };
         let settings = Settings {

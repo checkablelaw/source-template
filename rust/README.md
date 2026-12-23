@@ -39,7 +39,7 @@ Each line is `key = value`. The example's own [`reader.conf`](../reader.conf) de
 | `repealed` | An attribute and the value that means repealed: `@status gone`. Leave it out when the file doesn't say, and the status is `null` |
 | `skip` | Elements to pass over, such as quoted law |
 | `other` | Every other element that may occur, as `title in act`, or `any` |
-| `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.sha512`, `list.other` | The same for the publisher's list of editions |
+| `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.sha512`, `list.other` | The same for the publisher's list of editions. This only works for a list about one law, named once outside the rows. For a list that names the law in each row, name a program in `list.program` or write that reader in Rust |
 | `second.article`, `second.article.number`, `second.paragraph`, `second.paragraph.number` | The second reading, described again |
 | `second.no_law` | Elements nobody could ask about, such as a title, and an element that only holds an article's or paragraph's number |
 | `second.skip` | Elements whose articles belong to another text |
@@ -47,7 +47,7 @@ Each line is `key = value`. The example's own [`reader.conf`](../reader.conf) de
 
 A place is `@attribute`, `element/element` or `element/@attribute`. An article's or paragraph's number is counted from its own element, and what a row of the list says from that row. `work`, `edition` and `list.work` are counted from the file's outermost element. In `second.` lines a place is `@attribute` or the name of the first element inside.
 
-Put a space between names, as in `article = article in act chapter` or `second.no_law = title note`. Only `other` and `list.other` hold whole places, with a comma between them: `title in act, note in article para`.
+Put a space between names, as in `article = article in act chapter` or `second.no_law = title note`. Only `other` and `list.other` take commas, between an element with its parents and the next: `title in act, note in article para`.
 
 List the elements in `other` when you can. With `other = any`, the first reading says nothing about an element the publisher adds later.
 
@@ -139,7 +139,7 @@ No check knows whether a reason in a mention is true. `check-inputs` therefore p
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
-- A publisher's list in `reader.conf` is about one law, named once outside the rows. A list that names the law in each row needs a reader in code for `list`. The other readings can stay in `reader.conf`.
+- The core doesn't notice a wrong attribute or value in `repealed`: every article then counts as in force. A case or an outline with a repealed article shows it.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
 - In the BWB register, `repealed` can't be `null`, because the BWB marks each repeal.
 - The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.
