@@ -20,7 +20,8 @@ class Part(NamedTuple):
     no_law: bool = False
 
 
-# What an article number looks like in this register. Nothing else can be stated absent.
+# What the number of one article looks like in this register. Nothing else can be stated absent, and an article with
+# another label, such as 5-9, may be the absent one. So this must not fit a label for several articles.
 ARTICLE = re.compile("[0-9]+[a-z]*")
 
 TOKEN = re.compile(rb"<!--.*?-->|<\?.*?\?>|<(/?)([a-z]+)([^>]*)>", re.S)
