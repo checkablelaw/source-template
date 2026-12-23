@@ -110,7 +110,7 @@ An entry only counts when nothing is left where the article could still be. Othe
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
 - markup, titles and other parts without law where the number occurs, for an article also inside other articles
 - an article whose number doesn't fit `ARTICLE` in `witness.py`, such as `7 and 8`, `5-9` or `Final article`: it may stand for the one you ask about
-- for a paragraph, one in the same article whose number has several parts, such as `2-4` or `2 and 3`, but not `1.2` or `1(a)`
+- for a paragraph, any paragraph of the same article whose label can cover several numbers, such as `2-4` or `2 and 3`; `1.2` and `1(a)` count as one number
 - a file in `RETRIEVAL.tsv` that belongs to no edition in `facts.json`, such as an annex the publisher keeps apart: it counts for every law and edition
 
 The search for a number in markup and titles ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling there: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. State an absence in the spelling the file uses.
@@ -133,10 +133,10 @@ The reader finds article 1 and leaves the annex out, so article 7 could still be
 ]}]
 ```
 
-A file that belongs to no edition is one place as a whole. Read all of it, and give its path in `file` instead of `at`, with the SHA-256 from `RETRIEVAL.tsv`:
+A file that belongs to no edition needs one mention for the whole file. Read all of it, then give its path in `file` instead of `at`, with the SHA-256 from `RETRIEVAL.tsv`:
 
 ```json
-{"file": "inputs/<law>/annex.xml", "sha256": "...", "reason": "the annex lists tide times and has no articles"}
+{"file": "inputs/<law>/annex.xml", "sha256": "<its SHA-256>", "reason": "the annex lists tide times and has no articles"}
 ```
 
 `mentions` stays in your repository: the package only says that article 7 is absent.
@@ -176,7 +176,7 @@ def parts(data):
 
 For more or longer files, write a second parser. The template's original `witness.py` is one.
 
-`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what the number of one article looks like. Keep it narrow: a pattern that also fits `5-9` as a range, such as `.+`, hides that article 7 may be in it. Return `None` for a file without a second route.
+`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what the number of one article looks like. When `5-9` is a range in your register, the pattern must not fit it. A pattern such as `.+` takes `5-9` for one article, and then article 7 can wrongly count as absent. Return `None` for a file without a second route.
 
 A second script doesn't prove by itself that the second reading is independent. That reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
 
@@ -236,9 +236,9 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 
 - `check-inputs` works in stages: damaged files first, then differences with the publisher's list, then problems in the text. Run it again after each repair.
 - When `witness.py` stops with an error, repair that first. Other findings about the text appear only afterwards.
-- A `witness.py` that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`, the tests pass, and `build-package` can write a package with a cut-off article. Only an outline made by another route, or a reviewer, shows it.
+- A `witness.py` that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`, the tests pass, and `build-package` can write a package with a cut-off article. A case for that article, an outline made by another route or a reviewer can still catch it.
 - Without `witness.py` and an outline, `check-inputs` and the tests can pass while an article ends one byte early, and `lookup` answers with the cut-off text. Look for `read once, so no package`: only `build-package` refuses, and the CI in this template doesn't run it as a separate step.
-- An annex in a separate file that you don't have in `inputs/` can't be noticed, even when the law refers to it. Check whether the publisher keeps annexes apart before you state an absence.
+- No command notices an annex in a separate file that isn't in `inputs/`, even when the law refers to it. Check whether the publisher keeps annexes apart before you state an absence.
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
 - `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
 - If `reader.py` loads another file from `inputs/`, do that inside `read` or `read_publisher_list`. When loading a damaged file fails on import, every command stops without naming that file as damaged.
