@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from reader import Unreadable, read
+from source import Stop, choose_edition
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,10 @@ def held(facts):
 def stated(case):
     outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
     return case["edition"] in outlines.get(case["work"], {})
+
+
+def known(case):
+    return ["--as-known-on", case["as_known_on"]] if "as_known_on" in case else []
 
 
 class SourceTest(unittest.TestCase):
@@ -43,11 +48,20 @@ class SourceTest(unittest.TestCase):
 
     def assert_refused(self, finding, *arguments):
         result = self.run_source(*(arguments or ["check-inputs"]))
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        self.assertEqual((result.returncode, bool(result.stdout)), (1, False), result.stderr)
         self.assertIn(finding, result.stderr)
 
     def save_facts(self):
         (self.copy / "facts.json").write_text(json.dumps(self.facts), encoding="utf-8")
+
+    def listed_editions(self, fits=lambda work, edition: True):
+        """The first law with editions that fit and are in the publisher's list, so not removed from it."""
+        for work in self.facts["works"]:
+            removed = [e for e in work["editions"] if e.get("withdrawn", {}).get("how") == "removed_from_manifest"]
+            editions = [edition for edition in work["editions"] if edition not in removed and fits(work, edition)]
+            if editions:
+                return work, editions
+        self.skipTest("the publisher lists no edition that fits this test")
 
     def test_every_case_gets_its_answer(self):
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
@@ -56,14 +70,15 @@ class SourceTest(unittest.TestCase):
         self.assertTrue(outcomes & {"absent_in_edition", "not_indexed"}, "no case asks for an article that isn't there")
         for case in cases:
             with self.subTest(case["title"]):
-                paragraph = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
-                result = self.run_source("lookup", case["work"], case["article"], case["as_of"], *paragraph)
+                options = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+                result = self.run_source("lookup", case["work"], case["article"], case["as_of"], *options, *known(case))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 answer = json.loads(result.stdout)
                 self.assertEqual(answer["outcome"], case["outcome"])
                 self.assertEqual(answer.get("edition"), case.get("edition"))
                 if case["outcome"] == "found":
-                    proof = ("text", "start", "end", "repealed")
+                    self.assertTrue(answer["text"] == case["text"], "the text differs")
+                    proof = ("start", "end", "repealed")
                     self.assertEqual([answer[field] for field in proof], [case[field] for field in proof])
 
     def test_the_package_holds_the_exact_units_of_every_case(self):
@@ -91,7 +106,8 @@ class SourceTest(unittest.TestCase):
                     [(case["start"], case["end"], case["repealed"])],
                 )
                 frozen = (out / edition["file"]["path"]).read_bytes()
-                self.assertEqual(frozen[case["start"] : case["end"]], case["text"].encode("utf-8"))
+                same = frozen[case["start"] : case["end"]] == case["text"].encode("utf-8")
+                self.assertTrue(same, "the text differs")
 
     def reader_makes_mistake(self, change):
         """Makes read() return something else. The change is an expression over reading, for instance its units."""
@@ -181,14 +197,14 @@ class SourceTest(unittest.TestCase):
                     f"reading._replace(units=[u._replace(article={f'{article}({paragraph})'!r}, paragraph=None) "
                     f"if (u.article, u.paragraph) == {(article, paragraph)!r} else u for u in reading.units])"
                 )
-                question = ["lookup", case["work"], article, case["as_of"], "--paragraph", paragraph]
+                question = ["lookup", case["work"], article, case["as_of"], "--paragraph", paragraph, *known(case)]
                 self.assert_refused("outline_differs", *question)
 
     def test_a_unit_the_reader_skips_is_never_proven_absent(self):
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
         found = [case for case in cases if case["outcome"] == "found"]
         case = next((case for case in found if stated(case)), found[0])
-        question = ["lookup", case["work"], case["article"], case["as_of"]]
+        question = ["lookup", case["work"], case["article"], case["as_of"], *known(case)]
         question += ["--paragraph", case["paragraph"]] if "paragraph" in case else []
         self.reader_makes_mistake(
             f"reading._replace(units=[u for u in reading.units if u.article != {case['article']!r}])"
@@ -216,6 +232,46 @@ class SourceTest(unittest.TestCase):
                 if edition["edition"] in outlines.get(work["work"], {}):
                     data = (ROOT / edition["file"]["path"]).read_bytes()
                     yield work["work"], edition["edition"], data, read(data).units
+
+    def test_findings_name_places_and_never_print_the_law(self):
+        outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
+        texts = ["a line of law from the outline"]
+        for work, edition, _, _ in self.outlined():
+            rows = outlines[work][edition]["lines"]
+            texts += [row for row in rows if isinstance(row, str) and len(row) > 20]
+            outlines[work][edition]["lines"] = [texts[0], [texts[0]], *(row for row in rows if isinstance(row, list))]
+        (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        # A finding names its case, and an author may use the law's own title there.
+        untitled = [{**case, "title": f"case {number}"} for number, case in enumerate(cases, 1)]
+        (self.copy / "cases.json").write_text(json.dumps(untitled), encoding="utf-8")
+        self.reader_makes_mistake(
+            "reading._replace(units=[u._replace(end=max(u.end - 1, u.start + 1), repealed=not u.repealed) "
+            "for u in reading.units])"
+        )
+        code = (
+            "import source as s; facts = s.load_facts(s.ROOT)\n"
+            "for finding in s.check_inputs(s.ROOT, facts) + s.check_cases(s.ROOT, facts): print(*finding)"
+        )
+        command = [sys.executable, "-B", "-c", code]
+        result = subprocess.run(command, cwd=self.copy, stdout=subprocess.PIPE, encoding="utf-8")
+        self.assertIn("answer_differs_from_case", result.stdout)
+        self.assertEqual("outline_differs" in result.stdout, bool(list(self.outlined())))
+        for text in texts:
+            shown = text in result.stdout or json.dumps(text, ensure_ascii=False)[1:-1] in result.stdout
+            self.assertFalse(shown, "a finding prints a line of the file or the outline")
+        for text in [case["text"] for case in cases if case["outcome"] == "found" and len(case["text"]) > 20]:
+            self.assertFalse(repr(text[:-1])[1:-1] in result.stdout, "a finding prints the text of a case")
+
+    def test_a_record_in_another_encoding_is_named(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        for name in ("facts.json", "outline.json", "cases.json", "inputs/RETRIEVAL.tsv"):
+            with self.subTest(name):
+                good = (self.copy / name).read_bytes()
+                (self.copy / name).write_bytes(good.decode("utf-8").encode("utf-16"))
+                self.assert_refused(f"{name}: ", "build-package", self.folder / "package")
+                (self.copy / name).write_bytes(good)
 
     def test_a_moved_start_or_end_differs_from_the_outline_without_any_case(self):
         (self.copy / "cases.json").write_text("[]", encoding="utf-8")
@@ -275,10 +331,17 @@ class SourceTest(unittest.TestCase):
         outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
         missing = outlines[case["work"]][case["edition"]]["absent"]
         missing.append({"article": "no such article", "paragraph": None})
+        missing.append({"article": "no such paragraph", "paragraph": "1"})
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
-        for article, outcome in (("no such article", "absent_in_edition"), ("The annex", "not_indexed")):
-            with self.subTest(article):
-                result = self.run_source("lookup", case["work"], article, case["as_of"])
+        for article, paragraph, outcome in (
+            ("no such article", [], "absent_in_edition"),
+            ("no such article", ["--paragraph", "1"], "not_indexed"),
+            ("no such paragraph", [], "not_indexed"),
+            ("no such paragraph", ["--paragraph", "1"], "absent_in_edition"),
+            ("The annex", [], "not_indexed"),
+        ):
+            with self.subTest((article, paragraph)):
+                result = self.run_source("lookup", case["work"], article, case["as_of"], *paragraph, *known(case))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["outcome"], outcome)
         if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
@@ -302,6 +365,7 @@ class SourceTest(unittest.TestCase):
             {"absent": ["3"], "lines": []},
             {"absent": [{"article": "3"}], "lines": []},
             {"absent": [{"article": 3, "paragraph": None}], "lines": []},
+            {"absent": [{"article": None, "paragraph": None}], "lines": []},
             {"absent": [{"article": "3", "paragraph": ""}], "lines": []},
             {"absent": [{"article": "3", "paragraph": None, "part": "Annex"}], "lines": []},
         ):
@@ -309,12 +373,27 @@ class SourceTest(unittest.TestCase):
                 (self.copy / "outline.json").write_text(json.dumps({work: {edition: outline}}), encoding="utf-8")
                 self.assert_refused(f"outline.json, {work} {edition}: ")
                 self.assert_refused("outline.json, ", "build-package", self.folder / "package")
+        for outlines in ([], {work: []}):
+            with self.subTest(outlines):
+                (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+                self.assert_refused("outline.json holds an object per law")
 
     def test_an_outline_for_an_edition_that_is_not_held_is_named(self):
-        outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
-        outlines["NO-SUCH-WORK"] = {"2024-01-01": {"absent": [], "lines": []}}
+        known_law = self.facts["works"][0]["work"]
+        for work in ("NO-SUCH-WORK", known_law):
+            with self.subTest(work):
+                outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
+                outlines.setdefault(work, {})["no such edition"] = {"absent": [], "lines": []}
+                (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+                self.assert_refused(f"outline_without_held_edition\t{work} no such edition")
+
+    def test_an_outline_for_a_file_the_reader_cannot_read_is_named(self):
+        work, edition = next((work, edition) for work in self.facts["works"] for edition in held({"works": [work]}))
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write("\n\ndef read(data):\n    raise Unreadable('any_reason', 0)\n")
+        outlines = {work["work"]: {edition["edition"]: {"absent": [], "lines": []}}}
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
-        self.assert_refused("outline_without_held_edition\tNO-SUCH-WORK 2024-01-01")
+        self.assert_refused(f"outline_for_unreadable_file\t{edition['file']['path']}")
 
     def test_a_unit_in_the_file_cannot_be_stated_absent(self):
         for work, edition, _, units in self.outlined():
@@ -323,6 +402,15 @@ class SourceTest(unittest.TestCase):
                 outlines[work][edition]["absent"].append({"article": unit.article, "paragraph": unit.paragraph})
                 (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
                 with self.subTest(f"{edition} {unit.path}"):
+                    self.assert_refused("absent_unit_is_in_file")
+        # The Engine also refuses an absent article when only its paragraphs are indexed.
+        self.reader_makes_mistake("reading._replace(units=[u for u in reading.units if u.paragraph])")
+        for work, edition, _, units in self.outlined():
+            for unit in [unit for unit in units if unit.paragraph is not None][:1]:
+                outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
+                outlines[work][edition]["absent"].append({"article": unit.article, "paragraph": None})
+                (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+                with self.subTest(f"{edition} {unit.path} without its article"):
                     self.assert_refused("absent_unit_is_in_file")
 
     def test_an_edition_without_an_outline_is_packed_as_incomplete(self):
@@ -480,16 +568,272 @@ class SourceTest(unittest.TestCase):
         self.publisher_states(sha512="None")
         self.assert_refused("file_ambiguous_in_publisher_list")
 
-    def test_an_edition_only_the_publisher_lists_is_named(self):
+    def two_editions_on_the_same_days(self):
+        """Two readable editions in force on the same days. The first is shown until 31 March 2031, then the second."""
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        cases = {(case["work"], case["edition"]): case for case in cases if case["outcome"] == "found"}
         for work in self.facts["works"]:
-            covered = [
-                edition
-                for edition in work["editions"]
-                if edition["in_force"]["from"] <= work["coverage"].get("until", "9999-12-31")
-                and edition["in_force"].get("until", "9999-12-31") >= work["coverage"]["from"]
-            ]
-            if covered:
+            editions = [e for e in work["editions"] if (work["work"], e["edition"]) in cases]
+            if len(editions) > 1:
                 break
+        else:
+            self.skipTest("no work has two editions with a found case")
+        first, second = editions[:2]
+        labels = (first["edition"], second["edition"])
+        for holder, field in itertools.product((work, first, second), ("register_live_from", "withdrawn")):
+            holder.pop(field, None)
+        work.pop("register_live_from_basis", None)
+        work["coverage"] = {"from": "2030-01-01", "until": "2030-12-31"}
+        for edition in work["editions"]:
+            edition["in_force"] = {"from": "2030-01-01"} if edition["edition"] in labels else {"from": "2031-01-01"}
+        first.update(shown={"from": "2030-01-01", "until": "2031-03-31"}, registered_at="2030-01-01T09:00:00+01:00")
+        second.update(shown={"from": "2031-04-01"}, registered_at="2031-04-03T09:00:00+02:00")
+        work["publisher_manifest"]["generated_at"] = "2031-06-15T12:00:00.0286889+02:00"
+        self.save_facts()
+        self.publisher_states(
+            in_force=f"{{'from': '2030-01-01' if row.edition in {labels!r} else '2031-01-01'}} "
+            f"if row.work == {work['work']!r} else row.in_force"
+        )
+        case = cases[work["work"], first["edition"]]
+        paragraph = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+        return work, first, second, ["lookup", work["work"], case["article"], "2030-06-01", *paragraph]
+
+    def test_the_day_an_edition_was_shown_picks_between_two_in_force(self):
+        work, first, second, question = self.two_editions_on_the_same_days()
+
+        def answer(*known):
+            result = self.run_source(*question, *known)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            answer = json.loads(result.stdout)
+            return answer.get("edition") or answer["outcome"]
+
+        for turn in ("as listed", "in reverse"):
+            with self.subTest(turn):
+                self.assertEqual(answer("--as-known-on", "2031-03-31"), first["edition"])
+                self.assertEqual(answer("--as-known-on", "2031-04-01"), second["edition"])
+                self.assertEqual(answer(), second["edition"])
+            work["editions"].reverse()
+            self.save_facts()
+        self.assertEqual(answer("--as-known-on", "2029-12-31"), "not_shown")
+        self.assertEqual(answer("--as-known-on", "2031-06-14"), second["edition"])
+        self.assertEqual(answer("--as-known-on", "2031-06-15"), "outside_knowledge")
+        work["publisher_manifest"]["generated_at"] = "2031-03-31T21:59:59+00:00"
+        self.save_facts()
+        self.assertEqual(answer(), first["edition"])
+        work["publisher_manifest"]["generated_at"] = "2031-03-31T22:00:00+00:00"
+        self.save_facts()
+        self.assertEqual(answer(), second["edition"])
+
+    def test_an_edition_registered_after_the_day_asked_about_is_not_confirmed(self):
+        work, _, second, question = self.two_editions_on_the_same_days()
+        work["register_live_from"] = "2031-01-01T00:00:00+01:00"
+        work["register_live_from_basis"] = "inferred_from_register"
+        self.save_facts()
+        for known, outcome, edition in (("2031-04-02", "not_confirmed", None), ("2031-04-03", None, second["edition"])):
+            with self.subTest(known):
+                result = self.run_source(*question, "--as-known-on", known)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                answer = json.loads(result.stdout)
+                self.assertEqual(answer.get("edition"), edition)
+                if outcome:
+                    self.assertEqual(answer["outcome"], outcome)
+
+    def test_two_editions_shown_on_the_same_day_are_never_chosen_between(self):
+        work, first, second, question = self.two_editions_on_the_same_days()
+        second["shown"] = {"from": "2031-03-31"}
+        others = [edition for edition in work["editions"] if edition not in (first, second)]
+        for editions in ([first, *others, second], [second, *others, first]):
+            work["editions"] = editions
+            self.save_facts()
+            self.assert_refused("editions_shown_on_the_same_days")
+            self.assert_refused("editions_shown_on_the_same_days", "build-package", self.folder / "package")
+        self.forget_outlines()
+        for is_held, withdrawn in (
+            (True, {"last_seen_generated_at": None}),
+            (False, None),
+            (False, {}),
+            (False, {"last_seen_generated_at": "2031-04-01"}),
+        ):
+            with self.subTest((is_held, withdrawn)):
+                first.update(held=is_held, withdrawn=withdrawn)
+                self.save_facts()
+                self.assert_refused(f"facts.json, {work['work']}: ")
+        first["withdrawn"] = {"how": "item_deleted", "last_seen_generated_at": "2031-04-01T09:00:00+02:00"}
+        self.save_facts()
+        self.assert_refused("2 editions", *question, "--as-known-on", "2031-03-31")
+        for known, edition in (("2031-03-30", first), ("2031-04-03", second)):
+            result = self.run_source(*question, "--as-known-on", known)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout).get("edition"), edition["edition"])
+
+    def test_only_an_edition_removed_from_the_publishers_list_may_be_missing_there(self):
+        work = self.facts["works"][0]
+        gone = {**work["editions"][0], "edition": "gone", "held": False}
+        gone.pop("file", None)
+        work["editions"].append(gone)
+        for how, refused in (("removed_from_manifest", False), ("item_deleted", True), (None, True)):
+            with self.subTest(how):
+                gone["withdrawn"] = {"how": how, "last_seen_generated_at": None}
+                self.save_facts()
+                result = self.run_source("check-inputs")
+                self.assertEqual(result.returncode, int(refused), result.stderr)
+                self.assertEqual("edition_not_in_publisher_list" in result.stderr, refused)
+        work["editions"].remove(gone)
+        work, (edition, *_) = self.listed_editions()
+        edition.update(held=False, withdrawn={"how": "removed_from_manifest", "last_seen_generated_at": None})
+        self.forget_outlines()
+        self.save_facts()
+        self.assert_refused(f"removed_edition_in_publisher_list\t{work['work']} {edition['edition']}")
+
+    def test_editions_only_shown_together_on_days_nobody_can_ask_about_are_accepted(self):
+        work, first, second, _ = self.two_editions_on_the_same_days()
+        for ours, theirs, refused in (
+            ({"from": "2030-01-01"}, {"from": "2031-06-16"}, False),
+            ({"from": "2030-01-01"}, {"from": "2031-06-15"}, True),
+            ({"from": "1990-01-01", "until": "1995-12-31"}, {"from": "1990-01-01"}, False),
+            ({"from": "1990-01-01", "until": "1996-01-01"}, {"from": "1990-01-01"}, True),
+        ):
+            with self.subTest((ours, theirs)):
+                first["shown"], second["shown"] = ours, theirs
+                self.save_facts()
+                result = self.run_source("check-inputs")
+                self.assertEqual("editions_shown_on_the_same_days" in result.stderr, refused)
+                self.assertEqual(result.returncode, int(refused), result.stderr)
+        # Half past midnight on 16 June in Amsterdam.
+        work["publisher_manifest"]["generated_at"] = "2031-06-15T22:30:00+00:00"
+        first["shown"], second["shown"] = {"from": "2030-01-01"}, {"from": "2031-06-16"}
+        self.save_facts()
+        self.assert_refused("editions_shown_on_the_same_days")
+
+    def test_a_case_is_asked_as_known_on_its_own_day(self):
+        work, first, second, _ = self.two_editions_on_the_same_days()
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        cases = [case for case in cases if case["outcome"] == "found" and case["work"] == work["work"]]
+        first_case = next(case for case in cases if case["edition"] == first["edition"])
+        second_case = next(case for case in cases if case["edition"] == second["edition"])
+        second_case.pop("as_known_on", None)
+        first_case["as_known_on"] = "2031-03-31"
+        for case in (first_case, second_case):
+            case["as_of"] = "2030-06-01"
+        (self.copy / "cases.json").write_text(json.dumps([first_case, second_case]), encoding="utf-8")
+        code = "import source as s\nfor finding in s.check_cases(s.ROOT, s.load_facts(s.ROOT)): print(finding[0])"
+        command = [sys.executable, "-B", "-c", code]
+        result = subprocess.run(command, cwd=self.copy, stdout=subprocess.PIPE, encoding="utf-8")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("answer_differs_from_case", result.stdout)
+
+    def choose(self, generated_at, as_known_on=None, shown=None, registered_at="2020-01-01T00:00:00+00:00", **work):
+        """What choose_edition makes of one invented edition: its name, or the outcome that takes its place."""
+        edition = {"edition": "the edition", "in_force": {"from": "2030-01-01"}, "registered_at": registered_at}
+        edition["shown"] = shown or {"from": "2020-01-01"}
+        work.update(work="ANY", coverage={"from": "2030-01-01"}, editions=[edition])
+        work["publisher_manifest"] = {"generated_at": generated_at}
+        chosen, refusal = choose_edition(work, "2030-06-01", as_known_on)
+        return refusal or chosen["edition"]
+
+    def test_days_run_on_amsterdam_time(self):
+        for time, day in (
+            ("2031-01-14T22:59:59.999999999+00:00", "2031-01-14"),
+            ("2031-01-14T23:00:00+00:00", "2031-01-15"),
+            ("2031-01-15T00:30:00+05:00", "2031-01-14"),
+            ("2031-03-29T22:30:00+00:00", "2031-03-29"),
+            ("2031-03-30T22:30:00+00:00", "2031-03-31"),
+            ("2031-10-25T22:30:00+00:00", "2031-10-26"),
+            ("2031-10-26T22:30:00+00:00", "2031-10-26"),
+        ):
+            with self.subTest(time):
+                self.assertEqual(self.choose(time, shown={"from": day, "until": day}), "the edition")
+        for day, end in (
+            ("2031-01-15", "2031-01-15T22:59:59.99999999"),
+            ("2031-03-30", "2031-03-30T21:59:59.99999999"),
+            ("2031-07-15", "2031-07-15T21:59:59.99999999"),
+            ("2031-10-26", "2031-10-26T22:59:59.99999999"),
+        ):
+            with self.subTest(day):
+                self.assertEqual(self.choose(end + "9+00:00", day), "the edition")
+                self.assertEqual(self.choose(end + "8+00:00", day), "outside_knowledge")
+        with self.assertRaises(Stop):
+            self.choose("2031-01-01T00:00:00+01:00", "1995-12-31")
+
+    def test_registration_counts_from_the_moment_the_register_was_live(self):
+        before, cut_off, after = (f"2031-06-15T10:00:00.{digits}+00:00" for digits in ("1", "10000001", "1000001"))
+        for live_from, registered_at, answer in (
+            (before, before, "the edition"),
+            (before, cut_off, "the edition"),
+            (before, after, "not_confirmed"),
+            (cut_off, after, "not_confirmed"),
+            (after, after, "the edition"),
+        ):
+            with self.subTest((live_from, registered_at)):
+                chosen = self.choose(cut_off, registered_at=registered_at, register_live_from=live_from)
+                self.assertEqual(chosen, answer)
+
+    def test_a_register_needs_its_start_and_how_you_know_it(self):
+        work = self.facts["works"][0]
+        start, basis = "register_live_from", "register_live_from_basis"
+        for stated in (
+            {start: "2020-01-01T00:00:00+01:00"},
+            {start: "2020-01-01T00:00:00+01:00", basis: "guess"},
+            {basis: "publisher_stated"},
+        ):
+            with self.subTest(stated):
+                work.pop(start, None)
+                work.pop(basis, None)
+                work.update(stated)
+                self.save_facts()
+                self.assert_refused("register_live_from_basis")
+        for known in ("publisher_stated", "inferred_from_register"):
+            with self.subTest(known):
+                work.update({start: "2020-01-01", basis: known})
+                self.save_facts()
+                self.assert_refused("isn't a time written as")
+                work[start] = "2020-01-01T00:00:00+01:00"
+                self.save_facts()
+                result = self.run_source("check-inputs")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_case_with_a_day_the_engine_cannot_read_stops_the_build(self):
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        for field in ("as_of", "as_known_on"):
+            for bad in ("", None, 0, [], "2024-6-1", "20240601", "2024-W23-6", "nonsense", " 2024-06-01"):
+                with self.subTest(f"{field} {bad!r}"):
+                    (self.copy / "cases.json").write_text(json.dumps([{**cases[0], field: bad}]), encoding="utf-8")
+                    finding = f"cases.json, {cases[0]['title']}: {field}"
+                    self.assert_refused(finding, "build-package", self.folder / "package")
+
+    def test_a_time_the_engine_cannot_read_is_refused(self):
+        work = self.facts["works"][0]
+        edition, manifest = work["editions"][0], work["publisher_manifest"]
+        for holder, field in ((manifest, "generated_at"), (edition, "registered_at")):
+            good = holder[field]
+            for bad in (
+                "2031-01-01T00:00:00Z",
+                "2031-01-01",
+                "2031-02-30T00:00:00+01:00",
+                "2031-01-01T24:00:00+01:00",
+                "2031-01-01T00:00:00+01:75",
+                None,
+            ):
+                with self.subTest(f"{field} {bad}"):
+                    holder[field] = bad
+                    self.save_facts()
+                    self.assert_refused("isn't a time written as")
+            holder[field] = good
+        for bad, finding in (
+            ({"from": "2031-01-01", "until": "2030-01-01"}, "ends before it starts"),
+            (None, "a period has 'from'"),
+        ):
+            edition["shown"] = bad
+            self.save_facts()
+            self.assert_refused(finding)
+
+    def test_an_edition_only_the_publisher_lists_is_named(self):
+        work, covered = self.listed_editions(
+            lambda work, edition: edition["in_force"]["from"] <= work["coverage"].get("until", "9999-12-31")
+            and edition["in_force"].get("until", "9999-12-31") >= work["coverage"]["from"]
+        )
         work["editions"].remove(covered[-1])
         self.save_facts()
         self.assert_refused(f"publisher_edition_left_out\t{work['work']} {covered[-1]['edition']}")
@@ -505,14 +849,14 @@ class SourceTest(unittest.TestCase):
             window.update(good)
 
     def test_a_period_the_publishers_list_gets_wrong_is_named(self):
-        work = self.facts["works"][0]
-        name = f"{work['work']} {work['editions'][0]['edition']}"
+        work, editions = self.listed_editions()
+        name = f"{work['work']} {editions[0]['edition']}"
         untouched = (self.copy / "reader.py").read_bytes()
         for period in ({"from": "2025-2-01"}, {"from": "2025-01-01", "until": "2024-12-31"}, {}):
             with self.subTest(period):
                 (self.copy / "reader.py").write_bytes(untouched)
                 self.publisher_states(
-                    in_force=f"{period!r} if row.edition == {work['editions'][0]['edition']!r} else row.in_force"
+                    in_force=f"{period!r} if row.edition == {editions[0]['edition']!r} else row.in_force"
                 )
                 self.assert_refused(f"publisher_period_invalid\t{name}")
 
@@ -599,14 +943,13 @@ class SourceTest(unittest.TestCase):
         self.assert_refused("file_differs_from_publisher_list", "build-package", self.folder / "package")
 
     def test_an_edition_the_publisher_does_not_list_is_named(self):
-        work = self.facts["works"][0]
-        work["editions"][0]["edition"] = "unlisted"
+        work, editions = self.listed_editions()
+        editions[0]["edition"] = "unlisted"
         self.save_facts()
         self.assert_refused(f"edition_not_in_publisher_list\t{work['work']} unlisted")
 
     def test_other_dates_than_the_publishers_are_named(self):
-        work = self.facts["works"][0]
-        edition = work["editions"][0]
+        work, (edition, *_) = self.listed_editions()
         edition["in_force"]["from"] = "1000-01-01"
         self.save_facts()
         self.assert_refused(f"in_force_differs_from_publisher_list\t{work['work']} {edition['edition']}")
@@ -652,7 +995,7 @@ class SourceTest(unittest.TestCase):
             result = self.run_source("build-package", out)
             self.assertEqual(result.returncode, 0, result.stderr)
             built.append({p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()})
-        self.assertEqual(built[0], built[1])
+        self.assertTrue(built[0] == built[1], "two builds differ")
         manifest = json.loads(built[0].pop("source.json").decode("utf-8"))
         self.assertEqual(
             {file["path"]: (file["size"], file["sha256"]) for file in manifest["files"]},
@@ -660,7 +1003,7 @@ class SourceTest(unittest.TestCase):
         )
         for edition in held(self.facts):
             path = edition["file"]["path"]
-            self.assertEqual(built[0][path], (ROOT / path).read_bytes())
+            self.assertTrue(built[0][path] == (ROOT / path).read_bytes(), f"{path} differs in the package")
 
 
 if __name__ == "__main__":

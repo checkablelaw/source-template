@@ -69,7 +69,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says.
-7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent, or want every start and end checked.
+7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent, or want every start and end checked. `check-inputs` refuses an outline for a file your reader can't read.
 8. Run the check, the tests and `build-package` again, then replace this README.
 
 `source.py` and `tests/test_source.py` stay as they are.
@@ -92,7 +92,7 @@ The first number is how often the text occurs. When it isn't 1, the command give
 
 An outline in `outline.json` has two required fields.
 
-`lines` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number, whether it's repealed, its first byte and the byte after its last one. `["2", "1", false, 420, 486]` is article 2(1), and `["2", null, false, 395, 499]` is article 2 as a whole. A lookup in an edition without an outline that answers `not_indexed` prints the lines your reader makes. Use them to see that every article and paragraph has its own row. Take the numbers from the publisher's file by another route, such as the command above or a second parser: a wrong end that you copy from your reader stays wrong.
+`lines` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number, whether it's repealed, its first byte and the byte after its last one. `["2", "1", false, 420, 486]` is article 2(1), and `["2", null, false, 395, 499]` is article 2 as a whole. Text on one line in the file is split where a row goes in, but not at the end of an article with paragraphs: `</article></act>` stays one line. A lookup in an edition without an outline that answers `not_indexed` prints the lines your reader makes. Use them to see that every article and paragraph has its own row. Take the numbers from the publisher's file by another route, such as the command above or a second parser: a wrong end that you copy from your reader stays wrong.
 
 `absent` lists the articles and paragraphs that aren't in the edition, or is `[]`:
 
@@ -108,17 +108,39 @@ Without an outline, you can't state that an article is absent, and `check-inputs
 
 When a file states its own law and edition, `read` returns them, and `check-inputs` refuses the file if they differ from `facts.json`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, return `None`. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
 
+### Two editions for the same day
+
+A publisher can replace an edition by another one for the same days, for instance to correct a mistake. Both stay in `facts.json`, each with its own `shown`: the days on which the publisher showed that edition. `lookup` answers from the edition that was in force on the day you ask about and shown on the day in `--as-known-on`. Without that option it takes the day in `generated_at`, when the publisher made its list. Days run on Amsterdam time, as in the Engine. A case in `cases.json` can state `as_known_on` too, and needs it for an edition that was replaced.
+
+| Outcome | Meaning |
+| --- | --- |
+| `not_shown` | No edition in force on that day was shown on the day in `--as-known-on` |
+| `outside_knowledge` | The day in `--as-known-on` ends after the publisher made its list |
+| `not_confirmed` | The edition was registered after the day in `--as-known-on`, and the register was already live at the end of that day |
+
+A register is live from the moment the publisher adds each edition to it on publication. When you know that moment, state it for the law in `facts.json` as `register_live_from`, and how you know it as `register_live_from_basis`: `publisher_stated` or `inferred_from_register`. Without it, `lookup` never answers `not_confirmed`.
+
+`check-inputs` refuses two editions that were in force and shown on the same days within your coverage, unless the publisher withdrew one and you mark it in `facts.json`. A withdrawn edition has `"held": false` and a `withdrawn` object:
+
+```json
+"withdrawn": {"how": "item_deleted", "last_seen_generated_at": "2026-11-01T09:00:00+00:00"}
+```
+
+`last_seen_generated_at` is the `generated_at` of the last publisher's list that showed the edition as live, or `null` when you never saw such a list. `how` is `removed_from_manifest`, `item_deleted` or, with `null`, `deleted_unseen`. An edition with `removed_from_manifest` has to be missing from the publisher's list, so nothing checks its days. Any other edition has to be in it. On the days when a withdrawn edition and another one were both shown, `lookup` stops and names them, because only the Engine can weigh a withdrawn edition.
+
+Give an edition `"held": false` while no question can reach it, for instance because the publisher shows it only after `generated_at`. It can't have a `found` case, and `build-package` refuses a readable edition without one.
+
 ### Two digests
 
 Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. It doesn't compare `shown` and `registered_at`, so check those yourself. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
+`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. It doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
 
 If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
 
 ### XML, PDF and other formats
 
-`read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes, and whether it's repealed. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
+`read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes, and whether it's repealed. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. Keep the publisher's text out of labels, paths, case titles and error messages: the checks print those, and a CI log can be public. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
 A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests.
 
@@ -132,7 +154,7 @@ python3 source.py build-package <empty-folder>
 
 This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
 
-The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` and the tests do. The Engine also weighs when an edition was shown and registered, which `lookup` ignores.
+The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` and the tests do.
 
 ## What doesn't update by itself
 
@@ -144,7 +166,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 
 There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case can still pass when the edition has no outline, or when you copied the mistake into it. Someone else has to check your answers against the publisher.
+Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case can still pass when the edition has no outline, or when you copied the mistake into it. The checks don't compare `path` and `parents` with the file. Someone else has to check your answers against the publisher.
 
 ## Licence
 

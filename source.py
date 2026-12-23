@@ -9,6 +9,7 @@ import csv
 import datetime
 import functools
 import hashlib
+import itertools
 import json
 import re
 import shutil
@@ -27,8 +28,15 @@ class Stop(Exception):
     """The Source's own files are wrong, so there is no answer to give."""
 
 
+def read_json(root, name):
+    try:
+        return json.loads((root / name).read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeError) as error:
+        raise Stop(f"{name}: {error}") from None
+
+
 def load_facts(root):
-    facts = json.loads((root / "facts.json").read_text(encoding="utf-8"))
+    facts = read_json(root, "facts.json")
     seen = set()
     for work in facts["works"]:
         if work["work"] in seen:
@@ -38,9 +46,38 @@ def load_facts(root):
         for edition in editions:
             if editions.count(edition) > 1:
                 raise Stop(f"facts.json lists {work['work']} {edition} more than once")
-        for period in [work["coverage"]] + [edition["in_force"] for edition in work["editions"]]:
+        periods, times = [work["coverage"]], [work["publisher_manifest"]["generated_at"]]
+        if "register_live_from" in work or "register_live_from_basis" in work:
+            basis = work.get("register_live_from_basis")
+            if "register_live_from" not in work or basis not in ("publisher_stated", "inferred_from_register"):
+                raise Stop(
+                    f"facts.json, {work['work']}: register_live_from and register_live_from_basis go together, and "
+                    "the basis is 'publisher_stated' or 'inferred_from_register'"
+                )
+            times.append(work["register_live_from"])
+        for edition in work["editions"]:
+            periods += [edition["in_force"], edition["shown"]]
+            times.append(edition["registered_at"])
+            if "withdrawn" in edition:
+                withdrawn = edition["withdrawn"]
+                usable = isinstance(withdrawn, dict) and "last_seen_generated_at" in withdrawn
+                if edition["held"] is not False or not usable:
+                    raise Stop(
+                        f"facts.json, {work['work']}: {edition['edition']} is withdrawn, so it needs \"held\": false "
+                        "and a last_seen_generated_at in 'withdrawn', which may be null"
+                    )
+                if withdrawn["last_seen_generated_at"] is not None:
+                    times.append(withdrawn["last_seen_generated_at"])
+        for period in periods:
             if period_problem(period):
                 raise Stop(f"facts.json, {work['work']}: {period_problem(period)}")
+        for time in times:
+            try:
+                instant(time)
+            except (TypeError, ValueError, OverflowError):
+                raise Stop(
+                    f"facts.json, {work['work']}: {time!r} isn't a time written as YYYY-MM-DDTHH:MM:SS+HH:MM"
+                ) from None
     for _, edition in held_editions(facts):
         stated = edition["file"]["publisher_sha512"]
         if stated is not None and not re.fullmatch("[0-9a-f]{128}", str(stated)):
@@ -56,8 +93,8 @@ def day(text):
 
 def period_problem(period):
     """What is wrong with a period, or None. Periods are compared as text, which only works for whole ISO dates."""
-    if "from" not in period or not set(period) <= {"from", "until"}:
-        return f"a period has 'from' and may have 'until', not {sorted(period)}"
+    if not isinstance(period, dict) or "from" not in period or not set(period) <= {"from", "until"}:
+        return f"a period has 'from' and may have 'until', not {period!r}"
     for date in period.values():
         try:
             day(date)
@@ -68,8 +105,39 @@ def period_problem(period):
     return None
 
 
-def overlap(a, b):
-    return a["from"] <= b.get("until", "9999-12-31") and b["from"] <= a.get("until", "9999-12-31")
+def instant(text):
+    """A time as (UTC, nanoseconds). Publishers write more decimals than datetime keeps, and the Engine reads nine."""
+    pattern = r"(dddd-dd-ddT(?!24)dd:dd:dd)(?:\.(d{1,9}))?([+-]dd:[0-5]d)".replace("d", "[0-9]")
+    match = re.fullmatch(pattern, text)
+    if match is None:
+        raise ValueError(text)
+    moment = datetime.datetime.fromisoformat(match[1] + match[3]).astimezone(datetime.timezone.utc)
+    return moment, int((match[2] or "").ljust(9, "0"))
+
+
+def amsterdam_offset(moment):
+    """The clock the Engine's days run on. Computed, because Python doesn't always find a time zone database."""
+
+    def last_sunday(month):
+        day = datetime.datetime(moment.year, month, 31, 1, tzinfo=datetime.timezone.utc)
+        return day - datetime.timedelta(days=day.isoweekday() % 7)
+
+    return datetime.timedelta(hours=2 if last_sunday(3) <= moment < last_sunday(10) else 1)
+
+
+def amsterdam_day(moment):
+    return (moment + amsterdam_offset(moment)).date().isoformat()
+
+
+def end_of_day(date):
+    if date < "1996-01-01":
+        raise Stop(f"{date} is before 1996-01-01, the first day the Engine can ask about")
+    noon = datetime.datetime.fromisoformat(date + "T12:00:00+00:00")
+    return noon + datetime.timedelta(hours=11, minutes=59, seconds=59) - amsterdam_offset(noon), 999_999_999
+
+
+def overlap(*periods):
+    return max(p["from"] for p in periods) <= min(p.get("until", "9999-12-31") for p in periods)
 
 
 def held_editions(facts):
@@ -82,8 +150,11 @@ def held_editions(facts):
 def check_inputs(root, facts):
     """Every problem with the files in inputs/, as (code, path)."""
     findings = []
-    with open(root / "inputs/RETRIEVAL.tsv", encoding="utf-8", newline="") as rows:
-        recorded = {row["path"]: row for row in csv.DictReader(rows, delimiter="\t")}
+    try:
+        with open(root / "inputs/RETRIEVAL.tsv", encoding="utf-8", newline="") as rows:
+            recorded = {row["path"]: row for row in csv.DictReader(rows, delimiter="\t")}
+    except UnicodeError as error:
+        raise Stop(f"inputs/RETRIEVAL.tsv: {error}") from None
     present = {p.relative_to(root).as_posix() for p in (root / "inputs").rglob("*") if not p.is_dir()}
     findings += [("unlisted_file", path) for path in sorted(present - OUR_RECORDS - set(recorded))]
     findings += [("missing_file", path) for path in sorted(set(recorded) - present)]
@@ -122,6 +193,13 @@ def check_inputs(root, facts):
             for row in listed
             if row.work == work["work"] and row.edition not in editions and overlap(row.in_force, work["coverage"])
         ]
+        made_on = amsterdam_day(instant(work["publisher_manifest"]["generated_at"])[0])
+        askable = {"from": min("1996-01-01", made_on), "until": made_on}
+        findings += [
+            ("editions_shown_on_the_same_days", f"{work['work']} {a['edition']} {b['edition']}")
+            for a, b in itertools.combinations([e for e in work["editions"] if "withdrawn" not in e], 2)
+            if overlap(a["in_force"], b["in_force"], work["coverage"]) and overlap(a["shown"], b["shown"], askable)
+        ]
     return findings
 
 
@@ -135,6 +213,8 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
     """Compares an edition's days, file and digest with one row of the publisher's list, so rows can't be mixed up."""
     name = f"{work_id} {edition['edition']}"
     rows = [row for row in listed if (row.work, row.edition) == (work_id, edition["edition"])]
+    if edition.get("withdrawn", {}).get("how") == "removed_from_manifest":
+        return [("removed_edition_in_publisher_list", name)] if rows else []
     if len(rows) != 1:
         return [("edition_not_in_publisher_list" if not rows else "edition_twice_in_publisher_list", name)]
     row = rows[0]
@@ -161,22 +241,27 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
 
 def check_reading(root, work_id, label, path):
     """Compares the edition a file names with facts.json, and what the reader made of the file with outline.json."""
-    data = (root / path).read_bytes()
+    data, stated = (root / path).read_bytes(), stated_outline(root, work_id, label)
     try:
         reading = read_edition(data)
     except Unreadable:
-        return []
+        return [("outline_for_unreadable_file", path)] if stated else []
     findings = []
     if (reading.work or work_id, reading.edition or label) != (work_id, label):
         findings.append(("file_names_another_edition", f"{path}\t{reading.work} {reading.edition}"))
     findings += [("unit_bounds_impossible", f"{path}\t{problem}") for problem in impossible_bounds(data, reading.units)]
-    stated = stated_outline(root, work_id, label)
     if stated is None:
         return findings
     lines, found = stated["lines"], outline(data, reading.units)
     if lines != found:
-        rows = ["+" + json.dumps(row, ensure_ascii=False) for row in found if row not in lines]
-        rows += ["-" + json.dumps(row, ensure_ascii=False) for row in lines if row not in found]
+        rows = []
+        for whose, these, others in (("reader", found, lines), ("outline", lines, found)):
+            for number, row in enumerate(these, 1):
+                if row not in others:
+                    # A CI log can be public, so anything but a unit's labels and place is only counted.
+                    is_unit = isinstance(row, list) and [type(value) for value in row[2:]] == [bool, int, int]
+                    place = json.dumps(row, ensure_ascii=False) if is_unit else "text"
+                    rows.append(f"only in {whose}, row {number}: {place}")
         rows = rows or ["the same rows, in another order or number"]
         findings.append(("outline_differs", "\t".join([path] + rows)))
     for absent in stated["absent"]:
@@ -244,7 +329,7 @@ def text_lines(data):
 
 def stated_outlines(root):
     """outline.json as {(law, edition): outline}, refused when the Engine would trip over what it states."""
-    outlines = json.loads((root / "outline.json").read_text(encoding="utf-8"))
+    outlines = read_json(root, "outline.json")
     if not isinstance(outlines, dict) or not all(isinstance(editions, dict) for editions in outlines.values()):
         raise Stop("outline.json holds an object per law, with an outline per edition")
     outlines = {(work, label): stated for work, editions in outlines.items() for label, stated in editions.items()}
@@ -272,7 +357,13 @@ def check_cases(root, facts):
     """Every answer that differs from cases.json, and every case that differs from the frozen file itself."""
     findings, proven = [], set()
     files = {(work["work"], edition["edition"]): edition["file"]["path"] for work, edition in held_editions(facts)}
-    for case in json.loads((root / "cases.json").read_text(encoding="utf-8")):
+    for case in read_json(root, "cases.json"):
+        for field in {"as_of", "as_known_on"} & set(case):
+            try:
+                day(case[field])
+            except (TypeError, ValueError):
+                problem = f"{field} {case[field]!r} isn't a day written as YYYY-MM-DD"
+                raise Stop(f"cases.json, {case['title']}: {problem}") from None
         fields = ["outcome", "edition"]
         if case["outcome"] == "found":
             fields += ["text", "start", "end", "repealed"]
@@ -280,11 +371,12 @@ def check_cases(root, facts):
             if data[case["start"] : case["end"]] != case["text"].encode("utf-8"):
                 findings.append(("case_differs_from_file", case["title"]))
             proven.add((case["work"], case["edition"]))
-        answer = lookup(root, facts, case["work"], case["article"], case.get("paragraph"), case["as_of"])
+        days = (case["as_of"], case.get("as_known_on"))
+        answer = lookup(root, facts, case["work"], case["article"], case.get("paragraph"), *days)
         for field in fields:
             if answer.get(field) != case.get(field):
-                detail = f"{case['title']}\t{field}: {answer.get(field)!r}, not {case.get(field)!r}"
-                findings.append(("answer_differs_from_case", detail))
+                detail = "differs" if field == "text" else f"{answer.get(field)!r}, not {case.get(field)!r}"
+                findings.append(("answer_differs_from_case", f"{case['title']}\t{field}: {detail}"))
     for (work_id, label), path in sorted(files.items()):
         try:
             read_edition((root / path).read_bytes())
@@ -305,17 +397,38 @@ def is_in(window, day):
     return window["from"] <= day <= window.get("until", "9999-12-31")
 
 
-def lookup(root, facts, work_id, article, paragraph, as_of):
-    """What the reader finds for one day. Only the Engine weighs when an edition was shown or registered."""
+def choose_edition(work, as_of, as_known_on):
+    """The edition the Engine picks, or its outcome when it picks none. The rows of its decision table, in order."""
+    generated_at = instant(work["publisher_manifest"]["generated_at"])
+    cut_off = generated_at if as_known_on is None else end_of_day(as_known_on)
+    if not is_in(work["coverage"], as_of):
+        return None, "outside_coverage"
+    if cut_off > generated_at:
+        return None, "outside_knowledge"
+    shown_on = amsterdam_day(cut_off[0])
+    editions = [e for e in work["editions"] if is_in(e["in_force"], as_of)]
+    if not editions:
+        raise Stop(f"facts.json lists no edition of {work['work']} in force on {as_of}, a day it covers")
+    shown = [e for e in editions if is_in(e["shown"], shown_on)]
+    if not shown:
+        return None, "not_shown"
+    if len(shown) > 1:
+        names = ", ".join(e["edition"] for e in shown)
+        raise Stop(f"{len(shown)} editions of {work['work']} in force on {as_of} were shown on {shown_on}: {names}")
+    live_from = instant(work["register_live_from"]) if "register_live_from" in work else None
+    if live_from and live_from <= cut_off < instant(shown[0]["registered_at"]):
+        return None, "not_confirmed"
+    return shown[0], None
+
+
+def lookup(root, facts, work_id, article, paragraph, as_of, as_known_on=None):
+    """What the reader finds in the edition in force on one day, as the publisher showed it on another."""
     work = next((w for w in facts["works"] if w["work"] == work_id), None)
     if work is None:
         return {"outcome": "work_not_in_package"}
-    if not is_in(work["coverage"], as_of):
-        return {"outcome": "outside_coverage"}
-    editions = [e for e in work["editions"] if is_in(e["in_force"], as_of)]
-    if len(editions) != 1:
-        raise Stop(f"facts.json lists {len(editions)} editions of {work_id} in force on {as_of}; this lookup needs one")
-    edition = editions[0]
+    edition, refusal = choose_edition(work, as_of, as_known_on)
+    if refusal:
+        return {"outcome": refusal}
     answer = {"outcome": "edition_not_held", "edition": edition["edition"]}
     if not edition["held"]:
         return answer
@@ -396,6 +509,7 @@ def main():
     ask.add_argument("article")
     ask.add_argument("as_of", type=day, metavar="YYYY-MM-DD")
     ask.add_argument("--paragraph")
+    ask.add_argument("--as-known-on", type=day, metavar="YYYY-MM-DD", help="as the publisher showed the law that day")
     commands.add_parser("build-package", help="write the package into an empty folder").add_argument("out", type=Path)
     args = parser.parse_args()
     try:
@@ -404,12 +518,13 @@ def main():
             build_package(ROOT, facts, args.out)
             print(f"built {facts['package']['name']} {facts['package']['version']} in {args.out}")
             for work, edition in held_editions(facts):
-                if stated_outline(ROOT, work["work"], edition["edition"]) is None:
-                    print(f"no outline\t{work['work']} {edition['edition']}\tonly the bounds in cases are checked")
+                readable = read_once((ROOT / edition["file"]["path"]).read_bytes())[0]
+                if readable and stated_outline(ROOT, work["work"], edition["edition"]) is None:
+                    print(f"no outline\t{work['work']} {edition['edition']}\ta wrong start or end can go unnoticed")
             return 0
         require_clean_inputs(ROOT, facts)
         if args.command == "lookup":
-            answer = lookup(ROOT, facts, args.work, args.article, args.paragraph, args.as_of)
+            answer = lookup(ROOT, facts, args.work, args.article, args.paragraph, args.as_of, args.as_known_on)
             print(json.dumps(answer, indent=2, ensure_ascii=False))
             return 0
         for work, edition in held_editions(facts):
@@ -425,7 +540,7 @@ def main():
         return 0
     except KeyError as error:
         print(f"facts.json, cases.json or inputs/RETRIEVAL.tsv lacks {error}", file=sys.stderr)
-    except (Stop, OSError, json.JSONDecodeError) as error:
+    except (Stop, OSError, json.JSONDecodeError, UnicodeError) as error:
         print(error, file=sys.stderr)
     return 1
 
