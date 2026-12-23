@@ -10,6 +10,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple, Optional
+from unittest import mock
 
 import source
 from reader import Unreadable, read
@@ -29,6 +32,33 @@ def stated(case):
 
 def known(case):
     return ["--as-known-on", case["as_known_on"]] if "as_known_on" in case else []
+
+
+def mention(data, place, reason):
+    return {"at": list(place), "sha256": hashlib.sha256(data[slice(*place)]).hexdigest(), "reason": reason}
+
+
+class LanternPart(NamedTuple):
+    start: int
+    end: int
+    article: Optional[str] = None
+    paragraph: Optional[str] = None
+    no_law: bool = False
+    path: str = "/any"
+
+
+def place(data, text):
+    return data.index(text), data.index(text) + len(text)
+
+
+def lantern():
+    """An invented file with its units and the parts of a second reading. Text in brackets is a list nobody divided."""
+    data = b"Title 7\nArt 1 of 9 (1) Tea. loose text\nArt 2 cakes [list seven]\nAnnex I.Annex II."
+    first, second = place(data, b"Art 1 of 9 (1) Tea. loose text"), place(data, b"Art 2 cakes [list seven]")
+    units = [LanternPart(*first, "1"), LanternPart(*place(data, b"(1) Tea."), "1", "1"), LanternPart(*second, "2")]
+    beside = [LanternPart(*place(data, text)) for text in (b"loose text", b"[list seven]", b"Annex I.", b"Annex II.")]
+    markup = [LanternPart(*place(data, text), no_law=True) for text in (b"Title 7", b"Art 1 of 9")]
+    return data, units, (*units, *beside, LanternPart(*place(data, b"Art 2 cakes")), *markup)
 
 
 class SourceTest(unittest.TestCase):
@@ -53,18 +83,24 @@ class SourceTest(unittest.TestCase):
         self.assertEqual((result.returncode, bool(result.stdout)), (1, False), result.stderr)
         self.assertIn(finding, result.stderr)
 
-    def skip_without_package(self):
-        """Skips a test that builds, as long as build-package refuses this Source for a reason the README names."""
+    def why_no_package(self):
+        """Why build-package refuses this Source, for a reason the README names. None when it can be built."""
         for edition in held(self.facts):
             if edition["file"]["publisher_sha512"] is None:
-                self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+                return "the publisher states no SHA-512 for an edition, so no package can be built"
             data = (ROOT / edition["file"]["path"]).read_bytes()
             try:
                 read(data)
             except Unreadable:
                 continue
             if source.second_reading(data) is None:
-                self.skipTest("an edition has no second reading, so no package can be built")
+                return "an edition has no second reading, so no package can be built"
+        return None
+
+    def skip_without_package(self):
+        reason = self.why_no_package()
+        if reason:
+            self.skipTest(reason)
 
     def save_facts(self):
         (self.copy / "facts.json").write_text(json.dumps(self.facts), encoding="utf-8")
@@ -132,7 +168,6 @@ class SourceTest(unittest.TestCase):
         (self.copy / "outline.json").write_text("{}", encoding="utf-8")
 
     def test_no_package_comes_from_a_reader_with_a_wrong_place_or_status(self):
-        self.skip_without_package()
         untouched = (self.copy / "reader.py").read_bytes()
         self.forget_outlines()
         for field, change in (
@@ -349,7 +384,7 @@ class SourceTest(unittest.TestCase):
         _, _, data, units = next(row for row in self.outlined() if row[:2] == (case["work"], case["edition"]))
         article_99, article_98 = self.numbers_nobody_uses(units)
         proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
-        proven_before = [a for a in missing if source.unproven(data, units, a) is None]
+        proven_before = [a for a in missing if source.unproven(data, units, missing, a) is None]
         missing += [self.accounted_for(data, units, absent) for absent in proven]
         missing.append({"article": "The annex", "paragraph": None})
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
@@ -375,27 +410,32 @@ class SourceTest(unittest.TestCase):
 
     def numbers_nobody_uses(self, units):
         """Two article numbers that look like this register's own and aren't in the edition."""
-        used = {unit.article.casefold() for unit in units}
-        numbers = (re.sub("[0-9]+", str(n), unit.article, count=1) for n in range(9001, 9999) for unit in units)
+        used = {tuple(source.spelled(unit.article)) for unit in units}
+        numbered = {unit.article for unit in units if re.search("[0-9]", unit.article)}
+        shapes = sorted({re.sub("[0-9]+", "\0", article, count=1) for article in numbered})
+        tries = itertools.chain(range(9001, 9999), range(1, 9001))
+        numbers = (shape.replace("\0", str(n)) for n in tries for shape in shapes)
         pattern = source.witness.ARTICLE if source.witness else re.compile(".+")
-        found = list(itertools.islice((n for n in numbers if n.casefold() not in used and pattern.fullmatch(n)), 500))
-        self.assertGreater(len(set(found)), 1, "witness.ARTICLE fits no other number like the ones in this edition")
-        return sorted(set(found))[:2]
+        fresh = (n for n in numbers if tuple(source.spelled(n)) not in used and pattern.fullmatch(n))
+        found = list(itertools.islice(fresh, 2))
+        if len(found) < 2:
+            self.skipTest("this test can't make up two article numbers in this register's form")
+        return found
 
     def accounted_for(self, data, units, absent):
         """The absence with a mention for each place to check, as an author would add after reading them."""
         parts = source.second_reading(data)
         places = source.places_to_check(data, units, parts, absent) if parts else []
-        mentions = [
-            {"at": list(place), "sha256": hashlib.sha256(data[slice(*place)]).hexdigest(), "reason": f"test reason {n}"}
-            for n, place in enumerate(places)
-        ]
+        mentions = [mention(data, place, f"{absent['article']} test reason {n}") for n, place in enumerate(places)]
         return {**absent, "mentions": mentions} if mentions else absent
 
     def second_reading_becomes(self, change):
         """Makes parts() return something else. The change is an expression over found, the parts, and data."""
         with open(self.copy / "witness.py", "a", encoding="utf-8") as witness:
-            witness.write(f"\n\nright = parts\n\n\ndef parts(data):\n    found = right(data)\n    return {change}\n")
+            witness.write(
+                "\n\nright = parts\n\n\ndef parts(data):\n    found = right(data)\n"
+                f"    return None if found is None else {change}\n"
+            )
 
     def needs_second_reading(self):
         for work in self.facts["works"]:
@@ -436,8 +476,15 @@ class SourceTest(unittest.TestCase):
 
     def test_an_outline_copied_from_the_reader_is_no_second_reading(self):
         work, edition, data, units = self.needs_second_reading()
-        self.skip_without_package()
-        unit = next(unit for unit in units if data[unit.end - 2 : unit.end].strip() == data[unit.end - 2 : unit.end])
+
+        def can_end_earlier(unit):
+            last_two = data[unit.end - 2 : unit.end]
+            shares_its_end = any(o != unit and o.end == unit.end and o.start >= unit.start for o in units)
+            return unit.end - unit.start > 1 and last_two.strip() == last_two and not shares_its_end
+
+        unit = next(filter(can_end_earlier, units), None)
+        if unit is None:
+            self.skipTest("no unit in this edition can end one byte earlier and still look right")
         self.reader_makes_mistake(
             "reading._replace(units=[u._replace(end=u.end - 1) "
             f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u for u in reading.units])"
@@ -452,7 +499,8 @@ class SourceTest(unittest.TestCase):
         self.assert_refused("unit_differs_from_second_reading")
         self.second_reading_becomes("None")
         self.assertEqual(self.run_source("check-inputs").returncode, 0)
-        self.assert_refused("no_second_reading", "build-package", self.folder / "package")
+        if all(edition["file"]["publisher_sha512"] for edition in held(self.facts)):
+            self.assert_refused("no_second_reading", "build-package", self.folder / "package")
 
     def test_a_moved_start_or_end_differs_from_the_second_reading_without_outline_or_case(self):
         _, _, data, units = self.needs_second_reading()
@@ -510,8 +558,9 @@ class SourceTest(unittest.TestCase):
             "[p._replace(no_law=1) for p in found]",
             "[p._replace(no_law=True) for p in found]",
             "found + [Part(0, len(data), no_law=True)]",
-            "found + [Part(found[-1].start + 1, len(data)), Part(0, found[-1].start + 2)]",
+            "[Part(0, 2), Part(1, 3)]",
             "int(data[:0])",
+            "__import__('sys').exit(0)",
         ):
             with self.subTest(change):
                 (self.copy / "witness.py").write_bytes(untouched)
@@ -520,8 +569,17 @@ class SourceTest(unittest.TestCase):
                 self.assertNotIn("Traceback", self.run_source("check-inputs").stderr)
         (self.copy / "witness.py").write_bytes(untouched + b"\n\nARTICLE = '.*'\n")
         self.assert_refused("witness.py: ARTICLE")
+        for line, error in (
+            ("(", "SyntaxError"),
+            ("import no_such_helper", "ModuleNotFoundError"),
+            ("raise SystemExit(0)", "SystemExit"),
+        ):
+            with self.subTest(line):
+                (self.copy / "witness.py").write_bytes(untouched + f"\n\n{line}\n".encode("utf-8"))
+                self.assert_refused(f"witness.py can't be loaded: {error}")
+                self.assertNotIn("Traceback", self.run_source("check-inputs").stderr)
         (self.copy / "witness.py").write_bytes(untouched)
-        self.second_reading_becomes("[p for p in found if p.article]")
+        self.second_reading_becomes("[]")
         self.assert_refused("part_of_file_unaccounted")
 
     def test_an_error_in_the_second_reading_never_prints_the_law(self):
@@ -529,7 +587,78 @@ class SourceTest(unittest.TestCase):
         self.second_reading_becomes("{}[data.decode('utf-8', 'replace')]")
         result = self.run_source("check-inputs")
         self.assertEqual(result.returncode, 1)
-        self.assertRegex(result.stderr, r"\Awitness\.py stopped with KeyError, line [0-9]+\n\Z")
+        self.assertRegex(result.stderr, r"\Awitness\.py stopped with KeyError at witness\.py:[0-9]+\n\Z")
+
+    def test_a_part_only_the_second_reading_finds_is_counted(self):
+        _, _, _, units = self.needs_second_reading()
+        self.forget_outlines()
+        skipped = units[0].article
+        self.reader_makes_mistake(f"reading._replace(units=[u for u in reading.units if u.article != {skipped!r}])")
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        count = sum(unit.article == skipped for unit in units)
+        self.assertIn(f"read twice, {count} only in the second reading", result.stdout)
+
+    # The next tests use an invented file and both readings of it, so they hold for a Source in any format.
+
+    def test_every_place_where_an_article_could_still_be_is_named(self):
+        data, units, parts = lantern()
+        around = [b"Annex I.", b"Annex II."]
+        for absent, wanted in (
+            (("8", None), [b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
+            (("7", None), [b"Title 7", b"loose text", b"Art 2 cakes", b"[list seven]", *around]),
+            (("1", "7"), [b"loose text", *around]),
+            (("1", "9"), [b"Art 1 of 9", b"loose text", *around]),
+            (("2", "7"), [b"Art 2 cakes", b"[list seven]", *around]),
+        ):
+            with self.subTest(absent):
+                absent = {"article": absent[0], "paragraph": absent[1]}
+                places = source.places_to_check(data, units, parts, absent)
+                self.assertEqual([data[slice(*place)] for place in places], wanted)
+
+    def test_text_between_the_parts_inside_a_part_is_unaccounted(self):
+        parts = [LanternPart(0, 11), LanternPart(0, 3), LanternPart(8, 11)]
+        self.assertEqual(source.unaccounted(b"one two  six", parts), [(4, 7), (11, 12)])
+
+    def test_a_reader_that_disagrees_with_the_second_reading_is_refused(self):
+        data, units, parts = lantern()
+        again = parts + (LanternPart(*place(data, b"Annex I."), "2"),)
+        renumbered = [units[0], units[1]._replace(paragraph="2"), units[2]]
+        for name, read_once, read_again, absent, finding in (
+            ("nothing wrong", units, parts, ("8", None), None),
+            ("another article number", [units[0]._replace(article="3"), *units[1:]], parts, None, "unit_differs"),
+            ("another paragraph number", renumbered, parts, None, "unit_differs"),
+            ("an article read once and found twice", units, again, None, "unit_twice_in_second_reading"),
+            ("an absent article only the second reading has", units[:2], parts, ("2", None), "absent_unit_in"),
+            ("an absent paragraph only the second reading has", units[::2], parts, ("1", "1"), "absent_unit_in"),
+            ("another spelling of an article", units, parts, ("02.", None), "absent_unit_in"),
+            ("another spelling of a paragraph", units, parts, ("1", "(01)"), "absent_unit_in"),
+            ("a number with a letter", units, parts, ("2a", None), None),
+            ("a number with a star", units, parts, ("2*", None), None),
+        ):
+            with self.subTest(name), mock.patch.object(source, "second_reading", lambda _: read_again):
+                stated = {"absent": [{"article": absent[0], "paragraph": absent[1]}]} if absent else None
+                codes = [code for code, _ in source.check_second_reading(data, read_once, stated)]
+                self.assertEqual(len(codes), 1 if finding else 0, codes)
+                self.assertTrue(not finding or codes[0].startswith(finding), codes)
+
+    def test_a_place_and_reason_repeated_for_another_article_prove_neither(self):
+        data, units, parts = lantern()
+        register = SimpleNamespace(ARTICLE=re.compile("[0-9]+"))
+
+        def entry(article, reason):
+            absent = {"article": article, "paragraph": None}
+            places = source.places_to_check(data, units, parts, absent)
+            return {**absent, "mentions": [mention(data, at, f"{reason} {n}") for n, at in enumerate(places)]}
+
+        own = [entry("8", "holds no article 8"), entry("9", "holds no article 9")]
+        copied = [entry("8", "nobody read this"), entry("9", "Nobody  read THIS")]
+        with mock.patch.multiple(source, second_reading=lambda _: parts, witness=register):
+            self.assertEqual([source.unproven(data, units, own, absent) for absent in own], [None, None])
+            for absent in copied:
+                self.assertIn("another entry", source.unproven(data, units, copied, absent))
+            annex = {"article": "9 annex", "paragraph": None}
+            self.assertIn("isn't an article number", source.unproven(data, units, [annex], annex))
 
     def test_an_absence_counts_only_when_every_place_has_its_own_reason(self):
         work, edition, data, units = self.needs_second_reading()
@@ -537,13 +666,12 @@ class SourceTest(unittest.TestCase):
         # Whatever this file holds beside its articles now counts as text the reader left out.
         self.second_reading_becomes("[p._replace(no_law=False) for p in found]")
         article = self.numbers_nobody_uses(units)[0]
-        gaps = source.uncovered(data, 0, len(data), [(unit.start, unit.end) for unit in units])
-        if len(gaps) < 2:
-            self.skipTest("this edition has nothing beside its articles")
-        good = [
-            {"at": list(gap), "sha256": hashlib.sha256(data[slice(*gap)]).hexdigest(), "reason": f"test reason {n}"}
-            for n, gap in enumerate(gaps)
-        ]
+        parts = [part._replace(no_law=False) for part in source.second_reading(data)]
+        gaps = source.places_to_check(data, units, parts, {"article": article, "paragraph": None})
+        gaps.sort(key=lambda gap: gap[0] - gap[1])
+        if len(gaps) < 2 or gaps[0][1] - gaps[0][0] < 2:
+            self.skipTest("this edition has too little beside its articles")
+        good = [mention(data, gap, f"test reason {n}") for n, gap in enumerate(gaps)]
         lines = source.outline(data, units)
         elsewhere = {**good[0], "at": [units[0].start, units[0].end], "reason": "yet another reason"}
 
@@ -570,6 +698,9 @@ class SourceTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(finding or "absence rests on your reasons", result.stdout)
                     self.assertEqual("absence not proven" in result.stdout, bool(finding))
+                    if not finding:
+                        read_these = ", ".join(f"{start} to {end}" for start, end in gaps)
+                        self.assertIn(f"entry 1 in 'absent', bytes {read_these}\n", result.stdout)
         for mentions in (
             None,
             {},

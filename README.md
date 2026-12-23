@@ -105,7 +105,8 @@ Read the whole file yourself before you add one, annexes included. An entry cove
 
 An entry only counts when nothing is left where the article could still be. Otherwise the answer stays `not_indexed`, and `check-inputs` prints `absence not proven` with the places to read:
 
-- text your reader left out, such as an annex
+- text your reader left out, such as an annex: each annex that `witness.py` returns as its own part is a place of its own
+- for an article, any part inside another article that `witness.py` returns without a number, such as a list
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
 - markup, titles and other parts without law where the number occurs
 
@@ -113,19 +114,19 @@ When you've read a place and the article isn't there, say so in the entry with t
 
 ```json
 "absent": [{"article": "7", "paragraph": null, "mentions": [
-  {"at": [710, 768], "sha256": "<64 digits>", "reason": "the annex lists lamp sizes and has no articles"}
+  {"at": [710, 768], "sha256": "<64 digits>", "reason": "the annex lists lamp sizes and has no article 7"}
 ]}]
 ```
 
-Give every place its own mention and its own reason. Don't quote a protected text in the reason. This gives the SHA-256 of the bytes: `dd bs=1 skip=710 count=58 if=<file> 2>/dev/null | shasum -a 256`. A place that changed, is missing or doesn't belong there leaves the absence unproven. No check can tell whether a reason is true, so `check-inputs` prints `absence rests on your reasons` for a reviewer.
+Give every place its own mention and its own reason. When two entries point at the same place, each says why its own article isn't there: a copied reason proves neither. Don't quote a protected text in the reason. This gives the SHA-256 of the bytes: `dd bs=1 skip=710 count=58 if=<file> 2>/dev/null | shasum -a 256`. A place that changed, is missing or doesn't belong there leaves the absence unproven. No check can tell whether a reason is true, so `check-inputs` prints `absence rests on your reasons` with the entry and the bytes a reviewer has to read.
 
 ### Read each file twice
 
 `build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
 
-`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, and any text the second reading passes over. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what an article number looks like. Return `None` for a file without a second route.
+`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, an article that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what an article number looks like. Return `None` for a file without a second route.
 
-The second reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls the reader. They can't notice one that copies its rules.
+The second reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
 
 ### The edition a file names
 

@@ -14,16 +14,19 @@ import json
 import re
 import shutil
 import sys
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from reader import Unreadable, read, read_publisher_list
 
+WITNESS_FAILED = None
 try:
     import witness
-except ModuleNotFoundError as error:
-    if error.name != "witness":
-        raise
+except (Exception, SystemExit) as error:
     witness = None
+    if not isinstance(error, ModuleNotFoundError) or error.name != "witness":
+        WITNESS_FAILED = type(error).__name__
 
 ROOT = Path(__file__).resolve().parent
 OUR_RECORDS = {"inputs/PROVENANCE.md", "inputs/RETRIEVAL.tsv"}
@@ -324,16 +327,19 @@ def read_edition(data):
 @functools.lru_cache(maxsize=None)
 def second_reading(data):
     """The parts witness.py finds, or None when there is no second reading. Refused when they can't be used."""
+    if WITNESS_FAILED:
+        raise Stop(f"witness.py can't be loaded: {WITNESS_FAILED}")
     if witness is None:
         return None
     try:
         parts, pattern = witness.parts(data), witness.ARTICLE
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         # The error's own text can quote the law.
         at = error.__traceback__
         while at.tb_next:
             at = at.tb_next
-        raise Stop(f"witness.py stopped with {type(error).__name__}, line {at.tb_lineno}") from None
+        where = f"{Path(at.tb_frame.f_code.co_filename).name}:{at.tb_lineno}"
+        raise Stop(f"witness.py stopped with {type(error).__name__} at {where}") from None
     if parts is None:
         return None
     if not isinstance(pattern, re.Pattern) or not isinstance(pattern.pattern, str):
@@ -377,6 +383,14 @@ def check_second_reading(data, units, stated):
         for unit in units
         if (unit.article, unit.paragraph, unit.start, unit.end) not in places
     ]
+    once = Counter((unit.article, unit.paragraph) for unit in units)
+    again = Counter((article, paragraph) for article, paragraph, _, _ in places)
+    # A lookup would answer with the one the reader found, as if there were no other.
+    findings += [
+        ("unit_twice_in_second_reading", json.dumps(labels, ensure_ascii=False))
+        for labels, count in again.items()
+        if 0 < once[labels] < count
+    ]
     for absent in stated["absent"] if stated else []:
         if any(names_part(absent, part) for part in parts):
             findings.append(("absent_unit_in_second_reading", json.dumps(labels_of(absent), ensure_ascii=False)))
@@ -387,13 +401,17 @@ def labels_of(absent):
     return {"article": absent["article"], "paragraph": absent["paragraph"]}
 
 
-def plain(label):
-    return label and " ".join(label.casefold().split())
+def spelled(label):
+    """What a label says however it's written: 02, 2. and (2) all say 2."""
+    said = re.findall(r"\d+|[^\W\d_]+|[^\w\s.()\[\]-]", label.casefold())
+    return [str(int(word)) if word.isdecimal() else word for word in said] or [label]
 
 
 def names_part(absent, part):
-    article, paragraph = plain(absent["article"]), plain(absent["paragraph"])
-    return plain(part.article) == article and paragraph in (None, plain(part.paragraph))
+    if part.article is None or spelled(part.article) != spelled(absent["article"]):
+        return False
+    paragraph = absent["paragraph"]
+    return paragraph is None or part.paragraph is not None and spelled(part.paragraph) == spelled(paragraph)
 
 
 def uncovered(data, start, end, spans):
@@ -423,12 +441,19 @@ def unaccounted(data, parts):
 
 
 def places_to_check(data, units, parts, absent):
-    """Where the article or paragraph could still be: text the reader left out, and its number in parts without law."""
+    """Where the article or paragraph could still be: text nobody divided, and its number in parts without law."""
 
     beside = [(part.start, part.end) for part in parts if part.no_law]
+    edges = sorted({edge for part in parts for edge in (part.start, part.end)})
 
     def unread(start, end, read):
-        return uncovered(data, start, end, read + beside)
+        """Split where the second reading starts a part, so that two annexes are two places."""
+        pieces = []
+        for first, last in uncovered(data, start, end, read + beside):
+            cuts = [first, *edges[bisect_right(edges, first) : bisect_left(edges, last)], last]
+            for piece in zip(cuts, cuts[1:]):
+                pieces += uncovered(data, *piece, [])
+        return pieces
 
     def numbered(start, end, read, label):
         word = re.compile(rb"(?<![0-9A-Za-z])" + re.escape(label.encode("utf-8")) + rb"(?![0-9A-Za-z])", re.I)
@@ -437,8 +462,13 @@ def places_to_check(data, units, parts, absent):
 
     every_unit = [(unit.start, unit.end) for unit in units]
     places = unread(0, len(data), every_unit)
-    same = [part for part in parts if part.paragraph is None and plain(part.article) == plain(absent["article"])]
+    whole_article = {"article": absent["article"], "paragraph": None}
+    same = [part for part in parts if part.paragraph is None and names_part(whole_article, part)]
     if not same:
+        for part in parts:
+            if part.article is None and not part.no_law:
+                inside = [(start, end) for start, end in every_unit if part.start <= start and end <= part.end]
+                places += unread(part.start, part.end, inside)
         return sorted(set(places + numbered(0, len(data), every_unit, absent["article"])))
     for article in same:
         whole = (article.start, article.end)
@@ -447,8 +477,12 @@ def places_to_check(data, units, parts, absent):
     return sorted(set(places))
 
 
-def unproven(data, units, absent):
-    """Why a stated absence isn't proven, or None. Only then does it count, in a lookup and in the package."""
+def given_reasons(absent):
+    return [(tuple(m["at"]), " ".join(m["reason"].casefold().split())) for m in absent.get("mentions", [])]
+
+
+def unproven(data, units, every_absent, absent):
+    """Why one of the stated absences isn't proven, or None. Only then does it count, in a lookup and the package."""
     parts, given = second_reading(data), absent.get("mentions", [])
     if parts is None:
         return "there is no second reading of this file"
@@ -464,9 +498,12 @@ def unproven(data, units, absent):
         return "a mention points at a place that isn't one to check, or at the same place twice"
     if any(hashlib.sha256(data[slice(*mention["at"])]).hexdigest() != mention["sha256"] for mention in given):
         return "a mention has another SHA-256 than the bytes it points at"
-    reasons = [plain(mention["reason"]) for mention in given]
+    reasons = [reason for _, reason in given_reasons(absent)]
     if any(len(reason.split()) < 3 for reason in reasons) or len(set(reasons)) < len(reasons):
         return "each mention needs its own reason, in at least three words"
+    elsewhere = {pair for other in every_absent if other is not absent for pair in given_reasons(other)}
+    if elsewhere & set(given_reasons(absent)):
+        return "a mention repeats the place and reason of another entry; say why this article isn't there"
     return None
 
 
@@ -617,7 +654,7 @@ def lookup(root, facts, work_id, article, paragraph, as_of, as_known_on=None):
         if stated is None:
             return {**answer, "outcome": "not_indexed", "outline": {"absent": [], "lines": outline(data, units)}}
         asked = [a for a in stated["absent"] if (a["article"], a["paragraph"]) == (article, paragraph)]
-        proven = any(unproven(data, units, absent) is None for absent in asked)
+        proven = any(unproven(data, units, stated["absent"], absent) is None for absent in asked)
         return {**answer, "outcome": "absent_in_edition" if proven else "not_indexed"}
     if len(found) > 1 or len(same_article) > 1:
         return {**answer, "outcome": "ambiguous_in_edition", "candidates": [u.path for u in found]}
@@ -672,7 +709,7 @@ def build_package(root, facts, out):
         # Never complete: nothing here can tell whether the reader missed an annex or a paragraph.
         index.update(file=Path(file["path"]).name, complete=False, units=[unit._asdict() for unit in units])
         absences = stated["absent"] if stated else []
-        index["absent"] = [labels_of(absent) for absent in absences if unproven(data, units, absent) is None]
+        index["absent"] = [labels_of(a) for a in absences if unproven(data, units, absences, a) is None]
         write_json(out / edition["index"], index)
     paths = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     manifest["files"] = [
@@ -687,14 +724,14 @@ def print_absences(root, facts):
     for work, edition in held_editions(facts):
         stated = stated_outline(root, work["work"], edition["edition"])
         data = (root / edition["file"]["path"]).read_bytes()
-        for absent in stated["absent"] if stated else []:
+        for number, absent in enumerate(stated["absent"] if stated else [], 1):
             name = f"{work['work']} {edition['edition']}\t{json.dumps(labels_of(absent), ensure_ascii=False)}"
-            why = unproven(data, read_edition(data).units, absent)
+            why = unproven(data, read_edition(data).units, stated["absent"], absent)
             if why:
                 print(f"absence not proven\t{name}\t{why}")
             elif absent.get("mentions"):
-                count = len(absent["mentions"])
-                print(f"absence rests on your reasons\t{name}\t{count} place(s) for a reviewer to read")
+                places = ", ".join("{} to {}".format(*mention["at"]) for mention in absent["mentions"])
+                print(f"absence rests on your reasons\t{name}\tentry {number} in 'absent', bytes {places}")
 
 
 def main():
@@ -726,8 +763,13 @@ def main():
             data = (ROOT / path).read_bytes()
             vouched = "own and publisher digest" if edition["file"]["publisher_sha512"] else "own digest only"
             try:
-                named = "names its edition" if read_edition(data).edition else "names no edition"
-                named += "\tread once, so no package" if second_reading(data) is None else "\tread twice"
+                reading, parts = read_edition(data), second_reading(data)
+                named = "names its edition" if reading.edition else "names no edition"
+                named += "\tread once, so no package" if parts is None else "\tread twice"
+                units = {(unit.article, unit.paragraph) for unit in reading.units}
+                skipped = [p for p in parts or [] if p.article and (p.article, p.paragraph) not in units]
+                if skipped:
+                    named += f", {len(skipped)} only in the second reading"
             except Unreadable:
                 named = "not read"
             print(f"ok\t{path}\t{vouched}\t{named}")
