@@ -4,7 +4,7 @@ A starter for a new Checkable Law Source: a publisher's files, frozen byte for b
 
 One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `reader.conf`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how.
 
-You need Rust 1.88 or later and a C linker. [Rust's install page](https://www.rust-lang.org/tools/install) gives the command for your system and says how to get the linker; on Debian or Ubuntu that's `sudo apt install gcc`. The core has no dependencies, so after installing those you need no account, service or network. Some commands under [Replace the example](#replace-the-example) also use `perl` and `shasum`. Making your own repository from this template and asking for a review take a GitHub account.
+You need Rust 1.88 or later and a C linker. [The Rust book](https://doc.rust-lang.org/book/ch01-01-installation.html) says how to install both on Linux, macOS and Windows. On Debian or Ubuntu, `sudo apt install gcc` gives you the linker. The core has no dependencies, so after installing those you need no account, service or network. Some commands under [Replace the example](#replace-the-example) also use `perl` and `shasum`. Making your own repository from this template and asking for a review take a GitHub account.
 
 ## Try it
 
@@ -82,7 +82,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 
 1. Replace the folder `inputs/EX-LANTERN/` with the publisher's files, unchanged, and the publisher's own list of editions.
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
-3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`. Remove `open_end`, unless [your publisher explains an edition without an end date](#editions-without-an-end-date).
+3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`. Remove `open_end`. When your publisher leaves out end dates, read [Editions without an end date](#editions-without-an-end-date) first, because other rules apply.
 4. Rewrite `inputs/PROVENANCE.md` for your files and `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `not read` for a file your reader should read, `core read edition <file>` gives the reason and the byte.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
@@ -215,12 +215,12 @@ Give an edition `"held": false` while no question can reach it, for instance bec
 
 ### Editions without an end date
 
-Some publishers state when an edition starts, but not when it ends. Then only its first day is proven, and `check-inputs` refuses a longer `coverage` as `end_not_stated`. Don't fill in an end date yourself: that another edition exists doesn't say when this one stopped.
+Some publishers state when an edition starts, but not when it ends. Then only its first day is proven. `check-inputs` refuses a longer `coverage` as `end_not_stated`, unless the publisher explains what a missing end date means. Don't fill in an end date yourself: that another edition exists doesn't say when this one stopped.
 
-What you can do depends on what the publisher says about its list:
+What you can do depends on that explanation:
 
-- When it says nothing, only the first day counts. CELLAR, the EU's repository, gives each consolidation a date and no end. Give each consolidation a Source of its own, with the publisher's full list, only that edition in `facts.json`, and `coverage` from and until its date. That day gets its text, and any other day gets `outside_coverage`. For each earlier edition without an end, `check-inputs` prints `end not known`, because it may still have been in force.
-- When it says that an edition without an end is still in force, quote that for the law in `facts.json`, with its source and the day you checked it:
+- Without one, only the first day counts. CELLAR, the EU's repository, gives each consolidation a date and no end. Give each consolidation a Source of its own, with the publisher's full list, only that edition in `facts.json`, and `coverage` from and until its date. A question about that day gets the edition's text, and any other day gets `outside_coverage`. For each earlier edition without an end, `check-inputs` prints `end not known`, because it may still have been in force.
+- When the publisher says that an edition without an end is still in force, quote that in `facts.json`, next to the law's `coverage`, with its source and the day you checked it:
 
   ```json
   "open_end": {"statement": "<what the publisher says>", "source": "<where it says so>", "checked_on": "2026-12-22"}
@@ -228,7 +228,7 @@ What you can do depends on what the publisher says about its list:
 
   `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on the publisher's word`. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless `shown` keeps the two apart.
 
-The core can't see that a list is incomplete, so freeze the publisher's whole list. An end date the publisher does state counts as it is, `9999-12-31` included. A day in `coverage` on which no edition was in force is refused as `day_without_edition`.
+The core can't see that a list is incomplete, so freeze the publisher's whole list. The core takes an end date the publisher does state as written, `9999-12-31` included. A day in `coverage` on which no edition was in force is refused as `day_without_edition`.
 
 ### Two digests
 
