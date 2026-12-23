@@ -16,8 +16,8 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 
    ```text
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
-   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	states every bound
-   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	states every bound
+   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice
+   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice
    ```
 
 2. Look up article 2(1) on a day in 2024.
@@ -51,8 +51,8 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | Outcome | Meaning | Try `lookup EX-LANTERN` with |
 | --- | --- | --- |
 | `found` | The edition has the article | `2 2024-05-01` |
-| `absent_in_edition` | The article isn't in the edition: you checked the file and wrote that down in `outline.json` | `3 2024-05-01` |
-| `not_indexed` | The reader found no such article, and nobody wrote down that it's absent, so it may still be there | `9 2024-05-01` |
+| `absent_in_edition` | The article isn't in the edition: you wrote that down in `outline.json`, and two readings of the file agree | `3 2024-05-01` |
+| `not_indexed` | The reader found no such article, but its absence isn't proven, so it may still be there | `9 2024-05-01` |
 | `edition_not_held` | The edition is known, but its file isn't here | `3 2022-05-01` |
 | `unsupported_format` | The file is here, and the reader can't read it | `1 2023-05-01` |
 | `ambiguous_in_edition` | More than one article fits | None in the example |
@@ -67,10 +67,11 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
-5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list.
+5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list. Remove `witness.py` and `tests/test_witness.py` for now: every command except `build-package` works without them.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says.
-7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent, or want every start and end checked. `check-inputs` refuses an outline for a file your reader can't read.
-8. Run the check, the tests and `build-package` again, then replace this README.
+7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
+8. Write your own `witness.py` and its test, as [Read each file twice](#read-each-file-twice) says.
+9. Run the check, the tests and `build-package` again, then replace this README.
 
 `source.py` and `tests/test_source.py` stay as they are.
 
@@ -100,9 +101,31 @@ An outline in `outline.json` has two required fields.
 "absent": [{"article": "3", "paragraph": null}, {"article": "2", "paragraph": "2"}]
 ```
 
-Read the whole file yourself before you add one, annexes included. `check-inputs` refuses an entry that your reader did find, but it can't tell whether your reader missed something. That's why a package never claims to be complete, and why a missing article or paragraph you don't list gives `not_indexed`. An entry covers one question: article 3 as a whole says nothing about article 3(1).
+Read the whole file yourself before you add one, annexes included. An entry covers one question: article 3 as a whole says nothing about article 3(1). `check-inputs` refuses an entry that either reading did find. A package never claims to be complete, and a missing article or paragraph you don't list gives `not_indexed`.
 
-Without an outline, you can't state that an article is absent, and `check-inputs` reports `states bounds only in cases`. It still refuses an article or paragraph that starts or ends with a space or line break, or lies partly in another one. Any other wrong start or end goes unnoticed in an article or paragraph without its own case.
+An entry only counts when nothing is left where the article could still be. Otherwise the answer stays `not_indexed`, and `check-inputs` prints `absence not proven` with the places to read:
+
+- text your reader left out, such as an annex
+- for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
+- markup, titles and other parts without law where the number occurs
+
+When you've read a place and the article isn't there, say so in the entry with the exact bytes, their SHA-256 and what they hold instead:
+
+```json
+"absent": [{"article": "7", "paragraph": null, "mentions": [
+  {"at": [710, 768], "sha256": "<64 digits>", "reason": "the annex lists lamp sizes and has no articles"}
+]}]
+```
+
+Give every place its own mention and its own reason. Don't quote a protected text in the reason. This gives the SHA-256 of the bytes: `dd bs=1 skip=710 count=58 if=<file> 2>/dev/null | shasum -a 256`. A place that changed, is missing or doesn't belong there leaves the absence unproven. No check can tell whether a reason is true, so `check-inputs` prints `absence rests on your reasons` for a reviewer.
+
+### Read each file twice
+
+`build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
+
+`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, and any text the second reading passes over. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what an article number looks like. Return `None` for a file without a second route.
+
+The second reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls the reader. They can't notice one that copies its rules.
 
 ### The edition a file names
 
@@ -166,7 +189,11 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 
 There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case can still pass when the edition has no outline, or when you copied the mistake into it. The checks don't compare `path` and `parents` with the file. Someone else has to check your answers against the publisher.
+Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake that both readings make can still pass. Without a case or an outline, nothing checks `repealed`, and nothing ever checks `path` and `parents`. Someone else has to check your answers against the publisher, and also:
+
+- whether `witness.py` really takes another route than `reader.py`
+- whether each part with `no_law` holds nothing anyone could ask about
+- whether the reason in each mention is true for the bytes it points at
 
 ## Licence
 

@@ -3,6 +3,7 @@
 import hashlib
 import itertools
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source
 from reader import Unreadable, read
 from source import Stop, choose_edition
 
@@ -335,14 +337,19 @@ class SourceTest(unittest.TestCase):
             self.skipTest("no edition with an outline has a case")
         outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
         missing = outlines[case["work"]][case["edition"]]["absent"]
-        missing.append({"article": "no such article", "paragraph": None})
-        missing.append({"article": "no such paragraph", "paragraph": "1"})
+        _, _, data, units = next(row for row in self.outlined() if row[:2] == (case["work"], case["edition"]))
+        article_99, article_98 = self.numbers_nobody_uses(units)
+        proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
+        proven_before = [a for a in missing if source.unproven(data, units, a) is None]
+        missing += [self.accounted_for(data, units, absent) for absent in proven]
+        missing.append({"article": "The annex", "paragraph": None})
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+        yes = "absent_in_edition" if source.second_reading(data) else "not_indexed"
         for article, paragraph, outcome in (
-            ("no such article", [], "absent_in_edition"),
-            ("no such article", ["--paragraph", "1"], "not_indexed"),
-            ("no such paragraph", [], "not_indexed"),
-            ("no such paragraph", ["--paragraph", "1"], "absent_in_edition"),
+            (article_99, [], yes),
+            (article_99, ["--paragraph", "1"], "not_indexed"),
+            (article_98, [], "not_indexed"),
+            (article_98, ["--paragraph", "1"], yes),
             ("The annex", [], "not_indexed"),
         ):
             with self.subTest((article, paragraph)):
@@ -355,7 +362,222 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         path = self.folder / "package/editions" / case["work"] / f"{case['edition']}.index.json"
         index = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual((index["complete"], index["absent"]), (False, missing))
+        expected = [{"article": a["article"], "paragraph": a["paragraph"]} for a in proven_before] + proven
+        self.assertEqual((index["complete"], index["absent"]), (False, expected))
+
+    def numbers_nobody_uses(self, units):
+        """Two article numbers that look like this register's own and aren't in the edition."""
+        used = {unit.article.casefold() for unit in units}
+        numbers = (re.sub("[0-9]+", str(n), unit.article, count=1) for n in range(9001, 9999) for unit in units)
+        pattern = source.witness.ARTICLE if source.witness else re.compile(".+")
+        found = list(itertools.islice((n for n in numbers if n.casefold() not in used and pattern.fullmatch(n)), 500))
+        self.assertGreater(len(set(found)), 1, "witness.ARTICLE fits no other number like the ones in this edition")
+        return sorted(set(found))[:2]
+
+    def accounted_for(self, data, units, absent):
+        """The absence with a mention for each place to check, as an author would add after reading them."""
+        parts = source.second_reading(data)
+        places = source.places_to_check(data, units, parts, absent) if parts else []
+        mentions = [
+            {"at": list(place), "sha256": hashlib.sha256(data[slice(*place)]).hexdigest(), "reason": f"test reason {n}"}
+            for n, place in enumerate(places)
+        ]
+        return {**absent, "mentions": mentions} if mentions else absent
+
+    def second_reading_becomes(self, change):
+        """Makes parts() return something else. The change is an expression over found, the parts, and data."""
+        with open(self.copy / "witness.py", "a", encoding="utf-8") as witness:
+            witness.write(f"\n\nright = parts\n\n\ndef parts(data):\n    found = right(data)\n    return {change}\n")
+
+    def needs_second_reading(self):
+        for work in self.facts["works"]:
+            for edition in held({"works": [work]}):
+                data = (ROOT / edition["file"]["path"]).read_bytes()
+                try:
+                    units = read(data).units
+                except Unreadable:
+                    continue
+                if source.second_reading(data):
+                    return work, edition, data, units
+        self.skipTest("no edition has a second reading yet, so none can be packed")
+
+    def test_only_a_package_needs_a_second_reading(self):
+        self.needs_second_reading()
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        untouched = (self.copy / "witness.py").read_bytes()
+        for name in ("no witness.py", "None"):
+            with self.subTest(name):
+                (self.copy / "witness.py").write_bytes(untouched)
+                self.second_reading_becomes("None")
+                if name == "no witness.py":
+                    (self.copy / "witness.py").unlink()
+                result = self.run_source("check-inputs")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("read once, so no package", result.stdout)
+                for case in cases:
+                    options = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+                    question = ["lookup", case["work"], case["article"], case["as_of"], *options, *known(case)]
+                    result = self.run_source(*question)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outcome = case["outcome"]
+                    wanted = "not_indexed" if outcome == "absent_in_edition" else outcome
+                    self.assertEqual(json.loads(result.stdout)["outcome"], wanted)
+                if all(edition["file"]["publisher_sha512"] for edition in held(self.facts)):
+                    self.assert_refused("no_second_reading", "build-package", self.folder / "package")
+                    self.assertFalse((self.folder / "package").exists())
+
+    def test_an_outline_copied_from_the_reader_is_no_second_reading(self):
+        work, edition, data, units = self.needs_second_reading()
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        unit = next(unit for unit in units if data[unit.end - 2 : unit.end].strip() == data[unit.end - 2 : unit.end])
+        self.reader_makes_mistake(
+            "reading._replace(units=[u._replace(end=u.end - 1) "
+            f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u for u in reading.units])"
+        )
+        code = (
+            "import json, source as s; from reader import read\n"
+            f"data = open({edition['file']['path']!r}, 'rb').read(); lines = s.outline(data, read(data).units)\n"
+            f"stated = {{{work['work']!r}: {{{edition['edition']!r}: {{'absent': [], 'lines': lines}}}}}}\n"
+            "open('outline.json', 'w', encoding='utf-8').write(json.dumps(stated))"
+        )
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=self.copy, check=True)
+        self.assert_refused("unit_differs_from_second_reading")
+        self.second_reading_becomes("None")
+        self.assertEqual(self.run_source("check-inputs").returncode, 0)
+        self.assert_refused("no_second_reading", "build-package", self.folder / "package")
+
+    def test_a_moved_start_or_end_differs_from_the_second_reading_without_outline_or_case(self):
+        _, _, data, units = self.needs_second_reading()
+        (self.copy / "cases.json").write_text("[]", encoding="utf-8")
+        self.forget_outlines()
+        untouched = (self.copy / "reader.py").read_bytes()
+        divided = {unit.article for unit in units if unit.paragraph is not None}
+        for unit in {(unit.paragraph is None, unit.article in divided): unit for unit in units}.values():
+            half = (unit.start + unit.end + 1) // 2
+            for start, end in ((-1, 0), (1, 0), (0, -1), (0, 1), (0, half - unit.end)):
+                moved = (unit.start + start, unit.end + end)
+                if not 0 <= moved[0] < moved[1] <= len(data) or moved == (unit.start, unit.end):
+                    continue
+                with self.subTest(f"{unit.path} {start:+d} {end:+d}"):
+                    (self.copy / "reader.py").write_bytes(untouched)
+                    self.reader_makes_mistake(
+                        f"reading._replace(units=[u._replace(start={moved[0]}, end={moved[1]}) "
+                        f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
+                        "for u in reading.units])"
+                    )
+                    self.assert_refused("unit_differs_from_second_reading")
+                    self.assert_refused("", "build-package", self.folder / "package")
+
+    def test_the_second_reading_does_not_use_the_reader(self):
+        _, _, data, _ = self.needs_second_reading()
+        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
+            reader.write("\n\ndef read(data):\n    raise AssertionError('witness.py used the reader')\n")
+        path = self.folder / "edition"
+        path.write_bytes(data)
+        code = (
+            "import sys, reader, witness\n"
+            "print(repr([tuple(part) for part in witness.parts(open(sys.argv[1], 'rb').read())]))"
+        )
+        command = [sys.executable, "-B", "-c", code, str(path)]
+        pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "encoding": "utf-8"}
+        result = subprocess.run(command, cwd=self.copy, **pipes)
+        self.assertEqual(result.returncode, 0, "witness.py used the reader")
+        self.assertEqual(result.stdout.strip(), repr([tuple(part) for part in source.witness.parts(data)]))
+
+    def test_a_second_reading_that_cannot_be_used_stops_every_command(self):
+        self.needs_second_reading()
+        untouched = (self.copy / "witness.py").read_bytes()
+        for change in (
+            "7",
+            "iter(found)",
+            "[tuple(part) for part in found]",
+            "[p._replace(start=float(p.start)) for p in found]",
+            "[p._replace(start=True) for p in found]",
+            "[p._replace(start=-1) for p in found]",
+            "[p._replace(end=p.start) for p in found]",
+            "[p._replace(end=10**9) for p in found]",
+            "[p._replace(article='') for p in found]",
+            "[p._replace(article=1) for p in found]",
+            "[p._replace(article=None, paragraph='1') for p in found]",
+            "[p._replace(no_law=1) for p in found]",
+            "[p._replace(no_law=True) for p in found]",
+            "found + [Part(0, len(data), no_law=True)]",
+            "found + [Part(found[-1].start + 1, len(data)), Part(0, found[-1].start + 2)]",
+            "int(data[:0])",
+        ):
+            with self.subTest(change):
+                (self.copy / "witness.py").write_bytes(untouched)
+                self.second_reading_becomes(change)
+                self.assert_refused("witness.py")
+                self.assertNotIn("Traceback", self.run_source("check-inputs").stderr)
+        (self.copy / "witness.py").write_bytes(untouched + b"\n\nARTICLE = '.*'\n")
+        self.assert_refused("witness.py: ARTICLE")
+        (self.copy / "witness.py").write_bytes(untouched)
+        self.second_reading_becomes("[p for p in found if p.article]")
+        self.assert_refused("part_of_file_unaccounted")
+
+    def test_an_error_in_the_second_reading_never_prints_the_law(self):
+        self.needs_second_reading()
+        self.second_reading_becomes("{}[data.decode('utf-8', 'replace')]")
+        result = self.run_source("check-inputs")
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, r"\Awitness\.py stopped with KeyError, line [0-9]+\n\Z")
+
+    def test_an_absence_counts_only_when_every_place_has_its_own_reason(self):
+        work, edition, data, units = self.needs_second_reading()
+        (self.copy / "cases.json").write_text("[]", encoding="utf-8")
+        # Whatever this file holds beside its articles now counts as text the reader left out.
+        self.second_reading_becomes("[p._replace(no_law=False) for p in found]")
+        article = self.numbers_nobody_uses(units)[0]
+        gaps = source.uncovered(data, 0, len(data), [(unit.start, unit.end) for unit in units])
+        if len(gaps) < 2:
+            self.skipTest("this edition has nothing beside its articles")
+        good = [
+            {"at": list(gap), "sha256": hashlib.sha256(data[slice(*gap)]).hexdigest(), "reason": f"test reason {n}"}
+            for n, gap in enumerate(gaps)
+        ]
+        lines = source.outline(data, units)
+        elsewhere = {**good[0], "at": [units[0].start, units[0].end], "reason": "yet another reason"}
+
+        def state(mentions, paragraph=None):
+            absent = [{"article": article, "paragraph": paragraph, "mentions": mentions}]
+            stated = {work["work"]: {edition["edition"]: {"absent": absent, "lines": lines}}}
+            (self.copy / "outline.json").write_text(json.dumps(stated), encoding="utf-8")
+
+        for name, mentions, finding in (
+            ("no mentions", [], "nobody accounted for"),
+            ("one place left out", good[1:], "nobody accounted for 1 place"),
+            ("a part of a place", [{**good[0], "at": [gaps[0][0], gaps[0][1] - 1]}, *good[1:]], "nobody accounted for"),
+            ("one place too many", [*good, elsewhere], "isn't one to check"),
+            ("a place twice", [*good, {**good[0], "reason": "yet another reason"}], "same place twice"),
+            ("another digest", [{**good[0], "sha256": "0" * 64}, *good[1:]], "another SHA-256"),
+            ("one reason for all", [{**mention, "reason": "not an article"} for mention in good], "its own reason"),
+            ("one word", [{**good[0], "reason": "checked"}, *good[1:]], "its own reason"),
+            ("all good", good, None),
+        ):
+            for paragraph in (None, "1"):
+                with self.subTest(f"{name}, paragraph {paragraph}"):
+                    state(mentions, paragraph)
+                    result = self.run_source("check-inputs")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(finding or "absence rests on your reasons", result.stdout)
+                    self.assertEqual("absence not proven" in result.stdout, bool(finding))
+        for mentions in (
+            None,
+            {},
+            ["checked"],
+            [gaps[0][0]],
+            [{**good[0], "at": gaps[0][0]}],
+            [{**good[0], "at": [gaps[0][1], gaps[0][0]]}],
+            [{**good[0], "at": [True, gaps[0][1]]}],
+            [{**good[0], "reason": " "}],
+            [{**good[0], "reviewed": True}],
+            [{"at": good[0]["at"], "reason": "no digest given"}],
+        ):
+            with self.subTest(mentions):
+                state(mentions)
+                self.assert_refused(f"outline.json, {work['work']} {edition['edition']}: entry 1 in 'absent'")
 
     def test_an_outline_the_engine_could_not_use_stops_every_command(self):
         work = self.facts["works"][0]["work"]

@@ -18,6 +18,13 @@ from pathlib import Path, PurePosixPath
 
 from reader import Unreadable, read, read_publisher_list
 
+try:
+    import witness
+except ModuleNotFoundError as error:
+    if error.name != "witness":
+        raise
+    witness = None
+
 ROOT = Path(__file__).resolve().parent
 OUR_RECORDS = {"inputs/PROVENANCE.md", "inputs/RETRIEVAL.tsv"}
 # The Engine accepts only this name for an index, whatever the Source's country or format.
@@ -252,6 +259,7 @@ def check_reading(root, work_id, label, path):
     if (reading.work or work_id, reading.edition or label) != (work_id, label):
         findings.append(("file_names_another_edition", f"{path}\t{reading.work} {reading.edition}"))
     findings += [("unit_bounds_impossible", f"{path}\t{problem}") for problem in impossible_bounds(data, reading.units)]
+    findings += [(code, f"{path}\t{detail}") for code, detail in check_second_reading(data, reading.units, stated)]
     if stated is None:
         return findings
     lines, found = stated["lines"], outline(data, reading.units)
@@ -313,6 +321,155 @@ def read_edition(data):
     return reading
 
 
+@functools.lru_cache(maxsize=None)
+def second_reading(data):
+    """The parts witness.py finds, or None when there is no second reading. Refused when they can't be used."""
+    if witness is None:
+        return None
+    try:
+        parts, pattern = witness.parts(data), witness.ARTICLE
+    except Exception as error:
+        # The error's own text can quote the law.
+        at = error.__traceback__
+        while at.tb_next:
+            at = at.tb_next
+        raise Stop(f"witness.py stopped with {type(error).__name__}, line {at.tb_lineno}") from None
+    if parts is None:
+        return None
+    if not isinstance(pattern, re.Pattern) or not isinstance(pattern.pattern, str):
+        raise Stop("witness.py: ARTICLE is a compiled pattern for text")
+    if not isinstance(parts, (list, tuple)):
+        raise Stop("witness.py: parts() returns a list of Part, or None")
+    around = []
+    for number, part in enumerate(parts, 1):
+        whole = isinstance(part, tuple) and getattr(part, "_fields", None) == PART
+        placed = whole and type(part.start) is int and type(part.end) is int and 0 <= part.start < part.end <= len(data)
+        labels = [part.article, part.paragraph] if placed else []
+        named = placed and all(label is None or isinstance(label, str) and label.strip() for label in labels)
+        if not named or type(part.no_law) is not bool or (part.article is None or part.no_law) and part.paragraph:
+            raise Stop(f"witness.py returned a part that can't be used: number {number}")
+        if part.no_law and part.article:
+            raise Stop(f"witness.py: part {number} is an article and holds no law, which can't both be true")
+    parts = tuple(sorted(parts, key=lambda part: (part.start, -part.end, part.no_law)))
+    for part in parts:
+        while around and around[-1].end <= part.start:
+            around.pop()
+        if around and part.end > around[-1].end:
+            raise Stop(f"witness.py: bytes {part.start} to {part.end} lie partly in another part")
+        if around and around[-1].no_law and not part.no_law:
+            raise Stop(f"witness.py: bytes {part.start} to {part.end} are law inside a part without law")
+        around.append(part)
+    return parts
+
+
+PART = ("start", "end", "article", "paragraph", "no_law")
+
+
+def check_second_reading(data, units, stated):
+    """Every unit has to stand in both readings, and the second has to account for the whole file."""
+    parts = second_reading(data)
+    if parts is None:
+        return []
+    findings = [("part_of_file_unaccounted", f"bytes {start} to {end}") for start, end in unaccounted(data, parts)]
+    places = {(part.article, part.paragraph, part.start, part.end) for part in parts if part.article}
+    findings += [
+        ("unit_differs_from_second_reading", f"{unit.path} {unit.start} {unit.end}")
+        for unit in units
+        if (unit.article, unit.paragraph, unit.start, unit.end) not in places
+    ]
+    for absent in stated["absent"] if stated else []:
+        if any(names_part(absent, part) for part in parts):
+            findings.append(("absent_unit_in_second_reading", json.dumps(labels_of(absent), ensure_ascii=False)))
+    return findings
+
+
+def labels_of(absent):
+    return {"article": absent["article"], "paragraph": absent["paragraph"]}
+
+
+def plain(label):
+    return label and " ".join(label.casefold().split())
+
+
+def names_part(absent, part):
+    article, paragraph = plain(absent["article"]), plain(absent["paragraph"])
+    return plain(part.article) == article and paragraph in (None, plain(part.paragraph))
+
+
+def uncovered(data, start, end, spans):
+    """The pieces of data[start:end] outside the spans, without the blanks around them."""
+    pieces, at = [], start
+    for first, last in sorted(spans) + [(end, end)]:
+        text = data[at : max(at, min(first, end))]
+        if text.strip():
+            begin = at + len(text) - len(text.lstrip())
+            pieces.append((begin, begin + len(text.strip())))
+        at = max(at, last)
+    return pieces
+
+
+def unaccounted(data, parts):
+    """What no part covers. A part that holds other parts is only covered by those, so nothing in it is passed over."""
+    whole = [0, len(data), []]
+    holders, around = [whole], [whole]
+    for start, end in sorted({(part.start, part.end) for part in parts}, key=lambda place: (place[0], -place[1])):
+        while len(around) > 1 and around[-1][1] <= start:
+            around.pop()
+        around[-1][2].append((start, end))
+        around.append([start, end, []])
+        holders.append(around[-1])
+    gaps = (uncovered(data, start, end, inner) for start, end, inner in holders if inner or [start, end] == whole[:2])
+    return sorted(set(itertools.chain(*gaps)))
+
+
+def places_to_check(data, units, parts, absent):
+    """Where the article or paragraph could still be: text the reader left out, and its number in parts without law."""
+
+    beside = [(part.start, part.end) for part in parts if part.no_law]
+
+    def unread(start, end, read):
+        return uncovered(data, start, end, read + beside)
+
+    def numbered(start, end, read, label):
+        word = re.compile(rb"(?<![0-9A-Za-z])" + re.escape(label.encode("utf-8")) + rb"(?![0-9A-Za-z])", re.I)
+        inside = [place for place in beside if start <= place[0] and place[1] <= end]
+        return [place for place in inside if word.search(data, *place) and uncovered(data, *place, read)]
+
+    every_unit = [(unit.start, unit.end) for unit in units]
+    places = unread(0, len(data), every_unit)
+    same = [part for part in parts if part.paragraph is None and plain(part.article) == plain(absent["article"])]
+    if not same:
+        return sorted(set(places + numbered(0, len(data), every_unit, absent["article"])))
+    for article in same:
+        whole = (article.start, article.end)
+        paragraphs = [(u.start, u.end) for u in units if u.paragraph and whole[0] <= u.start and u.end <= whole[1]]
+        places += unread(*whole, paragraphs) + numbered(*whole, paragraphs, absent["paragraph"])
+    return sorted(set(places))
+
+
+def unproven(data, units, absent):
+    """Why a stated absence isn't proven, or None. Only then does it count, in a lookup and in the package."""
+    parts, given = second_reading(data), absent.get("mentions", [])
+    if parts is None:
+        return "there is no second reading of this file"
+    if not witness.ARTICLE.fullmatch(absent["article"]):
+        return "this isn't an article number in this register"
+    places = places_to_check(data, units, parts, absent)
+    stated = [tuple(mention["at"]) for mention in given]
+    missing = [place for place in places if place not in stated]
+    if missing:
+        shown = ", ".join(f"{start} to {end}" for start, end in missing[:5])
+        return f"nobody accounted for {len(missing)} place(s) where it could be, such as bytes {shown}"
+    if len(stated) != len(places):
+        return "a mention points at a place that isn't one to check, or at the same place twice"
+    if any(hashlib.sha256(data[slice(*mention["at"])]).hexdigest() != mention["sha256"] for mention in given):
+        return "a mention has another SHA-256 than the bytes it points at"
+    reasons = [plain(mention["reason"]) for mention in given]
+    if any(len(reason.split()) < 3 for reason in reasons) or len(set(reasons)) < len(reasons):
+        return "each mention needs its own reason, in at least three words"
+    return None
+
+
 def outline(data, units):
     """The file's lines, with [article, paragraph, repealed, start, end] for each unit. Skipped parts stay text."""
     paragraphs = [u for u in units if u.paragraph is not None]
@@ -341,14 +498,28 @@ def stated_outlines(root):
         if not all(isinstance(stated[field], list) for field in stated):
             raise Stop(f"outline.json, {work} {label}: 'absent' and 'lines' are lists")
         for absent in stated["absent"]:
-            whole = isinstance(absent, dict) and set(absent) == {"article", "paragraph"}
+            whole = isinstance(absent, dict) and set(absent) - {"mentions"} == {"article", "paragraph"}
+            whole = whole and usable_mentions(absent.get("mentions", []))
             labels = [absent["article"], "-" if absent["paragraph"] is None else absent["paragraph"]] if whole else []
             if not whole or not all(isinstance(text, str) and text for text in labels):
                 raise Stop(
-                    f"outline.json, {work} {label}: {absent!r} in 'absent' isn't "
-                    '{"article": "7", "paragraph": null} or {"article": "7", "paragraph": "1"}'
+                    f"outline.json, {work} {label}: entry {stated['absent'].index(absent) + 1} in 'absent' isn't "
+                    '{"article": "7", "paragraph": null} or {"article": "7", "paragraph": "1"}, with or without '
+                    '\'mentions\': [{"at": [120, 164], "sha256": "...", "reason": "..."}]'
                 )
     return outlines
+
+
+def usable_mentions(mentions):
+    def usable(mention):
+        if not isinstance(mention, dict) or set(mention) != {"at", "sha256", "reason"}:
+            return False
+        at = mention["at"]
+        placed = isinstance(at, list) and [type(offset) for offset in at] == [int, int] and 0 <= at[0] < at[1]
+        texts = (mention["sha256"], mention["reason"])
+        return placed and all(isinstance(text, str) and text.strip() for text in texts)
+
+    return isinstance(mentions, list) and all(map(usable, mentions))
 
 
 def stated_outline(root, work_id, label):
@@ -445,7 +616,8 @@ def lookup(root, facts, work_id, article, paragraph, as_of, as_known_on=None):
         stated = stated_outline(root, work_id, edition["edition"])
         if stated is None:
             return {**answer, "outcome": "not_indexed", "outline": {"absent": [], "lines": outline(data, units)}}
-        proven = {"article": article, "paragraph": paragraph} in stated["absent"]
+        asked = [a for a in stated["absent"] if (a["article"], a["paragraph"]) == (article, paragraph)]
+        proven = any(unproven(data, units, absent) is None for absent in asked)
         return {**answer, "outcome": "absent_in_edition" if proven else "not_indexed"}
     if len(found) > 1 or len(same_article) > 1:
         return {**answer, "outcome": "ambiguous_in_edition", "candidates": [u.path for u in found]}
@@ -471,6 +643,13 @@ def build_package(root, facts, out):
                 f"{edition['file']['path']}: the publisher states no SHA-512, and contract 0.1 has no field to say so. "
                 "Don't put your own digest there: it would claim that the publisher vouched for the file."
             )
+    for _, edition in held_editions(facts):
+        data = (root / edition["file"]["path"]).read_bytes()
+        if read_once(data)[0] and second_reading(data) is None:
+            raise Stop(
+                f"no_second_reading\t{edition['file']['path']}\twitness.py has to find the articles and paragraphs "
+                "again without reader.py. Until it does, nothing can tell whether a start or end is right."
+            )
     findings = check_cases(root, facts)
     if findings:
         raise Stop("\n".join(f"{code}\t{detail}" for code, detail in findings))
@@ -492,7 +671,8 @@ def build_package(root, facts, out):
         stated = stated_outline(root, work["work"], edition["edition"])
         # Never complete: nothing here can tell whether the reader missed an annex or a paragraph.
         index.update(file=Path(file["path"]).name, complete=False, units=[unit._asdict() for unit in units])
-        index["absent"] = stated["absent"] if stated else []
+        absences = stated["absent"] if stated else []
+        index["absent"] = [labels_of(absent) for absent in absences if unproven(data, units, absent) is None]
         write_json(out / edition["index"], index)
     paths = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     manifest["files"] = [
@@ -500,6 +680,21 @@ def build_package(root, facts, out):
         for p in paths
     ]
     write_json(out / "source.json", manifest)
+
+
+def print_absences(root, facts):
+    """Names the stated absences that don't count, and those that rest on a reason only a person can judge."""
+    for work, edition in held_editions(facts):
+        stated = stated_outline(root, work["work"], edition["edition"])
+        data = (root / edition["file"]["path"]).read_bytes()
+        for absent in stated["absent"] if stated else []:
+            name = f"{work['work']} {edition['edition']}\t{json.dumps(labels_of(absent), ensure_ascii=False)}"
+            why = unproven(data, read_edition(data).units, absent)
+            if why:
+                print(f"absence not proven\t{name}\t{why}")
+            elif absent.get("mentions"):
+                count = len(absent["mentions"])
+                print(f"absence rests on your reasons\t{name}\t{count} place(s) for a reviewer to read")
 
 
 def main():
@@ -519,10 +714,7 @@ def main():
         if args.command == "build-package":
             build_package(ROOT, facts, args.out)
             print(f"built {facts['package']['name']} {facts['package']['version']} in {args.out}")
-            for work, edition in held_editions(facts):
-                readable = read_once((ROOT / edition["file"]["path"]).read_bytes())[0]
-                if readable and stated_outline(ROOT, work["work"], edition["edition"]) is None:
-                    print(f"no outline\t{work['work']} {edition['edition']}\ta wrong start or end can go unnoticed")
+            print_absences(ROOT, facts)
             return 0
         require_clean_inputs(ROOT, facts)
         if args.command == "lookup":
@@ -531,14 +723,15 @@ def main():
             return 0
         for work, edition in held_editions(facts):
             path = edition["file"]["path"]
-            stated = stated_outline(ROOT, work["work"], edition["edition"])
+            data = (ROOT / path).read_bytes()
             vouched = "own and publisher digest" if edition["file"]["publisher_sha512"] else "own digest only"
             try:
-                named = "names its edition" if read_edition((ROOT / path).read_bytes()).edition else "names no edition"
-                named += "\tstates every bound" if stated else "\tstates bounds only in cases"
+                named = "names its edition" if read_edition(data).edition else "names no edition"
+                named += "\tread once, so no package" if second_reading(data) is None else "\tread twice"
             except Unreadable:
                 named = "not read"
             print(f"ok\t{path}\t{vouched}\t{named}")
+        print_absences(ROOT, facts)
         return 0
     except KeyError as error:
         print(f"facts.json, cases.json or inputs/RETRIEVAL.tsv lacks {error}", file=sys.stderr)
