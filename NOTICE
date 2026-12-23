@@ -1,10 +1,9 @@
 Checkable Law source template
 Copyright 2026 The Checkable Law contributors
 
-The code is under the Apache License, Version 2.0, in LICENSE: source.py,
-reader.py, witness.py, python_reader.py, reader.conf, rust/, tests/,
-.github/workflows/, facts.json, cases.json, outline.json, .gitignore and
-.gitattributes, but not rust/README.md.
+The code is under the Apache License, Version 2.0, in LICENSE: rust/ except
+rust/README.md, python/, reader.conf, .github/workflows/, facts.json,
+cases.json, outline.json, .gitignore and .gitattributes.
 
 The documentation and the example's files are under Creative Commons
 Attribution 4.0 International (CC BY 4.0), in LICENSE-docs.txt: README.md,

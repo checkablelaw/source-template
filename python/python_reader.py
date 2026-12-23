@@ -1,7 +1,7 @@
 """Lends reader.py and witness.py to the compiled core. Standard library only.
 
-The core runs `python3 python_reader.py edition`, `list` or `parts` with a file on standard input. This prints what the
-functions return and checks nothing: every rule is in the core.
+The core runs `python3 python/python_reader.py edition`, `list` or `parts` with a file on standard input. This prints
+what the functions return and checks nothing: every rule is in the core.
 """
 
 import json

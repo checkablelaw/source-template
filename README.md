@@ -2,28 +2,40 @@
 
 A starter for a new Checkable Law Source: a publisher's files, frozen byte for byte, with a reader that finds an article in the edition that was in force on a given day. It comes with an invented law from an invented country, Examplia, so you can run it before you have any data.
 
-You need Python 3.9 or later. To read, check and build without Python, use [the compiled core](rust/README.md), a candidate that reads this same example. The commands need no account, service, package or network. Making your own repository from this template and asking for a review take a GitHub account.
+One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `reader.conf`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how.
+
+You need Rust 1.88 or later and a C linker. The core has no dependencies, so after installing those you need no account, service or network. Making your own repository from this template and asking for a review take a GitHub account.
 
 ## Try it
 
 Choose 'Use this template' on GitHub and clone your new repository, then run these commands in its folder.
 
-1. Check the frozen files.
+1. Build the core. The second line gives it a short name in this terminal.
 
    ```sh
-   python3 source.py check-inputs
+   cargo build --release --locked --offline --manifest-path rust/Cargo.toml
+   alias core=rust/target/release/checkable-source
+   ```
+
+2. Check the frozen files.
+
+   ```sh
+   core check-inputs
    ```
 
    ```text
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
-   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice
-   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice
+   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
+   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
+   absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words, such as bytes 171 to 203
    ```
 
-2. Look up article 2(1) on a day in 2024.
+   The last line asks a person to look: article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+
+3. Look up article 2(1) on a day in 2024.
 
    ```sh
-   python3 source.py lookup EX-LANTERN 2 2024-05-01 --paragraph 1
+   core lookup EX-LANTERN 2 2024-05-01 --paragraph 1
    ```
 
    ```json
@@ -34,16 +46,20 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
      "start": 420,
      "end": 486,
      "repealed": false,
+     "confirmed_by": [
+       "bounds of one element or line",
+       "second reading by the core's own tag scan"
+     ],
      "text": "<para number=\"1\">A paper lantern holds at most two candles.</para>"
    }
    ```
 
-   `start` and `end` are byte offsets into the file. Ask for 2025-05-01 and the answer is three candles, from the next edition.
+   `start` and `end` are byte offsets into the file, and `confirmed_by` says what else found the same place. Ask for 2025-05-01 and the answer is three candles, from the next edition.
 
-3. Run the tests. They cover the lookups in `cases.json`, damaged files and the package.
+4. Build the package. This also asks every question in `cases.json` and refuses when an answer differs, so it's the test of your Source.
 
    ```sh
-   python3 -m unittest discover tests
+   core build-package /tmp/lantern
    ```
 
 ## Outcomes
@@ -59,7 +75,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | `outside_coverage` | The Source makes no claim about that day | `1 2026-01-01` |
 | `work_not_in_package` | The Source doesn't have that law | Any other work |
 
-A damaged file gets no outcome. Every command stops with exit code 1 and names the file. [One exception](#known-limitations) is a file that `reader.py` loads on import.
+A damaged file gets no outcome. Every command stops with exit code 1 and names the file.
 
 ## Replace the example
 
@@ -67,22 +83,22 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files and `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
-5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list. Remove `witness.py` and `tests/test_witness.py` for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold.
-6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails the tests until step 8, because one reading can't prove an absence.
+5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold.
+6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
 7. Add an outline to `outline.json` for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
-8. Write your own `witness.py` and its test, as [Read each file twice](#read-each-file-twice) says.
-9. Run the check, the tests and `build-package` again, then replace this README.
+8. Add the second reading, as [Read each file twice](#read-each-file-twice) says.
+9. Remove the folder `python/` when you don't use it, and the jobs `readers` and `comparison` from `.github/workflows/ci.yml`. Run `check-inputs` and `build-package` again, then replace this README.
 
-`source.py` and `tests/test_source.py` stay as they are.
+Leave the rest of `rust/` as it is, apart from a reader you write in `rust/src/main.rs`.
 
 ### Write down the right answers
 
 `build-package` refuses when your reader's answer differs from `cases.json` or `outline.json`. That only proves something when you write the cases from the publisher's file, and check every line of the outline against it.
 
-A `found` case in `cases.json` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and whether it's `repealed`. This command finds the place of a text without the reader:
+A `found` case in `cases.json` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and whether it's `repealed`, or `null` when the file doesn't say. This command finds the place of a text without the reader:
 
 ```sh
-python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); t = sys.argv[2].encode(); print(d.count(t), d.find(t), d.find(t) + len(t))' inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml '<para number="1">A paper lantern holds at most two candles.</para>'
+perl -0777 -ne 'BEGIN { $t = shift } $n = () = /\Q$t\E/g; $s = index $_, $t; print "$n $s ", $s + length $t, "\n"' '<para number="1">A paper lantern holds at most two candles.</para>' inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml
 ```
 
 ```text
@@ -105,15 +121,15 @@ Read the whole file yourself before you add one, annexes included. An entry cove
 
 An entry only counts when nothing is left where the article could still be. Otherwise the answer stays `not_indexed`, and `check-inputs` prints `absence not proven` with the places to read:
 
-- text your reader left out, such as an annex: each annex that `witness.py` returns as its own part is a place of its own
-- for an article, any part inside another article that `witness.py` returns without a number, such as a list
+- text your reader left out, such as an annex: each annex that the second reading returns as its own part is a place of its own
+- for an article, any part inside another article that the second reading returns without a number, such as a list
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
 - markup, titles and other parts without law where the number occurs, for an article also inside other articles
-- an article whose number doesn't fit `ARTICLE` in `witness.py`, such as `7 and 8`, `5-9` or `Final article`, or has an open end, such as `5-` or `5 ff.`: it may stand for the one you ask about
-- for a paragraph, any paragraph of the same article whose label can cover several numbers, such as `2-4`, `2 and 3` or `2 ff.`; `1.2`, `1(a)` and `(2)(3)` count as one number, but `1 (a)` and `1. a` count as several
+- an article whose label can stand for the one you ask about, such as `7 and 8`, `5-9`, `5 ff.` or `Final article`
+- for a paragraph, any paragraph of the same article whose label can stand for it or hold it, such as `2-4`, `2 ff.` or `iii`
 - a file in `RETRIEVAL.tsv` that belongs to no edition in `facts.json`, such as an annex the publisher keeps apart: it counts for every law and edition
 
-The search for a number in markup and titles ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling there: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. It doesn't work out a range either: a title such as `Articles 5-9 (lapsed)` counts for 5 and 9, but not for 7. In a label, `5 f.` counts as 5f, and a paragraph labelled `iii` or `three` doesn't count for paragraph 3. State an absence in the spelling the file uses.
+[When an absence counts](rust/README.md#when-an-absence-counts) says which labels and titles the core understands, and which it doesn't. State an absence in the spelling the file uses.
 
 `mentions` is where you state that you read such a place and that the article isn't in it. Take this file, which ends with a line break. Article 1 is bytes 0 to 21 and the annex is bytes 22 to 47:
 
@@ -145,44 +161,34 @@ Give every place its own mention and its own reason. When two entries point at t
 
 ### Read each file twice
 
-A reader that skips an article, or ends it one byte early, gives no error: the package lacks the article or holds a cut-off text. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
+A reader that skips an article, or ends it one byte early, gives no error: the package lacks the article or holds a cut-off text. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until it's read twice. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
 
-`witness.py` needs three things: the class `Part`, the pattern `ARTICLE` and the function `parts(data)`. For the file with the annex above, a list made by hand is enough:
+For XML, the core has a second reading of its own. You describe the format again in the `second.` lines of `reader.conf`, and separate code follows them. For any other format, name a program in `parts.program`. For the file with the annex above, a list made by hand is enough:
 
-```python
-import hashlib
-import re
-from typing import NamedTuple, Optional
-
-
-class Part(NamedTuple):
-    start: int
-    end: int
-    article: Optional[str] = None
-    paragraph: Optional[str] = None
-    no_law: bool = False
-
-
-ARTICLE = re.compile("[0-9]+")
-BY_HAND = {
-    # SHA-256 of the file: article 1, then the annex
-    "20ec454c81b89111ab083d51043b997c73106e0a41d17f0951cc24b3d8279921": [Part(0, 21, "1"), Part(22, 47)],
-}
-
-
-def parts(data):
-    return BY_HAND.get(hashlib.sha256(data).hexdigest())
+```sh
+#!/bin/sh
+# parts.sh, named in reader.conf as: parts.program = sh parts.sh
+# The SHA-256 is that of the file: article 1, then the annex.
+case $(shasum -a 256 | cut -c 1-64) in
+  20ec454c81b89111ab083d51043b997c73106e0a41d17f0951cc24b3d8279921) cat <<'PARTS' ;;
+{"parts": [
+  {"start": 0, "end": 21, "article": "1", "paragraph": null, "no_law": false},
+  {"start": 22, "end": 47, "article": null, "paragraph": null, "no_law": false}
+]}
+PARTS
+  *) echo '{"parts": null}' ;;
+esac
 ```
 
-For more or longer files, write a second parser. The template's original `witness.py` is one.
+`null` instead of the list says that there is no second route for a file.
 
-`parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what the number of one article looks like. When `5-9` is a range in your register, the pattern must not fit it. A pattern such as `.+` takes `5-9` for one article, and then article 7 can wrongly count as absent. Return `None` for a file without a second route.
+The second reading returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`.
 
-A second script doesn't prove by itself that the second reading is independent. That reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
+A second reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The core can't see whether two programs share their rules. `check-inputs` names who made the second reading, so a reviewer can look.
 
 ### The edition a file names
 
-When a file states its own law and edition, `read` returns them, and `check-inputs` refuses the file if they differ from `facts.json`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, return `None`. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
+When a file states its own law and edition, the reader returns them, and `check-inputs` refuses the file if they differ from `facts.json`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, leave `work` and `edition` out of `reader.conf`, or return `null`. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
 
 ### Two editions for the same day
 
@@ -206,17 +212,25 @@ A register is live from the moment the publisher adds each edition to it on publ
 
 Give an edition `"held": false` while no question can reach it, for instance because the publisher shows it only after `generated_at`. It can't have a `found` case, and `build-package` refuses a readable edition without one.
 
+### Editions without an end date
+
+Some publishers state when a consolidation starts, but not when it ends. CELLAR, the EU's repository, is one. Two such editions are both in force on every later day, so `check-inputs` refuses them in one Source. Don't fill in an end date yourself: that another consolidation exists doesn't say when this one stopped.
+
+Give each consolidation a Source of its own, with a publisher's list of only that consolidation, and let `coverage` run from and until the date the publisher gives it. A question about that day gets its text, and any other day gets `outside_coverage`.
+
+With such a short list, a wider `coverage` gives wrong answers without a warning. A consolidation of 2011 with `coverage` until today answers a question about 2019, even when the publisher has another one of 2018. With the full list, `check-inputs` refuses that as `publisher_edition_left_out`. It then also refuses each later consolidation on its own day, because the earlier ones have no end there either.
+
 ### Two digests
 
 Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. An edition with `removed_from_manifest` has no row to compare. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. `read_publisher_list(data)` in `reader.py` returns the rows. It must return what each row states and nothing you worked out yourself.
+`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. An edition with `removed_from_manifest` has no row to compare. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. The reader of that list must return what each row states and nothing you worked out yourself.
 
-If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and `build-package` refuses, because the package format has no way to say that a publisher states none. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
+If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only`, and the package says that the publisher states none. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
 
 ### XML, PDF and other formats
 
-`read(data)` in `reader.py` takes a file's bytes and returns every article and paragraph with its place in those bytes, and whether it's repealed. When it can't read the whole file, it raises `Unreadable`, so half a file never passes for a whole one. Keep the publisher's text out of labels, paths, case titles and error messages: the checks print those, and a CI log can be public. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
+A reader takes a file's bytes and returns every article and paragraph with its place in those bytes, and whether it's repealed. When it can't read the whole file, it says so, and half a file never passes for a whole one. If you write one, keep the publisher's text out of labels, paths, case titles and error messages: the checks print those, and a CI log can be public. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
 A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests.
 
@@ -225,40 +239,40 @@ The Engine is Checkable Law's program that installs Sources and answers lookups.
 ## Build the package
 
 ```sh
-python3 source.py build-package <empty-folder>
+core build-package <empty-folder>
 ```
 
-This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
+This writes the files, an index for each edition the reader can read, and `source.json`. The format is `checkablelaw.source-manifest/0.1`, with the index `checkablelaw.source-index/0.1`.
 
-The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` and the tests do.
+The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` does.
 
 ## Known limitations
 
 - `check-inputs` works in stages: damaged files first, then differences with the publisher's list, then problems in the text. Run it again after each repair.
-- When `witness.py` stops with an error, repair that first. Other findings about the text appear only afterwards.
-- A `witness.py` that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`, the tests pass, and `build-package` can write a package with a cut-off article. A case for that article, an outline made by another route or a reviewer can still catch it.
-- Without `witness.py` and an outline, `check-inputs` and the tests can pass while an article ends one byte early, and `lookup` answers with the cut-off text. Look for `read once, so no package`: only `build-package` refuses, and the CI in this template doesn't run it as a separate step.
+- When the second reading stops with an error, repair that first. Other findings about the text appear only afterwards.
+- A second reading that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`. In XML, a cut-off article is still refused, because a unit has to be one whole element. In plain text, only a case, an outline made by another route or a reviewer can catch it.
 - No command notices an annex in a separate file that isn't in `inputs/`, even when the law refers to it. Check whether the publisher keeps annexes apart before you state an absence.
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
 - `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
-- If `reader.py` loads another file from `inputs/`, do that inside `read` or `read_publisher_list`. When loading a damaged file fails on import, every command stops without naming that file as damaged.
-- The example reader stops with an error on XML in most multi-byte encodings, such as Shift_JIS or Big5. It can't read an edition in UTF-16 or UTF-32 either.
+- The core reads XML in UTF-8 only. A file in another encoding is `not read`.
+
+[The core's page](rust/README.md#limits) lists the limits of `reader.conf`.
 
 ## What doesn't update by itself
 
 - The law. Nothing fetches new editions or notices a correction by the publisher. You retrieve the files and update `RETRIEVAL.tsv`, `facts.json`, `cases.json` and `outline.json`.
 - The rights statement. Check it again when you add files.
-- This template. Your repository is a copy and doesn't receive later changes, including new versions of the actions in `.github/workflows/ci.yml`.
+- This template. Your repository is a copy and doesn't receive later changes. That includes the core in `rust/` and the actions in `.github/workflows/ci.yml`.
 
 ## Ask for a review
 
-There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
+There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and `build-package`.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake that both readings make can still pass. Without a case or an outline, nothing checks `repealed`, and nothing ever checks `path` and `parents`. Someone else has to check your answers against the publisher, and also:
+A package that builds doesn't make a Source Verified. It shows that your files are unchanged and that your reader gives the answers you wrote down. A mistake that both readings make can still pass. Without a case or an outline, nothing checks `repealed`, and nothing ever checks `path` and `parents`. Someone else has to check your answers against the publisher, and also:
 
-- whether `witness.py` takes another route than `reader.py`
+- whether the second reading takes another route than the reader
 - whether each part with `no_law` holds nothing anyone could ask about
-- whether `ARTICLE` fits only the number of one article
+- whether `article.looks_like` fits only the number of one article
 - whether the reason in each mention is true for the bytes or the file it points at
 
 ## Licence

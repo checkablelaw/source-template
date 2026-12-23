@@ -16,7 +16,7 @@ For your Source, quote or link what the publisher states about keeping and redis
 
 ## Files
 
-| File | What it is | Read by `reader.py` |
+| File | What it is | Read by the reader |
 | --- | --- | --- |
 | `EX-LANTERN/manifest.xml` | The publisher's list of editions, with a SHA-512 for each file | Yes, to check `facts.json` |
 | `EX-LANTERN/EX-LANTERN_2023-01-01.pdf` | The 2023 edition, a consolidation | No, it's a PDF |

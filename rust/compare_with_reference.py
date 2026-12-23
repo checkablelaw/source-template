@@ -1,7 +1,7 @@
-"""Compares the compiled core with the frozen Python starter. For the trial only: users don't need it.
+"""Compares the core with the Python starter it replaced. For this template's own repository: a Source doesn't need it.
 
-Usage: python3 rust/compare_with_reference.py
-The starter comes from Git at REFERENCE, so nothing in this folder can change it. Three comparisons:
+Usage: python3 rust/compare_with_reference.py [<commit>]
+The starter comes from Git, so nothing in this folder can change it. Three comparisons:
 
 1. The starter's own tests damage a Source in every way they know. Here the commands they run go to the core, with the
    starter's reader.py and witness.py behind python_reader.py.
@@ -171,7 +171,9 @@ def main():
         archive = subprocess.run(["git", "-C", ROOT, "archive", REFERENCE], stdout=subprocess.PIPE, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(starter, filter="data")
-        (starter / "python_reader.py").write_bytes((ROOT / "python_reader.py").read_bytes())
+        (starter / "python_reader.py").write_bytes((ROOT / "python/python_reader.py").read_bytes())
+        # Every package holds this page, and only its wording changed since.
+        (starter / "inputs/PROVENANCE.md").write_bytes((ROOT / "inputs/PROVENANCE.md").read_bytes())
         (starter / "reader.conf").write_text(CONF, encoding="utf-8")
         sys.path[:0] = [str(starter), str(starter / "tests")]
         os.environ["PYTHONDONTWRITEBYTECODE"] = "1"

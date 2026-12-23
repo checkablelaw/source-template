@@ -9,8 +9,29 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: Python ${{ matrix.python }}
+  source:
+    name: Source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The oldest Rust that Cargo.toml allows
+        run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
+      - name: Tests of the core
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml
+      - name: Build the core
+        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins
+      - name: Frozen files and both readings
+        run: rust/target/release/checkable-source check-inputs
+      - name: Every case, and the package
+        run: rust/target/release/checkable-source build-package "$RUNNER_TEMP/package"
+
+  # Everything below tests the template itself. Remove it from your own Source.
+  readers:
+    name: Readers in Rust and Python ${{ matrix.python }}
+    if: github.repository == 'checkablelaw/source-template'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -24,32 +45,30 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Frozen files
-        run: python3 source.py check-inputs
-      - name: Tests
-        run: python3 -m unittest discover tests
+      - name: Build
+        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins --examples
+      - name: Tests of the Python reader
+        run: python3 -m unittest discover python
+      - name: The same package from reader.conf, Rust and Python
+        run: |
+          rust/target/release/checkable-source build-package "$RUNNER_TEMP/described"
+          rust/target/release/examples/own_reader build-package "$RUNNER_TEMP/rust"
+          cp python/reader.conf reader.conf
+          rust/target/release/checkable-source build-package "$RUNNER_TEMP/python"
+          diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/rust"
+          diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/python"
 
-  core:
-    name: Compiled core
+  comparison:
+    name: The Python starter this core replaced
+    if: github.repository == 'checkablelaw/source-template'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: rust
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: The oldest Rust that Cargo.toml allows
-        run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
-      - name: Tests
-        run: cargo test --locked --offline
       - name: Build
-        run: cargo build --release --locked --offline --bins --examples
-      - name: The example's package, from reader.conf and from the reader in Rust
-        working-directory: .
-        run: |
-          rust/target/release/checkable-source check-inputs
-          rust/target/release/checkable-source build-package "$RUNNER_TEMP/described"
-          rust/target/release/examples/own_reader build-package "$RUNNER_TEMP/coded"
-          diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/coded"
+        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins --examples
+      - name: Compare
+        run: python3 rust/compare_with_reference.py

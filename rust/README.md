@@ -1,8 +1,8 @@
-# The compiled core
+# The core
 
-One program that checks a Source's frozen files, tries its reader and builds its package. It works offline and needs no Python. This is a candidate under review: nothing here is published, and the commands in [the main README](../README.md) keep working.
+One program that checks a Source's frozen files, tries its reader and builds its package. It works offline and has no dependencies. [The main README](../README.md) takes you through a Source from start to finish. This page is for describing a format, writing a reader and looking up what the core can't do.
 
-Every rule about what a package may say is in this core. A reader only says where the articles are, in whatever language it's written.
+Every rule about what a package may say is in the core. A reader only says where the articles are, in whatever language it's written.
 
 | You have | You write |
 | --- | --- |
@@ -10,39 +10,19 @@ Every rule about what a package may say is in this core. A reader only says wher
 | A format that needs code, and you write Rust | A small `main.rs` on top of the core |
 | A format that needs code, and you write Python or anything else | A program that prints JSON, named in `reader.conf` |
 
-All three give the same package, in the format `checkablelaw.source-manifest/0.1` with the index `checkablelaw.source-index/0.1`.
+All three give the same package.
 
 ## Install
 
-To build it, you need Rust 1.88 or later and a C linker. Only installing those takes a network: the core has no dependencies.
+You need Rust 1.88 or later and a C linker. In the repository's folder:
 
 ```sh
 cargo build --release --locked --offline --manifest-path rust/Cargo.toml
 ```
 
-The program is then `rust/target/release/checkable-source`. It's one file: copy it to a machine with the same operating system and processor, and it runs there without Rust. There is no download yet. Building it on Linux gives a program that needs the same or a newer C library than yours. For one that needs none, add `--target x86_64-unknown-linux-musl` after `rustup target add x86_64-unknown-linux-musl`.
+The program is then `rust/target/release/checkable-source`. It's one file: copy it to a machine with the same operating system and processor, and it runs there without Rust. There is no download yet. A program built on Linux needs the same or a newer C library than yours. For one that needs none, run `rustup target add x86_64-unknown-linux-musl` and add `--target x86_64-unknown-linux-musl` to the build.
 
 You need Python only for a reader written in Python.
-
-## Try it
-
-Run these in the repository's folder.
-
-```sh
-alias core=rust/target/release/checkable-source
-core check-inputs
-core lookup EX-LANTERN 2 2024-05-01 --paragraph 1
-core build-package /tmp/lantern
-```
-
-`build-package` also compares every answer in `cases.json`, so it's the test of your Source. The outcomes and the records `facts.json`, `cases.json`, `outline.json` and `inputs/RETRIEVAL.tsv` are as the main README describes them, with these differences:
-
-- `publisher_sha512` may be `null`, and the package then says so. Never fill in your own digest.
-- `repealed` may be `null` when the file doesn't say. In the BWB register that's refused, because the BWB marks each repeal.
-- A file in `inputs/` that belongs to no edition, such as an annex published on its own, is a place where any article could be. A `mention` can point at it with `"file": "inputs/..."`.
-- An article whose number stands for more than one, such as `7 and 8`, `5-9` or `5 ff.`, is such a place too.
-- In XML a unit has to be one whole element, and in a `.tsv` file whole lines. This holds even without a second reading.
-- `lookup` says in `confirmed_by` what confirms the place of the text. When the list is empty, nothing did.
 
 ## Describe a format in `reader.conf`
 
@@ -63,11 +43,11 @@ Each line is `key = value`. The example's own [`reader.conf`](../reader.conf) de
 | `second.article`, `second.article.number`, `second.paragraph`, `second.paragraph.number` | The second reading, described again |
 | `second.no_law` | Elements nobody could ask about, such as a title |
 | `second.skip` | Elements whose articles belong to another text |
-| `article.looks_like` | What an article number looks like: `9` is digits, `a` is small letters or none, anything else is itself. `9a \| 9:9a` allows two shapes. Nothing else can be stated absent |
+| `article.looks_like` | What the number of one article looks like: `9` is digits, `a` is small letters or none, anything else is itself. `9a \| 9:9a` allows two shapes. Nothing else can be stated absent. Don't give a shape that fits a range, such as `9-9` when `5-9` means five articles |
 
 A place is `@attribute`, `element/element` or `element/@attribute`, counted from the unit. In `second.` lines it's `@attribute` or the name of the first element inside.
 
-`other = any` is easy and hides news: an element the publisher adds tomorrow passes unseen by the first reading.
+List the elements in `other` when you can. With `other = any`, the first reading says nothing about an element the publisher adds later.
 
 ## Write a reader in Rust
 
@@ -77,24 +57,40 @@ An existing reader crate fits behind it the same way: turn its units into `Unit`
 
 ## Write a reader in Python, or another language
 
-Name a program in `reader.conf`. It replaces the description of that one reading:
+Name a program in `reader.conf`. It replaces the description of that one reading, so remove those lines:
 
 ```text
-edition.program = python3 python_reader.py
-list.program = python3 python_reader.py
-parts.program = python3 python_reader.py
+edition.program = python3 python/python_reader.py
+list.program = python3 python/python_reader.py
+parts.program = python3 python/python_reader.py
 article.looks_like = 9a
 ```
 
-Replace the lines that describe those readings, but keep `article.looks_like`. The core runs the program in the Source's folder with `edition`, `list` or `parts` as last argument and the file on standard input. It reads one JSON object from standard output:
+The core runs the program in the Source's folder with `edition`, `list` or `parts` as last argument and the file on standard input. It reads one JSON object from standard output. Every field below is required, and one that isn't listed is refused.
+
+`edition` gives `{"work": ..., "edition": ..., "units": [...]}`, with `null` for a law or edition the file doesn't name. A unit is:
 
 ```json
-{"work": "EX-LANTERN", "edition": "2024-01-01", "units": [{"article": "2", "paragraph": "1", "path": "/Article2/Para1", "parents": ["Article2"], "start": 420, "end": 486, "repealed": false}]}
+{"article": "2", "paragraph": "1", "path": "/Article2/Para1", "parents": ["Article2"], "start": 420, "end": 486, "repealed": false}
 ```
 
-`list` gives `{"rows": [...]}`, `parts` gives `{"parts": [...]}` or `{"parts": null}`, and a file that can't be read gives `{"unreadable": {"reason": "...", "at": 0}}`. `core read edition <file>`, `core read list <file>` and `core read parts <file>` print what `reader.conf` describes in this form.
+`list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`:
 
-[`python_reader.py`](../python_reader.py) does this for the template's `reader.py` and `witness.py`, so both stay usable as they are. It checks nothing. That's what keeps one set of rules.
+```json
+{"work": "EX-LANTERN", "edition": "2024-01-01", "in_force": {"from": "2024-01-01", "until": "2024-12-31"}, "file": "EX-LANTERN_2024-01-01.xml", "sha512": null}
+```
+
+`parts` gives `{"parts": [...]}`, or `{"parts": null}` without a second route for the file:
+
+```json
+{"start": 420, "end": 486, "article": "2", "paragraph": "1", "no_law": false}
+```
+
+A file that can't be read gives `{"unreadable": {"reason": "...", "at": 0}}` for `edition` and `list`.
+
+`checkable-source read edition <file>`, `read list <file>` and `read parts <file>` print what `reader.conf` describes in this form, so you can compare your program with it.
+
+The folder [`python/`](../python) reads the example this way. [`python_reader.py`](../python/python_reader.py) turns what `reader.py` and `witness.py` return into JSON and checks nothing. To try it, copy `python/reader.conf` over `reader.conf`. A Source made from the earlier Python template can keep its two files: put them in this folder, and move the pattern `ARTICLE` to `article.looks_like`.
 
 ## What a second reading does and doesn't show
 
@@ -103,22 +99,31 @@ Replace the lines that describe those readings, but keep `article.looks_like`. T
 That catches a slip in one of the two. It doesn't catch a mistake both make:
 
 - You write both descriptions. When you misread the format, both are wrong in the same way.
-- When both programs in `reader.conf` use the same function, the core can't see it. `check-inputs`, `lookup` and the notes name who made the second reading, so a reviewer can look.
+- When both programs in `reader.conf` use the same function, the core can't see it. `check-inputs` and `lookup` name who made the second reading.
 - In plain text without marks around an article, a second reading copied from the first confirms nothing.
 
-A wrong place in XML has to be another whole element to pass, and then both readings and your own `cases.json` have to agree on it.
+In XML a unit has to be one whole element, and in a `.tsv` file whole lines, even without a second reading. To get a wrong place past that, both readings and your own `cases.json` have to agree on another whole element.
 
 ## When an absence counts
 
 `absent_in_edition` needs an entry in `outline.json`, a second reading, and no place left where the article or paragraph could be. Otherwise the answer is `not_indexed`, in `lookup` and in the package, and `check-inputs` names the places.
 
-A paragraph label counts as one paragraph only when it's one number or letter, such as `2`, `(2)`, `2a` or `b`. `2-`, `2 ff.`, `2 e.v.`, `2 usw.`, `2 bis` and `iii` can stand for more, or for a number in another spelling. A Roman numeral also counts as its number: `ii` keeps paragraph 2 open.
+A label counts as one article or paragraph when it's one number with its letters: `8`, `8.`, `(8)`, `8a`, `8 A`, `8 bis`, and for a paragraph also `1.2`, `1(a)`, `2°` and `§ 2`. These stay open:
 
-In titles and other parts without law, the core finds the number itself, a range such as `5-9` or `5 to 9`, and an open range such as `5 ff.`. It doesn't find:
+- several numbers or a range: `7 and 8`, `5-9`, `(2)(3)`, `2t4`
+- a range without an end: `5-`, `5 ff.`, `2 e.v.`, `5 vlg.`
+- a number in words or in a script other than 0 to 9
+- a Roman numeral, for the paragraph with that number: `ii` keeps paragraph 2 open
+- the same number in another spelling, or a piece of it: `3rd` and `3(a)` keep paragraph 3 open
+
+A label such as `77ff` can be article 77ff, or article 77 and the ones after it. The core takes it as one article only when the file counts on to it: the article just before it has to be `77ee` or `77fe`. A lone `77ff` stays open, and so does `77 ff.` everywhere.
+
+In titles and other parts without law, the core finds the number itself, in any capitals and with or without a space before its letter. It also finds a range such as `5-9`, `5 to 9` or `3:10-3:18`, and an open one such as `5 ff.`, also when tags stand in between. It doesn't find:
 
 - numbers in words or Roman numerals: `Articles five to nine`, `Articles V-IX`
 - a range that starts with a word: `from Article 5`
-- other abbreviations than the ones in `RANGES` and `ONWARDS` in [`src/absence.rs`](src/absence.rs)
+- words that aren't in `RANGES` or `ONWARDS` in [`src/absence.rs`](src/absence.rs)
+- a number with another mark in it: `7-a` for 7a, or `L. 121-1` for L121-1
 
 It doesn't search the text of an article that has its own number, because an article that mentions another isn't that other. So a sentence like `Articles 5-9 have lapsed` inside article 1 doesn't keep article 7 open. Nor does a reference to an annex whose file isn't in `inputs/`.
 
@@ -129,13 +134,14 @@ No check knows whether a reason in a mention is true. `check-inputs` therefore p
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
+- In the BWB register, `repealed` can't be `null`, because the BWB marks each repeal.
 - The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.
 - An edition is one file. A publisher that spreads an edition over more files leaves the others in no edition, and each absence then needs a mention of them.
-- Two editions in force and shown on the same days are refused. A publisher that gives no end dates, such as CELLAR, can therefore have one consolidation per law here until someone decides what ends an edition.
+- Two editions in force and shown on the same days are refused. [Editions without an end date](../README.md#editions-without-an-end-date) says what to do with a publisher such as CELLAR.
 - In a large law, stating an absence can take hundreds of mentions, because each piece of text in an article without paragraphs is a place to read. The answer then stays `not_indexed`.
 - A reader's program runs with your rights. Only run one you trust.
 
-## Repeat the checks
+## Test the core
 
 ```sh
 cd rust
@@ -145,7 +151,6 @@ cd ..
 rust/target/release/checkable-source build-package /tmp/by-description
 rust/target/release/examples/own_reader build-package /tmp/by-code
 diff -r /tmp/by-description /tmp/by-code
-python3 rust/compare_with_reference.py
 ```
 
-The last one is for the trial only and needs Python 3.12 or later. It takes the starter at commit `7ce6859` from Git, sends its tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other.
+This core replaced a starter in Python. `python3 rust/compare_with_reference.py` takes that starter from Git at commit `cf9f8a0`, sends its tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later and this template's own Git history.
