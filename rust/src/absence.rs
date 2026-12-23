@@ -1,0 +1,815 @@
+//! Compares the two readings, and decides whether an article that nobody found is really absent.
+
+use crate::Unit;
+use crate::conf::looks_like;
+use crate::digest::sha256;
+use crate::json::Value;
+use crate::scan::Part;
+use crate::source::{Absent, Finding, labels_json};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub type Place = (usize, usize);
+
+/// Words and marks that make one number out of two: 5-9 and 5 to 9 hold 7 as well.
+const RANGES: [&str; 19] = [
+    "-",
+    "\u{2010}",
+    "\u{2011}",
+    "\u{2012}",
+    "\u{2013}",
+    "\u{2014}",
+    "\u{2212}",
+    "/",
+    "..",
+    "...",
+    "\u{2026}",
+    "to",
+    "through",
+    "until",
+    "tot",
+    "tot en met",
+    "t/m",
+    "bis",
+    "\u{e0}",
+];
+
+/// What makes a number stand for the ones after it too, such as in 5 ff.
+const ONWARDS: [&str; 17] = [
+    "ff",
+    "e.v",
+    "ev",
+    "e. v",
+    "et seq",
+    "et seqq",
+    "et suiv",
+    "en volgende",
+    "en verder",
+    "and following",
+    "and onwards",
+    "onwards",
+    "und folgende",
+    "fortfolgende",
+    "sq",
+    "sqq",
+    "usw",
+];
+const DASHES: [char; 7] = [
+    '-', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+];
+
+/// The parts in the order of the file, refused when they contradict each other.
+pub fn ordered(mut parts: Vec<Part>, length: usize) -> Result<Vec<Part>, String> {
+    for (number, part) in (1..).zip(&parts) {
+        let blank = |label: &Option<String>| label.as_ref().is_some_and(|l| l.trim().is_empty());
+        let placed = part.start < part.end && part.end <= length;
+        let unnamed = part.article.is_none() || part.no_law;
+        if !placed
+            || blank(&part.article)
+            || blank(&part.paragraph)
+            || unnamed && part.paragraph.is_some()
+        {
+            return Err(format!(
+                "the second reading returned a part that can't be used: number {number}"
+            ));
+        }
+        if part.no_law && part.article.is_some() {
+            return Err(format!(
+                "the second reading: part {number} is an article and holds no law, which can't both be true"
+            ));
+        }
+    }
+    parts.sort_by_key(|part| (part.start, usize::MAX - part.end, part.no_law));
+    let mut around: Vec<&Part> = Vec::new();
+    for part in &parts {
+        while around.pop_if(|last| last.end <= part.start).is_some() {}
+        if let Some(last) = around.last() {
+            let bytes = format!("the second reading: bytes {} to {}", part.start, part.end);
+            if part.end > last.end {
+                return Err(format!("{bytes} lie partly in another part"));
+            }
+            if last.no_law && !part.no_law {
+                return Err(format!("{bytes} are law inside a part without law"));
+            }
+        }
+        around.push(part);
+    }
+    Ok(parts)
+}
+
+/// Every unit has to stand in both readings, and the second has to account for the whole file.
+pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = Vec::new();
+    for (start, end) in unaccounted(data, parts) {
+        findings.push((
+            "part_of_file_unaccounted",
+            format!("bytes {start} to {end}"),
+        ));
+    }
+    let mut places = HashSet::new();
+    let mut again: Vec<((&str, Option<&str>), usize)> = Vec::new();
+    let mut counted: HashMap<(&str, Option<&str>), usize> = HashMap::new();
+    for part in parts {
+        let Some(article) = part.article.as_deref() else {
+            continue;
+        };
+        let labels = (article, part.paragraph.as_deref());
+        if places.insert((labels, part.start, part.end)) {
+            let at = *counted.entry(labels).or_insert_with(|| {
+                again.push((labels, 0));
+                again.len() - 1
+            });
+            again[at].1 += 1;
+        }
+    }
+    let mut once: HashMap<(&str, Option<&str>), usize> = HashMap::new();
+    for unit in units {
+        let labels = (unit.article.as_str(), unit.paragraph.as_deref());
+        *once.entry(labels).or_default() += 1;
+        if !places.contains(&(labels, unit.start, unit.end)) {
+            let detail = format!("{} {} {}", unit.path, unit.start, unit.end);
+            findings.push(("unit_differs_from_second_reading", detail));
+        }
+    }
+    // A lookup would answer with the one the reader found, as if there were no other.
+    for (labels, count) in again {
+        if (1..count).contains(once.get(&labels).unwrap_or(&0)) {
+            let labels = Value::Array(vec![labels.0.into(), labels.1.into()]);
+            findings.push(("unit_twice_in_second_reading", labels.line()));
+        }
+    }
+    for absent in absent {
+        if parts.iter().any(|part| names_part(absent, part)) {
+            findings.push(("absent_unit_in_second_reading", labels_json(absent).line()));
+        }
+    }
+    findings
+}
+
+/// What a label says however it's written: 02, 2. and (2) all say 2, and 2 A says 2a. But 1.02
+/// isn't 1.2.
+pub fn spelled(label: &str) -> String {
+    let lower = label.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let words = words.join(" ");
+    let said = words.trim_matches([' ', '.', '(', ')', '[', ']', '-']);
+    let said: Vec<char> = said.trim_start_matches('0').chars().collect();
+    let kept = said.iter().enumerate().filter(|(at, c)| {
+        let around = at
+            .checked_sub(1)
+            .and_then(|before| said.get(before))
+            .zip(said.get(at + 1));
+        let joined = around.is_some_and(|(a, b)| a.is_numeric() && b.is_alphabetic());
+        !(**c == ' ' && joined)
+    });
+    let said: String = kept.map(|(_, c)| c).collect();
+    if said.is_empty() { label.into() } else { said }
+}
+
+fn names_part(absent: &Absent, part: &Part) -> bool {
+    let same = |label: &Option<String>, wanted: &str| {
+        label
+            .as_ref()
+            .is_some_and(|label| spelled(label) == spelled(wanted))
+    };
+    let paragraph = absent.paragraph.as_ref();
+    same(&part.article, &absent.article)
+        && paragraph.is_none_or(|wanted| same(&part.paragraph, wanted))
+}
+
+/// `start..end` without the blanks around it, `None` when nothing is left.
+fn trimmed(data: &[u8], start: usize, end: usize) -> Option<Place> {
+    let blank = |b: &u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let text = &data[start..end.max(start)];
+    let first = text.iter().position(|b| !blank(b))?;
+    let last = text.iter().rposition(|b| !blank(b))?;
+    Some((start + first, start + last + 1))
+}
+
+/// The pieces of `data[start..end]` outside the spans, without the blanks around them.
+fn uncovered(data: &[u8], start: usize, end: usize, spans: &[Place]) -> Vec<Place> {
+    let mut spans = spans.to_vec();
+    spans.sort_unstable();
+    spans.push((end, end));
+    let (mut pieces, mut at) = (Vec::new(), start);
+    for (first, last) in spans {
+        pieces.extend(trimmed(data, at, first.min(end)));
+        at = at.max(last);
+        if at >= end {
+            break;
+        }
+    }
+    pieces
+}
+
+/// What no part covers. A part that holds other parts is only covered by those, so nothing in it
+/// is passed over.
+fn unaccounted(data: &[u8], parts: &[Part]) -> BTreeSet<Place> {
+    let mut places: Vec<Place> = parts.iter().map(|part| (part.start, part.end)).collect();
+    places.sort_unstable_by_key(|&(start, end)| (start, usize::MAX - end));
+    places.dedup();
+    let whole = (0, data.len());
+    let mut holders: Vec<(Place, Vec<Place>)> = vec![(whole, Vec::new())];
+    let mut around = vec![0];
+    for place in places {
+        while around.len() > 1 && holders[around[around.len() - 1]].0.1 <= place.0 {
+            around.pop();
+        }
+        holders[around[around.len() - 1]].1.push(place);
+        around.push(holders.len());
+        holders.push((place, Vec::new()));
+    }
+    let open = holders.iter().enumerate();
+    let open = open.filter(|(at, (_, inner))| !inner.is_empty() || *at == 0);
+    open.flat_map(|(_, ((start, end), inner))| uncovered(data, *start, *end, inner))
+        .collect()
+}
+
+/// The text with references such as `&#160;` and `&#x2013;` as the character they stand for.
+fn referred(text: &str) -> String {
+    let mut pieces = text.split("&#");
+    let mut out = String::from(pieces.next().unwrap_or_default());
+    for piece in pieces {
+        let named = piece.split_once(';').and_then(|(number, rest)| {
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(digits) => u32::from_str_radix(digits, 16),
+                None => number.parse(),
+            };
+            Some((char::from_u32(code.ok()?)?, rest))
+        });
+        match named {
+            Some((c, rest)) => {
+                out.push(c);
+                out.push_str(rest);
+            }
+            None => {
+                out.push_str("&#");
+                out.push_str(piece);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the text holds a range of numbers around the one this label starts with.
+fn holds_range(text: &str, label: &str) -> bool {
+    let number = |digits: &str| digits.parse::<u64>().ok();
+    let Some(wanted) = leading(label) else {
+        return false;
+    };
+    if open_ranges(text).iter().any(|low| *low <= wanted) {
+        return true;
+    }
+    let mut before: Option<(u64, usize)> = None;
+    let mut at = 0;
+    while let Some(start) = text[at..]
+        .find(|c: char| c.is_ascii_digit())
+        .map(|n| at + n)
+    {
+        let rest = &text[start..];
+        let length = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let this = number(&rest[..length]);
+        if let (Some((low, end)), Some(high)) = (before, this) {
+            // A letter may follow the first number, as in 5a-9.
+            let between = text[end..start].trim();
+            let mut without = between.chars();
+            let lettered = without.next().is_some_and(char::is_alphabetic);
+            let joins = |between: &str| RANGES.contains(&between.trim());
+            let joined = joins(between) || lettered && joins(without.as_str());
+            if joined && (low..=high).contains(&wanted) {
+                return true;
+            }
+        }
+        at = start + length;
+        before = this.map(|this| (this, at));
+    }
+    false
+}
+
+/// Whether what follows a number, in lower case, leaves open where its range ends.
+fn runs_on(after: &str) -> bool {
+    // A letter may belong to the number, as in 5a ff.
+    let mut without = after.chars();
+    let lettered = without.next().is_some_and(char::is_alphabetic);
+    if lettered && without.as_str().starts_with([' ', '-', '\u{a0}']) && runs_on(without.as_str()) {
+        return true;
+    }
+    let rest = after.trim_start();
+    let spaced = rest.len() < after.len();
+    let ends = |rest: &str| !rest.starts_with(char::is_alphanumeric);
+    let digit = |rest: &str| rest.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    if let Some(next) = rest.strip_prefix(DASHES) {
+        // `5 - Boats` is a number and its title.
+        let closed = next.trim_start().is_empty() || next.trim_start().starts_with('<');
+        return closed || !spaced && ends(next) && !digit(next);
+    }
+    if let Some(next) = rest.strip_prefix("..").or(rest.strip_prefix('\u{2026}')) {
+        return !digit(next.trim_start_matches('.'));
+    }
+    // `5 f.` is 5 and the next one, and `5f` is a number of its own.
+    spaced && rest.strip_prefix("f.").is_some_and(ends)
+        || ONWARDS
+            .iter()
+            .any(|word| rest.strip_prefix(word).is_some_and(ends))
+}
+
+/// The numbers in the text that stand for the ones after them too.
+fn open_ranges(text: &str) -> Vec<u64> {
+    let text = referred(text).to_lowercase();
+    let mut found = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let digits = &rest[start..];
+        let length = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        rest = &digits[length..];
+        if runs_on(rest) {
+            found.push(digits[..length].parse().unwrap_or(0));
+        }
+    }
+    found
+}
+
+/// The number at the start of a label.
+fn leading(label: &str) -> Option<u64> {
+    let said = spelled(label);
+    let end = said
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(said.len());
+    said[..end].parse().ok()
+}
+
+/// What a label says as a Roman numeral, such as 2 for ii.
+fn roman(label: &str) -> Option<u64> {
+    let values = spelled(label)
+        .chars()
+        .map(|c| "ivxlcdm".find(c))
+        .collect::<Option<Vec<_>>>()?;
+    let values: Vec<u64> = values
+        .into_iter()
+        .map(|at| [1, 5, 10, 50, 100, 500, 1000][at])
+        .collect();
+    let mut total = 0;
+    for (at, value) in values.iter().enumerate() {
+        match values.get(at + 1).is_some_and(|next| next > value) {
+            true => total -= *value as i64,
+            false => total += *value as i64,
+        }
+    }
+    u64::try_from(total).ok().filter(|total| *total > 0)
+}
+
+/// Whether the text holds this number, alone or in a range, whatever its capitals, leading zeros
+/// and the space before a letter.
+fn holds_number(text: &[u8], label: &str) -> bool {
+    // As text, because bytes have no upper and lower case outside ASCII.
+    let text = referred(&String::from_utf8_lossy(text)).to_lowercase();
+    if holds_range(&text, label) {
+        return true;
+    }
+    let text: Vec<char> = text.chars().collect();
+    let mut wanted: Vec<char> = Vec::new();
+    for c in spelled(label).chars() {
+        if wanted.last().is_some_and(|last| last.is_numeric()) && c.is_alphabetic() {
+            wanted.push(' ');
+        }
+        wanted.push(c);
+    }
+    let bounded = |at: Option<&char>| at.is_none_or(|c| !c.is_ascii_alphanumeric());
+    let matches_at = |start: usize| {
+        let mut at = start;
+        for c in &wanted {
+            if *c == ' ' {
+                at += text[at..].iter().take_while(|c| c.is_whitespace()).count();
+            } else if text.get(at) == Some(c) {
+                at += 1;
+            } else {
+                return false;
+            }
+        }
+        bounded(text.get(at))
+    };
+    (0..text.len()).any(|start| {
+        let zeros = text[start..].iter().take_while(|c| **c == '0').count();
+        let begins = bounded(start.checked_sub(1).map(|before| &text[before]));
+        begins && (0..=zeros).any(|skip| matches_at(start + skip))
+    })
+}
+
+/// Whether a paragraph's label is one number or letter. `1 and 2`, `1-3` and `2 ff.` are more, and
+/// so is a number with a word this doesn't know: `2a`, `2 a` and `2aa` are the longest it takes.
+fn is_single(label: &str) -> bool {
+    if !open_ranges(label).is_empty() {
+        return false;
+    }
+    let added = label.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let added = &added[added.trim_end_matches(char::is_alphabetic).len()..];
+    let numbered = label.contains(|c: char| c.is_numeric());
+    let spaced = label.contains(&format!(" {added}"));
+    if numbered && added.chars().count() > if spaced { 1 } else { 2 } {
+        return false;
+    }
+    let one = |c: char| c.is_alphanumeric() || matches!(c, '.' | ':');
+    let said = spelled(label);
+    said.chars().all(one)
+        && said
+            .chars()
+            .any(|c| c.is_numeric() || said.chars().count() < 3 && c.is_alphabetic())
+}
+
+/// Where the article or paragraph could still be: text nobody divided, its number in parts without
+/// law, and articles whose own label can stand for more than one.
+fn places_to_check(
+    data: &[u8],
+    units: &[Unit],
+    parts: &[Part],
+    shapes: &[String],
+    absent: &Absent,
+) -> BTreeSet<Place> {
+    let beside = parts.iter().filter(|part| part.no_law);
+    let beside: Vec<Place> = beside.map(|part| (part.start, part.end)).collect();
+    let edges: BTreeSet<usize> = parts
+        .iter()
+        .flat_map(|part| [part.start, part.end])
+        .collect();
+
+    // Split where the second reading starts a part, so that two annexes are two places.
+    let unread = |start: usize, end: usize, read: &[Place]| {
+        let covered = [read, &beside].concat();
+        let mut pieces = Vec::new();
+        for (first, last) in uncovered(data, start, end, &covered) {
+            let mut from = first;
+            for &cut in edges.range(first + 1..last).chain([&last]) {
+                pieces.extend(trimmed(data, from, cut));
+                from = cut;
+            }
+        }
+        pieces
+    };
+    let numbered = |start: usize, end: usize, read: &[Place], label: &str| {
+        let inside = beside
+            .iter()
+            .copied()
+            .filter(|&(s, e)| start <= s && e <= end);
+        let named = inside.filter(|&(s, e)| holds_number(&data[s..e], label));
+        let named: Vec<Place> = named.collect();
+        named
+            .into_iter()
+            .filter(|&(s, e)| !uncovered(data, s, e, read).is_empty())
+            .collect::<Vec<_>>()
+    };
+
+    let every_unit: Vec<Place> = units.iter().map(|unit| (unit.start, unit.end)).collect();
+    let mut places = unread(0, data.len(), &every_unit);
+    let article = Absent::new(&absent.article, None);
+    let mut same = parts
+        .iter()
+        .filter(|part| part.paragraph.is_none() && names_part(&article, part))
+        .peekable();
+    if same.peek().is_none() {
+        for part in parts
+            .iter()
+            .filter(|part| part.article.is_none() && !part.no_law)
+        {
+            let inside = every_unit.iter().copied();
+            let inside = inside.filter(|&(start, end)| part.start <= start && end <= part.end);
+            places.extend(unread(part.start, part.end, &inside.collect::<Vec<_>>()));
+        }
+        // The heading of another article can name this one, so parts without law count inside
+        // articles too.
+        places.extend(numbered(0, data.len(), &[], &absent.article));
+    }
+    let of_parts = parts.iter().filter_map(|part| {
+        let article = part.article.as_deref()?;
+        Some((article, part.paragraph.as_deref(), part.start, part.end))
+    });
+    let of_units = units.iter().map(|unit| {
+        let paragraph = unit.paragraph.as_deref();
+        (unit.article.as_str(), paragraph, unit.start, unit.end)
+    });
+    for (article, paragraph, start, end) in of_units.chain(of_parts) {
+        let unclear = match paragraph {
+            None => {
+                !shapes.iter().any(|shape| looks_like(article, shape))
+                    || !open_ranges(article).is_empty()
+            }
+            Some(paragraph) => {
+                let asked = absent
+                    .paragraph
+                    .as_deref()
+                    .filter(|_| spelled(article) == spelled(&absent.article));
+                asked.is_some_and(|asked| {
+                    let (theirs, ours) = (
+                        leading(paragraph).or(roman(paragraph)),
+                        leading(asked).or(roman(asked)),
+                    );
+                    let also_roman = roman(paragraph).or(roman(asked)).is_some() && theirs == ours;
+                    !is_single(paragraph) || also_roman
+                })
+            }
+        };
+        if unclear {
+            places.push((start, end));
+        }
+    }
+    for whole in same {
+        let inside = units.iter().filter(|unit| {
+            unit.paragraph.is_some() && whole.start <= unit.start && unit.end <= whole.end
+        });
+        let inside: Vec<Place> = inside.map(|unit| (unit.start, unit.end)).collect();
+        places.extend(unread(whole.start, whole.end, &inside));
+        // An article that is there can't be asked for as a whole: `compare` refuses that before.
+        let paragraph = absent.paragraph.as_deref().unwrap_or(&absent.article);
+        places.extend(numbered(whole.start, whole.end, &inside, paragraph));
+    }
+    places.into_iter().collect()
+}
+
+/// Parts without law that do hold words, such as a title. Whoever called them that has to be right.
+pub fn silent_words(data: &[u8], parts: &[Part]) -> Vec<Place> {
+    let words = |part: &&Part| {
+        let mut inside = false;
+        data[part.start..part.end].iter().any(|b| {
+            inside = *b == b'<' || inside && *b != b'>';
+            !inside && *b != b'>' && !b.is_ascii_whitespace()
+        })
+    };
+    let silent = parts.iter().filter(|part| part.no_law).filter(words);
+    silent.map(|part| (part.start, part.end)).collect()
+}
+
+type Given<'a> = ((Option<&'a str>, Place), String);
+
+fn given_reasons(absent: &Absent) -> Vec<Given<'_>> {
+    let words = |reason: &str| {
+        let words: Vec<String> = reason.split_whitespace().map(str::to_lowercase).collect();
+        words.join(" ")
+    };
+    absent
+        .mentions
+        .iter()
+        .map(|mention| {
+            (
+                (mention.file.as_deref(), mention.at),
+                words(&mention.reason),
+            )
+        })
+        .collect()
+}
+
+/// Everything that decides whether an absence is proven.
+pub struct Evidence<'a> {
+    pub data: &'a [u8],
+    pub units: &'a [Unit],
+    pub parts: Option<&'a [Part]>,
+    /// What an article number looks like in this register.
+    pub shapes: &'a [String],
+    /// The files in `inputs/` that belong to no edition. Any article could be in them.
+    pub loose: &'a [(String, Vec<u8>)],
+}
+
+/// Why one of the stated absences isn't proven, or `None`. Only then does it count, in a lookup and
+/// the package.
+pub fn unproven(evidence: &Evidence, every_absent: &[Absent], this: usize) -> Option<String> {
+    let absent = &every_absent[this];
+    let Evidence {
+        data,
+        units,
+        shapes,
+        loose,
+        ..
+    } = *evidence;
+    let Some(parts) = evidence.parts else {
+        return Some("there is no second reading of this file".into());
+    };
+    if !shapes
+        .iter()
+        .any(|shape| looks_like(&absent.article, shape))
+    {
+        return Some("this isn't an article number in this register".into());
+    }
+    let here = places_to_check(data, units, parts, shapes, absent);
+    let mut places: Vec<(Option<&str>, Place)> = here.into_iter().map(|at| (None, at)).collect();
+    places.extend(
+        loose
+            .iter()
+            .map(|(path, data)| (Some(path.as_str()), (0, data.len()))),
+    );
+    let stated = absent
+        .mentions
+        .iter()
+        .map(|mention| (mention.file.as_deref(), mention.at));
+    let stated: Vec<(Option<&str>, Place)> = stated.collect();
+    let missing = places.iter().filter(|place| !stated.contains(place));
+    let missing: Vec<String> = missing
+        .map(|(file, (start, end))| {
+            let file = file.map_or(String::new(), |file| format!(" of {file}"));
+            format!("{start} to {end}{file}")
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Some(format!(
+            "nobody accounted for {} place(s) where it could be, such as bytes {}",
+            missing.len(),
+            missing[..missing.len().min(5)].join(", ")
+        ));
+    }
+    if stated.len() != places.len() {
+        return Some(
+            "a mention points at a place that isn't one to check, or at the same place twice"
+                .into(),
+        );
+    }
+    let same = |mention: &crate::source::Mention| {
+        let other = loose
+            .iter()
+            .find(|(path, _)| Some(path) == mention.file.as_ref());
+        let data = other.map_or(data, |(_, data)| data);
+        sha256(&data[mention.at.0..mention.at.1]) == mention.sha256
+    };
+    if !absent.mentions.iter().all(same) {
+        return Some("a mention has another SHA-256 than the bytes it points at".into());
+    }
+    let given = given_reasons(absent);
+    let different: HashSet<&String> = given.iter().map(|(_, reason)| reason).collect();
+    let short = given
+        .iter()
+        .any(|(_, reason)| reason.split(' ').count() < 3);
+    if short || different.len() < given.len() {
+        return Some("each mention needs its own reason, in at least three words".into());
+    }
+    let others = every_absent
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| *at != this);
+    let mut elsewhere = others.flat_map(|(_, other)| given_reasons(other));
+    if elsewhere.any(|pair| given.contains(&pair)) {
+        return Some(
+            "a mention repeats the place and reason of another entry; say why this article or paragraph isn't there"
+                .into(),
+        );
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An invented file with its units and the parts of a second reading. Text in brackets is a
+    /// list nobody divided.
+    const DATA: &str =
+        "Title 07\nArt 1 of 9 (1) Tea. loose text\nArt 2 cakes [list seven]\nAnnex I.Annex II.";
+
+    fn part(text: &str, article: Option<&str>, paragraph: Option<&str>, no_law: bool) -> Part {
+        let start = DATA.find(text).unwrap();
+        Part {
+            start,
+            end: start + text.len(),
+            article: article.map(str::to_string),
+            paragraph: paragraph.map(str::to_string),
+            no_law,
+        }
+    }
+
+    fn lantern() -> (Vec<Unit>, Vec<Part>) {
+        let mut parts = vec![
+            part("Art 1 of 9 (1) Tea. loose text", Some("1"), None, false),
+            part("(1) Tea.", Some("1"), Some("1"), false),
+            part("Art 2 cakes [list seven]", Some("2"), None, false),
+        ];
+        let units = parts.iter().map(|part| Unit {
+            article: part.article.clone().unwrap(),
+            paragraph: part.paragraph.clone(),
+            path: format!("/{}", part.start),
+            parents: Vec::new(),
+            start: part.start,
+            end: part.end,
+            repealed: None,
+        });
+        let units = units.collect();
+        for text in [
+            "loose text",
+            "[list seven]",
+            "Annex I.",
+            "Annex II.",
+            "Art 2 cakes",
+        ] {
+            parts.push(part(text, None, None, false));
+        }
+        for text in ["Title 07", "Art 1 of 9"] {
+            parts.push(part(text, None, None, true));
+        }
+        (units, ordered(parts, DATA.len()).unwrap())
+    }
+
+    #[test]
+    fn every_place_where_an_article_could_still_be_is_named() {
+        let (units, parts) = lantern();
+        let loose = [
+            "loose text",
+            "Art 2 cakes",
+            "[list seven]",
+            "Annex I.",
+            "Annex II.",
+        ];
+        let with = |title: &'static str| [&[title][..], &loose[..]].concat();
+        for (article, paragraph, wanted) in [
+            ("8", None, loose.to_vec()),
+            ("7", None, with("Title 07")),
+            ("9", None, with("Art 1 of 9")),
+            ("007", None, with("Title 07")),
+            ("1", Some("7"), vec!["loose text", "Annex I.", "Annex II."]),
+            (
+                "1",
+                Some("9"),
+                vec!["Art 1 of 9", "loose text", "Annex I.", "Annex II."],
+            ),
+            (
+                "2",
+                Some("7"),
+                vec!["Art 2 cakes", "[list seven]", "Annex I.", "Annex II."],
+            ),
+        ] {
+            let absent = Absent::new(article, paragraph);
+            let places = places_to_check(DATA.as_bytes(), &units, &parts, &["9a".into()], &absent);
+            let found: Vec<&str> = places
+                .iter()
+                .map(|&(start, end)| &DATA[start..end])
+                .collect();
+            assert_eq!(found, wanted, "{article} {paragraph:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_counts_however_it_is_written() {
+        for (text, label, counts) in [
+            ("Article 7", "7", true),
+            ("Article 107", "7", false),
+            ("Article 70", "7", false),
+            ("ARTICLE IV", "iv", true),
+            ("Article 7Б", "7б", true),
+            ("Article 7 a", "7a", true),
+            ("Article 7a", "7 A", true),
+            ("Articles 3 and 4", "4", true),
+            ("Articles 3 and 4", "3a", false),
+            ("Article 0", "0", true),
+            ("Articles 5-9", "7", true),
+            ("Articles 5a &#8211; 9", "7", true),
+            ("Artikelen 5 tot en met 9", "7", true),
+            ("Articles 5-6 and 8-9", "7", false),
+            ("Articles 5 ff.", "7", true),
+            ("Articles 5a ff.", "7", true),
+            ("Artikelen 5 e.v.", "7", true),
+            ("Articles 5 and following", "7", true),
+            ("<title>Articles 5-</title>", "7", true),
+            ("<title>Articles 5 &#8211;</title>", "7", true),
+            ("Articles 8 ff.", "7", false),
+            ("Article 5 - Boats", "7", false),
+            ("Article 5 offers boats", "7", false),
+            ("Article 5 even so", "7", false),
+            ("version 1.0 UTF-8", "7", false),
+            ("2024-01-01", "7", false),
+            ("Article 7&#160;a", "7a", true),
+        ] {
+            assert_eq!(
+                holds_number(text.as_bytes(), label),
+                counts,
+                "{text}, {label}"
+            );
+        }
+        assert_eq!(spelled("(02 A)."), "2a");
+        assert_ne!(spelled("1.02"), spelled("1.2"));
+        assert_ne!(spelled("1 2"), spelled("12"));
+    }
+
+    #[test]
+    fn a_disagreement_between_the_readings_is_named() {
+        let (units, parts) = lantern();
+        let codes = |units: &[Unit], parts: &[Part], absent: &[Absent]| -> Vec<&str> {
+            let findings = compare(DATA.as_bytes(), units, parts, absent);
+            findings.into_iter().map(|(code, _)| code).collect()
+        };
+        assert_eq!(codes(&units, &parts, &[Absent::new("8", None)]), [""; 0]);
+        let mut moved = units.clone();
+        moved[1].end -= 1;
+        assert_eq!(
+            codes(&moved, &parts, &[]),
+            ["unit_differs_from_second_reading"]
+        );
+        let mut twice = parts.clone();
+        twice.push(part("Annex I.", Some("2"), None, false));
+        assert_eq!(codes(&units, &twice, &[]), ["unit_twice_in_second_reading"]);
+        for (article, paragraph) in [("02.", None), ("1", Some("(01)"))] {
+            let absent = [Absent::new(article, paragraph)];
+            assert_eq!(
+                codes(&units, &parts, &absent),
+                ["absent_unit_in_second_reading"]
+            );
+        }
+        let fewer: Vec<Part> = parts.iter().filter(|p| p.start != 0).cloned().collect();
+        assert_eq!(codes(&units, &fewer, &[]), ["part_of_file_unaccounted"]);
+    }
+}

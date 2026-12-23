@@ -2,7 +2,7 @@
 
 A starter for a new Checkable Law Source: a publisher's files, frozen byte for byte, with a reader that finds an article in the edition that was in force on a given day. It comes with an invented law from an invented country, Examplia, so you can run it before you have any data.
 
-You need Python 3.9 or later. The commands need no account, service, package or network. Making your own repository from this template and asking for a review take a GitHub account.
+You need Python 3.9 or later. To read, check and build without Python, use [the compiled core](rust/README.md), a candidate that reads this same example. The commands need no account, service, package or network. Making your own repository from this template and asking for a review take a GitHub account.
 
 ## Try it
 

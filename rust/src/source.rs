@@ -1,0 +1,1425 @@
+//! The rules: what the records may say, what a lookup answers and what goes into a package.
+
+use crate::absence::{Evidence, compare, ordered, silent_words, unproven};
+use crate::answer::{unit_json, unreadable_json};
+use crate::date::{Instant, amsterdam_day, end_of_day, instant, is_day};
+use crate::digest::{sha256, sha512};
+use crate::json::{Value, object};
+use crate::scan::{Part, elements};
+use crate::{Listed, Readers, Reading, Unit, Unreadable};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// A problem with the Source: its code, and the place.
+pub type Finding = (&'static str, String);
+
+const OUR_RECORDS: [&str; 2] = ["inputs/PROVENANCE.md", "inputs/RETRIEVAL.tsv"];
+const LAST_DAY: &str = "9999-12-31";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Period {
+    from: String,
+    until: Option<String>,
+}
+
+impl Period {
+    fn end(&self) -> &str {
+        self.until.as_deref().unwrap_or(LAST_DAY)
+    }
+
+    fn holds(&self, day: &str) -> bool {
+        self.from.as_str() <= day && day <= self.end()
+    }
+
+    fn overlaps(&self, others: &[&Period]) -> bool {
+        let all = || others.iter().copied().chain([self]);
+        all().map(|period| &*period.from).max() <= all().map(Period::end).min()
+    }
+
+    /// What is wrong with it. Days are compared as text, which only works for whole ISO dates.
+    fn problem(&self) -> Option<String> {
+        for day in [Some(&self.from), self.until.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !is_day(day) {
+                return Some(format!("'{day}' isn't a day written as YYYY-MM-DD"));
+            }
+        }
+        let backwards = !self.overlaps(&[]);
+        backwards.then(|| format!("{} to {} ends before it starts", self.from, self.end()))
+    }
+}
+
+struct Work {
+    id: String,
+    list: String,
+    generated_at: Instant,
+    coverage: Period,
+    live_from: Option<Instant>,
+    editions: Vec<Edition>,
+}
+
+struct Edition {
+    label: String,
+    in_force: Period,
+    shown: Period,
+    registered_at: Instant,
+    /// Only when it's held.
+    file: Option<File>,
+    withdrawn: bool,
+    /// The publisher took it out of the list.
+    removed: bool,
+}
+
+struct File {
+    path: String,
+    publisher_sha512: Option<String>,
+}
+
+pub struct Mention {
+    /// Another file in `inputs/`, or `None` for the edition's own.
+    pub file: Option<String>,
+    pub at: (usize, usize),
+    pub sha256: String,
+    pub reason: String,
+}
+
+/// An article or paragraph that the author states isn't in an edition.
+pub struct Absent {
+    pub article: String,
+    pub paragraph: Option<String>,
+    pub mentions: Vec<Mention>,
+}
+
+impl Absent {
+    pub fn new(article: &str, paragraph: Option<&str>) -> Self {
+        Absent {
+            article: article.into(),
+            paragraph: paragraph.map(str::to_string),
+            mentions: Vec::new(),
+        }
+    }
+}
+
+pub fn labels_json(absent: &Absent) -> Value {
+    object([
+        ("article", absent.article.as_str().into()),
+        ("paragraph", absent.paragraph.clone().into()),
+    ])
+}
+
+struct Outline {
+    absent: Vec<Absent>,
+    lines: Vec<Value>,
+}
+
+/// A held file and what was read in it. Each is read once, because a second time could differ from
+/// the reading that was checked.
+struct Held {
+    data: Vec<u8>,
+    reading: OnceCell<Result<Result<Reading, Unreadable>, String>>,
+    parts: OnceCell<Result<Option<Vec<Part>>, String>>,
+}
+
+pub struct Source {
+    root: PathBuf,
+    readers: Readers,
+    /// What an article number looks like in this register.
+    shapes: Vec<String>,
+    facts: Value,
+    works: Vec<Work>,
+    outlines: OnceCell<BTreeMap<(String, String), Outline>>,
+    loose: OnceCell<Vec<(String, Vec<u8>)>>,
+    files: RefCell<HashMap<String, Rc<Held>>>,
+}
+
+fn read_file(root: &Path, name: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(root.join(name)).map_err(|error| format!("{name}: {error}"))
+}
+
+fn read_json(root: &Path, name: &str) -> Result<Value, String> {
+    Value::parse(&read_file(root, name)?).map_err(|problem| format!("{name}: {problem}"))
+}
+
+/// A member that has to be there.
+fn need<'a>(value: &'a Value, key: &str, place: &str) -> Result<&'a Value, String> {
+    value.get(key).ok_or(format!("{place} lacks '{key}'"))
+}
+
+fn need_text(value: &Value, key: &str, place: &str) -> Result<String, String> {
+    let text = need(value, key, place)?
+        .text()
+        .filter(|text| !text.is_empty());
+    let text = text.ok_or(format!("{place}: '{key}' isn't a text"))?;
+    Ok(text.into())
+}
+
+fn need_list<'a>(value: &'a Value, key: &str, place: &str) -> Result<&'a [Value], String> {
+    let list = need(value, key, place)?.array();
+    list.ok_or(format!("{place}: '{key}' isn't a list"))
+}
+
+fn period(value: &Value, key: &str, place: &str) -> Result<Period, String> {
+    let stated = need(value, key, place)?;
+    let known = |(name, _): &(String, Value)| name == "from" || name == "until";
+    let whole = stated
+        .object()
+        .is_some_and(|members| members.iter().all(known));
+    if !whole || stated.get("from").is_none() {
+        return Err(format!(
+            "{place}: a period has 'from' and may have 'until', not {}",
+            stated.line()
+        ));
+    }
+    let day = |name| match stated.get(name) {
+        None => Ok(None),
+        Some(day) => day.text().map(|day| Some(day.to_string())).ok_or(format!(
+            "{place}: {} isn't a day written as YYYY-MM-DD",
+            day.line()
+        )),
+    };
+    let period = Period {
+        from: day("from")?.unwrap_or_default(),
+        until: day("until")?,
+    };
+    match period.problem() {
+        Some(problem) => Err(format!("{place}: {problem}")),
+        None => Ok(period),
+    }
+}
+
+fn time(value: &Value, key: &str, place: &str) -> Result<Instant, String> {
+    let stated = need(value, key, place)?;
+    stated.text().and_then(instant).ok_or(format!(
+        "{place}: {} isn't a time written as YYYY-MM-DDTHH:MM:SS+HH:MM",
+        stated.line()
+    ))
+}
+
+/// A name that becomes part of a path in the package.
+fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String> {
+    let name = need_text(value, key, place)?;
+    match name.contains(['/', '\\', '\0', '\n', '\t']) || name.starts_with('.') {
+        true => Err(format!("{place}: '{key}' can't be part of a file name")),
+        false => Ok(name),
+    }
+}
+
+fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
+    let place = format!("facts.json, {work}");
+    let label = need_name(stated, "edition", &place)?;
+    let held = need(stated, "held", &place)?.bool();
+    let held = held.ok_or(format!("{place}: 'held' of {label} isn't true or false"))?;
+    let withdrawn = stated.get("withdrawn");
+    let removed = match withdrawn {
+        None => false,
+        Some(withdrawn) => {
+            let seen = withdrawn.get("last_seen_generated_at");
+            if held || seen.is_none() {
+                return Err(format!(
+                    "{place}: {label} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
+                     'withdrawn', which may be null"
+                ));
+            }
+            if seen != Some(&Value::Null) {
+                time(withdrawn, "last_seen_generated_at", &place)?;
+            }
+            withdrawn.get("how").and_then(Value::text) == Some("removed_from_manifest")
+        }
+    };
+    let file = match held {
+        false => None,
+        true => {
+            let file = need(stated, "file", &place)?;
+            let path = need_text(file, "path", &place)?;
+            let digest = need(file, "publisher_sha512", &path)?;
+            let lower = |text: &&str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            let whole = digest.text().filter(|text| text.len() == 128).filter(lower);
+            if whole.is_none() && *digest != Value::Null {
+                return Err(format!(
+                    "{path}: publisher_sha512 must be null or 128 lowercase hex digits"
+                ));
+            }
+            let publisher_sha512 = whole.map(str::to_string);
+            Some(File {
+                path,
+                publisher_sha512,
+            })
+        }
+    };
+    Ok(Edition {
+        label,
+        in_force: period(stated, "in_force", &place)?,
+        shown: period(stated, "shown", &place)?,
+        registered_at: time(stated, "registered_at", &place)?,
+        file,
+        withdrawn: withdrawn.is_some(),
+        removed,
+    })
+}
+
+fn load_work(stated: &Value) -> Result<Work, String> {
+    let id = need_name(stated, "work", "facts.json")?;
+    let place = format!("facts.json, {id}");
+    let manifest = need(stated, "publisher_manifest", &place)?;
+    let mut editions: Vec<Edition> = Vec::new();
+    for edition in need_list(stated, "editions", &place)? {
+        let edition = load_edition(edition, &id)?;
+        if editions.iter().any(|other| other.label == edition.label) {
+            return Err(format!(
+                "facts.json lists {id} {} more than once",
+                edition.label
+            ));
+        }
+        editions.push(edition);
+    }
+    let start = stated.get("register_live_from");
+    let basis = stated.get("register_live_from_basis");
+    let known = basis.and_then(Value::text);
+    let known = known.is_some_and(|b| b == "publisher_stated" || b == "inferred_from_register");
+    if (start.is_some() || basis.is_some()) && !(start.is_some() && known) {
+        return Err(format!(
+            "{place}: register_live_from and register_live_from_basis go together, and the basis is \
+             'publisher_stated' or 'inferred_from_register'"
+        ));
+    }
+    Ok(Work {
+        list: need_text(manifest, "path", &place)?,
+        generated_at: time(manifest, "generated_at", &place)?,
+        coverage: period(stated, "coverage", &place)?,
+        live_from: match start {
+            Some(_) => Some(time(stated, "register_live_from", &place)?),
+            None => None,
+        },
+        editions,
+        id,
+    })
+}
+
+fn load_mention(stated: &Value) -> Option<Mention> {
+    let file = match stated.get("file") {
+        None => None,
+        Some(file) => Some(file.text()?.to_string()),
+    };
+    let whole = stated.object()?.len() == 3 + usize::from(file.is_some());
+    let [start, end] = stated.get("at")?.array()? else {
+        return None;
+    };
+    let (start, end) = (start.offset()?, end.offset()?);
+    let text = |key| {
+        let text = stated.get(key)?.text()?;
+        (!text.trim().is_empty()).then(|| text.to_string())
+    };
+    let (sha256, reason) = (text("sha256")?, text("reason")?);
+    (whole && start < end).then_some(Mention {
+        file,
+        at: (start, end),
+        sha256,
+        reason,
+    })
+}
+
+fn load_absent(stated: &Value) -> Option<Absent> {
+    let mentions = match stated.get("mentions") {
+        None => Some(Vec::new()),
+        Some(mentions) => mentions.array()?.iter().map(load_mention).collect(),
+    };
+    let known = 2 + usize::from(stated.get("mentions").is_some());
+    let paragraph = match stated.get("paragraph")? {
+        Value::Null => None,
+        paragraph => Some(
+            paragraph
+                .text()
+                .filter(|text| !text.is_empty())?
+                .to_string(),
+        ),
+    };
+    let article = stated
+        .get("article")?
+        .text()
+        .filter(|text| !text.is_empty())?;
+    (stated.object()?.len() == known).then_some(Absent {
+        article: article.into(),
+        paragraph,
+        mentions: mentions?,
+    })
+}
+
+fn load_outline(stated: &Value, place: &str) -> Result<Outline, String> {
+    let (absent, lines) = (stated.get("absent"), stated.get("lines"));
+    let (Some(absent), Some(lines), Some(2)) = (absent, lines, stated.object().map(<[_]>::len))
+    else {
+        return Err(format!(
+            "{place}: an outline has 'absent' and 'lines', and nothing else"
+        ));
+    };
+    let (Some(absent), Some(lines)) = (absent.array(), lines.array()) else {
+        return Err(format!("{place}: 'absent' and 'lines' are lists"));
+    };
+    let mut every = Vec::new();
+    for (number, stated) in (1..).zip(absent) {
+        every.push(load_absent(stated).ok_or(format!(
+            "{place}: entry {number} in 'absent' isn't {{\"article\": \"7\", \"paragraph\": null}} or \
+             {{\"article\": \"7\", \"paragraph\": \"1\"}}, with or without 'mentions': \
+             [{{\"at\": [120, 164], \"sha256\": \"...\", \"reason\": \"...\"}}]"
+        ))?);
+    }
+    Ok(Outline {
+        absent: every,
+        lines: lines.to_vec(),
+    })
+}
+
+/// The parts of a path. Whether the publisher's list means this path is whether they end the same:
+/// the file's name, with as many folders as the list gives.
+fn names(listed: &Option<String>, path: &str) -> bool {
+    let parts = |path: &str| -> Vec<String> {
+        let root = path.starts_with('/').then(|| "/".to_string());
+        let steps = path
+            .split('/')
+            .filter(|step| !step.is_empty() && *step != ".");
+        root.into_iter().chain(steps.map(str::to_string)).collect()
+    };
+    let listed = parts(listed.as_deref().unwrap_or_default());
+    !listed.is_empty() && parts(path).ends_with(&listed)
+}
+
+/// Every file below `folder` as a path from the root, links included.
+fn files_below(root: &Path, folder: &str, found: &mut BTreeSet<String>) -> Result<(), String> {
+    let wrong = |error: std::io::Error| format!("{folder}: {error}");
+    for entry in std::fs::read_dir(root.join(folder)).map_err(wrong)? {
+        let entry = entry.map_err(wrong)?;
+        let name = entry.file_name().into_string();
+        let name = name.map_err(|_| format!("{folder} holds a name that isn't UTF-8"))?;
+        let path = format!("{folder}/{name}");
+        match entry.file_type().map_err(wrong)?.is_dir() {
+            true => files_below(root, &path, found)?,
+            false => {
+                found.insert(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Row {
+    bytes: String,
+    sha256: String,
+}
+
+impl Source {
+    pub fn load(root: &Path, readers: Readers, shapes: Vec<String>) -> Result<Self, String> {
+        let facts = read_json(root, "facts.json")?;
+        let mut works: Vec<Work> = Vec::new();
+        for work in need_list(&facts, "works", "facts.json")? {
+            let work = load_work(work)?;
+            if works.iter().any(|other| other.id == work.id) {
+                return Err(format!(
+                    "facts.json lists {} more than once; put all its editions in one entry",
+                    work.id
+                ));
+            }
+            works.push(work);
+        }
+        Ok(Source {
+            root: root.into(),
+            readers,
+            shapes,
+            facts,
+            works,
+            outlines: OnceCell::new(),
+            loose: OnceCell::new(),
+            files: RefCell::default(),
+        })
+    }
+
+    fn held(&self) -> impl Iterator<Item = (&Work, &Edition, &File)> {
+        self.works.iter().flat_map(|work| {
+            let editions = work.editions.iter();
+            editions.filter_map(move |edition| Some((work, edition, edition.file.as_ref()?)))
+        })
+    }
+
+    fn file(&self, path: &str) -> Result<Rc<Held>, String> {
+        if let Some(file) = self.files.borrow().get(path) {
+            return Ok(file.clone());
+        }
+        let file = Rc::new(Held {
+            data: read_file(&self.root, path)?,
+            reading: OnceCell::new(),
+            parts: OnceCell::new(),
+        });
+        self.files.borrow_mut().insert(path.into(), file.clone());
+        Ok(file)
+    }
+
+    /// What the reader returns, refused when a value would mean something else to the Engine than
+    /// it does here.
+    fn reading<'a>(&self, file: &'a Held) -> Result<Result<&'a Reading, &'a Unreadable>, String> {
+        let reading = file.reading.get_or_init(|| {
+            let reading = match (self.readers.edition)(&file.data)? {
+                Err(refusal) => return Ok(Err(refusal)),
+                Ok(reading) => reading,
+            };
+            let empty = |name: &Option<String>| name.as_deref() == Some("");
+            if empty(&reading.work) || empty(&reading.edition) {
+                return Err("the reader returned an empty name for a law or edition; return none when the file \
+                            states none"
+                    .into());
+            }
+            for unit in &reading.units {
+                let named = !unit.article.is_empty() && !unit.path.is_empty() && !empty(&unit.paragraph);
+                if !named || unit.start >= unit.end || unit.end > file.data.len() {
+                    return Err(format!(
+                        "the reader returned a unit that can't be used: {} {} {}",
+                        unit.path, unit.start, unit.end
+                    ));
+                }
+            }
+            Ok(Ok(reading))
+        });
+        reading.as_ref().map(Result::as_ref).map_err(String::clone)
+    }
+
+    /// The parts that the second reading finds, or `None` without one.
+    fn parts<'a>(&self, file: &'a Held) -> Result<Option<&'a [Part]>, String> {
+        let parts = file.parts.get_or_init(|| {
+            let parts = (self.readers.parts)(&file.data)?;
+            parts
+                .map(|parts| ordered(parts, file.data.len()))
+                .transpose()
+        });
+        parts.as_ref().map(Option::as_deref).map_err(String::clone)
+    }
+
+    fn outlines(&self) -> Result<&BTreeMap<(String, String), Outline>, String> {
+        if let Some(outlines) = self.outlines.get() {
+            return Ok(outlines);
+        }
+        let stated = read_json(&self.root, "outline.json")?;
+        let shape = "outline.json holds an object per law, with an outline per edition";
+        let mut outlines = BTreeMap::new();
+        for (work, editions) in stated.object().ok_or(shape)? {
+            for (label, outline) in editions.object().ok_or(shape)? {
+                let outline = load_outline(outline, &format!("outline.json, {work} {label}"))?;
+                outlines.insert((work.clone(), label.clone()), outline);
+            }
+        }
+        Ok(self.outlines.get_or_init(|| outlines))
+    }
+
+    /// The recorded files that belong to no edition and aren't a publisher's list.
+    fn loose(&self) -> Result<&[(String, Vec<u8>)], String> {
+        if let Some(loose) = self.loose.get() {
+            return Ok(loose);
+        }
+        let mut loose = Vec::new();
+        for path in self.retrieval()?.into_keys() {
+            let list = self.works.iter().any(|work| work.list == path);
+            if !list && !self.held().any(|(_, _, file)| file.path == path) {
+                let data = self.file(&path)?.data.clone();
+                loose.push((path, data));
+            }
+        }
+        Ok(self.loose.get_or_init(|| loose))
+    }
+
+    fn outline(&self, work: &Work, edition: &Edition) -> Result<Option<&Outline>, String> {
+        let name = (work.id.clone(), edition.label.clone());
+        Ok(self.outlines()?.get(&name))
+    }
+
+    fn retrieval(&self) -> Result<BTreeMap<String, Row>, String> {
+        let name = "inputs/RETRIEVAL.tsv";
+        let text = String::from_utf8(read_file(&self.root, name)?);
+        let text = text.map_err(|_| format!("{name}: isn't UTF-8"))?;
+        let mut lines = text.lines();
+        let columns: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
+        let column = |wanted: &str| {
+            let at = columns.iter().position(|column| *column == wanted);
+            at.ok_or(format!("{name}: the first line has no column '{wanted}'"))
+        };
+        let (path, bytes, sha256) = (column("path")?, column("bytes")?, column("sha256")?);
+        let mut rows = BTreeMap::new();
+        for (number, line) in (2..).zip(lines).filter(|(_, line)| !line.is_empty()) {
+            let cells: Vec<&str> = line.split('\t').collect();
+            if cells.len() != columns.len() {
+                return Err(format!(
+                    "{name}: line {number} has another number of columns"
+                ));
+            }
+            let row = Row {
+                bytes: cells[bytes].into(),
+                sha256: cells[sha256].into(),
+            };
+            if rows.insert(cells[path].into(), row).is_some() {
+                return Err(format!("{name}: line {number} records a file again"));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Every problem with the files in `inputs/`.
+    pub fn check_inputs(&self) -> Result<Vec<Finding>, String> {
+        let mut findings: Vec<Finding> = Vec::new();
+        let recorded = self.retrieval()?;
+        let mut present = BTreeSet::new();
+        files_below(&self.root, "inputs", &mut present)?;
+        for path in &present {
+            if !recorded.contains_key(path) && !OUR_RECORDS.contains(&path.as_str()) {
+                findings.push(("unlisted_file", path.clone()));
+            }
+        }
+        for path in recorded.keys().filter(|path| !present.contains(*path)) {
+            findings.push(("missing_file", path.clone()));
+        }
+        for (path, row) in recorded.iter().filter(|(path, _)| present.contains(*path)) {
+            let data = &self.file(path)?.data;
+            if data.len().to_string() != row.bytes || sha256(data) != row.sha256 {
+                findings.push(("own_digest_mismatch", path.clone()));
+            }
+        }
+        let lists: BTreeSet<&str> = self.works.iter().map(|work| work.list.as_str()).collect();
+        let mut used: BTreeSet<&str> = self.held().map(|(_, _, file)| file.path.as_str()).collect();
+        used.extend(&lists);
+        for path in used.iter().filter(|path| !recorded.contains_key(**path)) {
+            findings.push(("not_in_retrieval_record", path.to_string()));
+        }
+        for (_, _, file) in self
+            .held()
+            .filter(|(_, _, file)| present.contains(&file.path))
+        {
+            let stated = file.publisher_sha512.as_ref();
+            if stated.is_some_and(|s| self.file(&file.path).is_ok_and(|f| sha512(&f.data) != *s)) {
+                findings.push(("publisher_digest_mismatch", file.path.clone()));
+            }
+        }
+        // A reader can stop on a damaged file, and then nothing would name that file. So read
+        // nothing until all are intact.
+        if !findings.is_empty() {
+            return Ok(findings);
+        }
+        let mut rows: BTreeMap<&str, Vec<Listed>> = BTreeMap::new();
+        for &path in &lists {
+            match (self.readers.list)(&self.file(path)?.data)? {
+                Ok(list) => {
+                    rows.insert(path, list);
+                }
+                Err(error) => {
+                    findings.push(("publisher_list_unreadable", format!("{path}\t{error}")))
+                }
+            }
+        }
+        for (work, label) in self.outlines()?.keys() {
+            if !self
+                .held()
+                .any(|(w, edition, _)| w.id == *work && edition.label == *label)
+            {
+                findings.push(("outline_without_held_edition", format!("{work} {label}")));
+            }
+        }
+        if rows.len() != lists.len() {
+            return Ok(findings);
+        }
+        let everything: Vec<&Listed> = rows.values().flatten().collect();
+        let in_force = |row: &Listed| Period {
+            from: row.from.clone(),
+            until: row.until.clone(),
+        };
+        let mut invalid: Vec<Finding> = Vec::new();
+        for row in everything
+            .iter()
+            .filter(|row| self.works.iter().any(|w| w.id == row.work))
+        {
+            if let Some(problem) = in_force(row).problem() {
+                let detail = format!("{} {}\t{problem}", row.work, row.edition);
+                invalid.push(("publisher_period_invalid", detail));
+            }
+        }
+        if !invalid.is_empty() {
+            findings.extend(invalid);
+            return Ok(findings);
+        }
+        for work in &self.works {
+            let listed: Vec<&Listed> = rows[work.list.as_str()].iter().collect();
+            for edition in &work.editions {
+                findings.extend(check_edition(
+                    work,
+                    edition,
+                    &listed,
+                    &everything,
+                    &recorded,
+                ));
+            }
+            for row in listed.iter().filter(|row| row.work == work.id) {
+                let known = work
+                    .editions
+                    .iter()
+                    .any(|edition| edition.label == row.edition);
+                if !known && in_force(row).overlaps(&[&work.coverage]) {
+                    let name = format!("{} {}", row.work, row.edition);
+                    findings.push(("publisher_edition_left_out", name));
+                }
+            }
+            let made_on = amsterdam_day(work.generated_at);
+            let askable = Period {
+                from: "1996-01-01".to_string().min(made_on.clone()),
+                until: Some(made_on),
+            };
+            let shown = work.editions.iter().filter(|edition| !edition.withdrawn);
+            let shown: Vec<&Edition> = shown.collect();
+            for (at, a) in shown.iter().enumerate() {
+                for b in &shown[at + 1..] {
+                    if a.in_force.overlaps(&[&b.in_force, &work.coverage])
+                        && a.shown.overlaps(&[&b.shown, &askable])
+                    {
+                        let names = format!("{} {} {}", work.id, a.label, b.label);
+                        findings.push(("editions_shown_on_the_same_days", names));
+                    }
+                }
+            }
+        }
+        // The same goes for a difference with the publisher's list, which can be why a reading
+        // stops.
+        if !findings.is_empty() {
+            return Ok(findings);
+        }
+        for (work, edition, file) in self.held() {
+            findings.extend(self.check_reading(work, edition, &file.path)?);
+        }
+        Ok(findings)
+    }
+
+    /// Compares the edition a file names with `facts.json`, and what the reader made of the file
+    /// with `outline.json`.
+    fn check_reading(
+        &self,
+        work: &Work,
+        edition: &Edition,
+        path: &str,
+    ) -> Result<Vec<Finding>, String> {
+        let file = self.file(path)?;
+        let stated = self.outline(work, edition)?;
+        let Ok(reading) = self.reading(&file)? else {
+            let finding = ("outline_for_unreadable_file", path.to_string());
+            return Ok(stated.map(|_| finding).into_iter().collect());
+        };
+        let mut findings: Vec<Finding> = Vec::new();
+        let differs = |name: &Option<String>, ours: &str| name.as_ref().is_some_and(|n| n != ours);
+        if differs(&reading.work, &work.id) || differs(&reading.edition, &edition.label) {
+            let name = |name: &Option<String>| name.clone().unwrap_or("not stated".into());
+            let detail = format!("{path}\t{} {}", name(&reading.work), name(&reading.edition));
+            findings.push(("file_names_another_edition", detail));
+        }
+        // The Engine takes an open status from every register but the BWB, which marks each repeal.
+        let register = self.facts.get("register").and_then(Value::text);
+        let marks_each = register == Some("BWB") || work.id.starts_with("BWBR");
+        let open = reading
+            .units
+            .iter()
+            .filter(|unit| unit.repealed.is_none())
+            .count();
+        if marks_each && open > 0 {
+            findings.push(("repealed_unknown_in_bwb", format!("{path}\t{open} unit(s)")));
+        }
+        let mut paths = HashSet::new();
+        for unit in reading
+            .units
+            .iter()
+            .filter(|unit| !paths.insert(&unit.path))
+        {
+            findings.push(("path_used_twice", format!("{path}\t{}", unit.path)));
+        }
+        for problem in impossible_bounds(&file.data, &reading.units) {
+            findings.push(("unit_bounds_impossible", format!("{path}\t{problem}")));
+        }
+        if let Some(whole) = whole_places(path, &file.data) {
+            for unit in reading.units.iter().filter(|unit| !whole.holds(unit)) {
+                let detail = format!("{path}\t{} {} {}", unit.path, unit.start, unit.end);
+                findings.push(("unit_is_not_one_element", detail));
+            }
+        }
+        let absent = stated.map_or(&[][..], |stated| &stated.absent);
+        if let Some(parts) = self.parts(&file)? {
+            for (code, detail) in compare(&file.data, &reading.units, parts, absent) {
+                findings.push((code, format!("{path}\t{detail}")));
+            }
+        }
+        let Some(stated) = stated else {
+            return Ok(findings);
+        };
+        let found = outline(&file.data, &reading.units);
+        if stated.lines != found {
+            let mut rows = vec![path.to_string()];
+            for (whose, these, others) in [
+                ("reader", &found, &stated.lines),
+                ("outline", &stated.lines, &found),
+            ] {
+                let others: HashSet<String> = others.iter().map(Value::line).collect();
+                for (number, row) in (1..).zip(these) {
+                    if !others.contains(&row.line()) {
+                        // A CI log can be public, so anything but a unit's labels and place is
+                        // only counted.
+                        let place = if is_unit_row(row) {
+                            row.line()
+                        } else {
+                            "text".into()
+                        };
+                        rows.push(format!("only in {whose}, row {number}: {place}"));
+                    }
+                }
+            }
+            if rows.len() == 1 {
+                rows.push("the same rows, in another order or number".into());
+            }
+            findings.push(("outline_differs", rows.join("\t")));
+        }
+        for absent in absent {
+            let same = |unit: &Unit| {
+                let paragraph = absent.paragraph.is_none() || absent.paragraph == unit.paragraph;
+                absent.article == unit.article && paragraph
+            };
+            if reading.units.iter().any(same) {
+                let detail = format!("{path}\t{}", labels_json(absent).line());
+                findings.push(("absent_unit_is_in_file", detail));
+            }
+        }
+        Ok(findings)
+    }
+
+    pub fn require_clean_inputs(&self) -> Result<(), String> {
+        refuse(self.check_inputs()?)
+    }
+
+    fn unproven(
+        &self,
+        file: &Held,
+        stated: &Outline,
+        this: usize,
+    ) -> Result<Option<String>, String> {
+        let Ok(reading) = self.reading(file)? else {
+            return Ok(Some("the reader can't read this file".into()));
+        };
+        let evidence = Evidence {
+            data: &file.data,
+            units: &reading.units,
+            parts: self.parts(file)?,
+            shapes: &self.shapes,
+            loose: self.loose()?,
+        };
+        Ok(unproven(&evidence, &stated.absent, this))
+    }
+
+    /// The edition the Engine picks, or its outcome when it picks none. The rows of its decision
+    /// table, in order.
+    fn choose_edition<'a>(
+        work: &'a Work,
+        as_of: &str,
+        as_known_on: Option<&str>,
+    ) -> Result<Result<&'a Edition, &'static str>, String> {
+        let cut_off = match as_known_on {
+            None => work.generated_at,
+            Some(day) => end_of_day(day).ok_or(format!(
+                "{day} is before 1996-01-01, the first day the Engine can ask about"
+            ))?,
+        };
+        if !work.coverage.holds(as_of) {
+            return Ok(Err("outside_coverage"));
+        }
+        if cut_off > work.generated_at {
+            return Ok(Err("outside_knowledge"));
+        }
+        let shown_on = amsterdam_day(cut_off);
+        let editions = || work.editions.iter().filter(|e| e.in_force.holds(as_of));
+        if editions().next().is_none() {
+            return Err(format!(
+                "facts.json lists no edition of {} in force on {as_of}, a day it covers",
+                work.id
+            ));
+        }
+        let shown: Vec<&Edition> = editions().filter(|e| e.shown.holds(&shown_on)).collect();
+        let edition = match shown[..] {
+            [] => return Ok(Err("not_shown")),
+            [edition] => edition,
+            _ => {
+                let names: Vec<&str> = shown.iter().map(|e| e.label.as_str()).collect();
+                return Err(format!(
+                    "{} editions of {} in force on {as_of} were shown on {shown_on}: {}",
+                    names.len(),
+                    work.id,
+                    names.join(", ")
+                ));
+            }
+        };
+        let live = work.live_from.is_some_and(|live_from| live_from <= cut_off);
+        match live && cut_off < edition.registered_at {
+            true => Ok(Err("not_confirmed")),
+            false => Ok(Ok(edition)),
+        }
+    }
+
+    /// What the reader finds in the edition in force on one day, as the publisher showed it on
+    /// another.
+    pub fn lookup(
+        &self,
+        work: &str,
+        article: &str,
+        paragraph: Option<&str>,
+        as_of: &str,
+        as_known_on: Option<&str>,
+    ) -> Result<Value, String> {
+        let outcome = |outcome: &str| object([("outcome", outcome.into())]);
+        let Some(work) = self.works.iter().find(|own| own.id == work) else {
+            return Ok(outcome("work_not_in_package"));
+        };
+        let edition = match Self::choose_edition(work, as_of, as_known_on)? {
+            Err(refusal) => return Ok(outcome(refusal)),
+            Ok(edition) => edition,
+        };
+        let in_edition = |name: &str| {
+            let mut answer = outcome(name);
+            answer.set("edition", edition.label.as_str().into());
+            answer
+        };
+        let Some(held) = &edition.file else {
+            return Ok(in_edition("edition_not_held"));
+        };
+        let file = self.file(&held.path)?;
+        let reading = match self.reading(&file)? {
+            Ok(reading) => reading,
+            Err(error) => {
+                let mut answer = in_edition("unsupported_format");
+                answer.set("unreadable", unreadable_json(error));
+                return Ok(answer);
+            }
+        };
+        let units = |paragraph: Option<&str>| -> Vec<&Unit> {
+            let same =
+                |unit: &&Unit| unit.article == article && unit.paragraph.as_deref() == paragraph;
+            reading.units.iter().filter(same).collect()
+        };
+        let found = units(paragraph);
+        let [unit] = found[..] else {
+            if !found.is_empty() {
+                let mut answer = in_edition("ambiguous_in_edition");
+                let paths: Vec<String> = found.iter().map(|unit| unit.path.clone()).collect();
+                answer.set("candidates", paths.into());
+                return Ok(answer);
+            }
+            let Some(stated) = self.outline(work, edition)? else {
+                let mut answer = in_edition("not_indexed");
+                let lines = Value::Array(outline(&file.data, &reading.units));
+                let empty = Value::Array(Vec::new());
+                answer.set("outline", object([("absent", empty), ("lines", lines)]));
+                return Ok(answer);
+            };
+            for (this, absent) in stated.absent.iter().enumerate() {
+                if absent.article == article
+                    && absent.paragraph.as_deref() == paragraph
+                    && self.unproven(&file, stated, this)?.is_none()
+                {
+                    return Ok(in_edition("absent_in_edition"));
+                }
+            }
+            return Ok(in_edition("not_indexed"));
+        };
+        if units(None).len() > 1 {
+            let mut answer = in_edition("ambiguous_in_edition");
+            answer.set("candidates", vec![unit.path.clone()].into());
+            return Ok(answer);
+        }
+        let mut answer = in_edition("found");
+        let text = String::from_utf8_lossy(&file.data[unit.start..unit.end]);
+        answer.set("path", unit.path.as_str().into());
+        answer.set("start", unit.start.into());
+        answer.set("end", unit.end.into());
+        answer.set("repealed", unit.repealed.into());
+        // `check_reading` refused the file if one of these disagreed with the reader.
+        let mut confirmed = Vec::new();
+        if whole_places(&held.path, &file.data).is_some() {
+            confirmed.push("bounds of one element or line".to_string());
+        }
+        if self.parts(&file)?.is_some() {
+            confirmed.push(format!("second reading by {}", self.readers.second));
+        }
+        answer.set("confirmed_by", confirmed.into());
+        answer.set("text", text.as_ref().into());
+        Ok(answer)
+    }
+
+    /// Every answer that differs from `cases.json`, and every case that differs from the frozen
+    /// file itself.
+    pub fn check_cases(&self) -> Result<Vec<Finding>, String> {
+        let cases = read_json(&self.root, "cases.json")?;
+        let (mut findings, mut proven) = (Vec::new(), HashSet::new());
+        for case in cases.array().ok_or("cases.json isn't a list")? {
+            let title = need_text(case, "title", "cases.json")?;
+            let place = format!("cases.json, {title}");
+            for field in ["as_of", "as_known_on"] {
+                let day = case.get(field);
+                if let Some(day) = day.filter(|day| !day.text().is_some_and(is_day)) {
+                    let day = day.line();
+                    return Err(format!(
+                        "{place}: {field} {day} isn't a day written as YYYY-MM-DD"
+                    ));
+                }
+            }
+            let text = |key| need_text(case, key, &place);
+            let (work, article, as_of) = (text("work")?, text("article")?, text("as_of")?);
+            let mut fields = vec!["outcome", "edition"];
+            if text("outcome")? == "found" {
+                fields.extend(["text", "start", "end", "repealed"]);
+                let label = text("edition")?;
+                let mut held = self.held();
+                let file = held.find(|(w, edition, _)| w.id == work && edition.label == label);
+                let (_, _, file) = file.ok_or(format!("{place}: {work} {label} isn't held"))?;
+                let offset = |key| {
+                    let offset = need(case, key, &place)?.offset();
+                    offset.ok_or(format!("{place}: '{key}' isn't a byte offset"))
+                };
+                let (start, end) = (offset("start")?, offset("end")?);
+                // Left out, it would pass for unknown.
+                need(case, "repealed", &place)?;
+                let bytes = &self.file(&file.path)?.data;
+                if bytes.get(start..end) != Some(text("text")?.as_bytes()) {
+                    findings.push(("case_differs_from_file", title.clone()));
+                }
+                proven.insert((work.clone(), label));
+            }
+            let optional = |key| case.get(key).and_then(Value::text);
+            let answer = self.lookup(
+                &work,
+                &article,
+                optional("paragraph"),
+                &as_of,
+                optional("as_known_on"),
+            )?;
+            for field in fields {
+                let null = Value::Null;
+                let own = answer.get(field).unwrap_or(&null);
+                let wanted = case.get(field).unwrap_or(&null);
+                if own != wanted {
+                    let shown = |value: &Value| match value {
+                        Value::String(text) => format!("'{text}'"),
+                        value => value.line(),
+                    };
+                    let detail = match field {
+                        "text" => "differs".into(),
+                        _ => format!("{}, not {}", shown(own), shown(wanted)),
+                    };
+                    let detail = format!("{title}\t{field}: {detail}");
+                    findings.push(("answer_differs_from_case", detail));
+                }
+            }
+        }
+        for (work, edition, file) in self.held() {
+            let readable = self.reading(&*self.file(&file.path)?)?.is_ok();
+            if readable && !proven.contains(&(work.id.clone(), edition.label.clone())) {
+                let name = format!("{} {}", work.id, edition.label);
+                findings.push(("edition_without_found_case", name));
+            }
+        }
+        Ok(findings)
+    }
+
+    /// Writes the package the Engine installs: the inputs, an index per edition it can read, and
+    /// `source.json`.
+    pub fn build_package(&self, out: &Path) -> Result<(), String> {
+        self.require_clean_inputs()?;
+        let wrong = |error: std::io::Error| format!("{}: {error}", out.display());
+        if out.exists() && !(out.is_dir() && out.read_dir().map_err(wrong)?.next().is_none()) {
+            return Err(format!("{} is not an empty folder", out.display()));
+        }
+        for (_, _, file) in self.held() {
+            let held = self.file(&file.path)?;
+            if self.reading(&held)?.is_ok() && self.parts(&held)?.is_none() {
+                return Err(format!(
+                    "no_second_reading\t{}\tthe articles and paragraphs have to be found again by another route than \
+                     the reader. Until then, nothing can tell whether a start or end is right.",
+                    file.path
+                ));
+            }
+        }
+        refuse(self.check_cases()?)?;
+
+        // Only bytes that were checked go in, so the files aren't read again.
+        let mut package: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for path in self.retrieval()?.into_keys() {
+            package.insert(path.clone(), self.file(&path)?.data.clone());
+        }
+        for path in OUR_RECORDS
+            .iter()
+            .filter(|path| self.root.join(path).exists())
+        {
+            package.insert(path.to_string(), read_file(&self.root, path)?);
+        }
+        let mut manifest = object([("contract", "checkablelaw.source-manifest/0.1".into())]);
+        for (key, value) in self.facts.object().unwrap_or_default() {
+            manifest.set(key, value.clone());
+        }
+        let mut works = need_list(&self.facts, "works", "facts.json")?.to_vec();
+        for (stated, work) in works.iter_mut().zip(&self.works) {
+            let mut editions = need_list(stated, "editions", "facts.json")?.to_vec();
+            for (stated, edition) in editions.iter_mut().zip(&work.editions) {
+                if let Some(file) = &edition.file {
+                    self.pack_edition(work, edition, file, stated, &mut package)?;
+                }
+            }
+            stated.set("editions", Value::Array(editions));
+        }
+        manifest.set("works", Value::Array(works));
+        let files = package.iter().map(|(path, data)| {
+            object([
+                ("path", path.as_str().into()),
+                ("size", data.len().into()),
+                ("sha256", sha256(data).into()),
+            ])
+        });
+        manifest.set("files", Value::Array(files.collect()));
+        package.insert("source.json".into(), (manifest.page() + "\n").into_bytes());
+        for (path, data) in package {
+            let path = out.join(path);
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(wrong)?;
+            }
+            std::fs::write(path, data).map_err(wrong)?;
+        }
+        Ok(())
+    }
+
+    fn pack_edition(
+        &self,
+        work: &Work,
+        edition: &Edition,
+        file: &File,
+        stated: &mut Value,
+        package: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        let held = self.file(&file.path)?;
+        let mut record = need(stated, "file", "facts.json")?.clone();
+        record.set("size", held.data.len().into());
+        stated.set("file", record);
+        let reading = match self.reading(&held)? {
+            Ok(reading) => reading,
+            Err(error) => {
+                stated.set("reading", "unsupported_format".into());
+                stated.set("unreadable", unreadable_json(error));
+                return Ok(());
+            }
+        };
+        let path = format!("editions/{}/{}.index.json", work.id, edition.label);
+        stated.set("reading", "indexed".into());
+        stated.set("index", path.as_str().into());
+        let mut absent = Vec::new();
+        if let Some(outline) = self.outline(work, edition)? {
+            for (this, stated) in outline.absent.iter().enumerate() {
+                if self.unproven(&held, outline, this)?.is_none() {
+                    absent.push(labels_json(stated));
+                }
+            }
+        }
+        let name = file.path.rsplit('/').next().unwrap_or_default();
+        let index = object([
+            ("format", "checkablelaw.source-index/0.1".into()),
+            ("work", work.id.as_str().into()),
+            ("expression", edition.label.as_str().into()),
+            ("file", name.into()),
+            // Never complete: nothing here can tell whether the reader missed an annex or a
+            // paragraph.
+            ("complete", false.into()),
+            (
+                "units",
+                Value::Array(reading.units.iter().map(unit_json).collect()),
+            ),
+            ("absent", Value::Array(absent)),
+            ("texts", Value::Array(Vec::new())),
+            ("texts_complete", false.into()),
+        ]);
+        package.insert(path, (index.page() + "\n").into_bytes());
+        Ok(())
+    }
+
+    /// What `check-inputs` prints about each file.
+    pub fn describe(&self) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        for (_, _, file) in self.held() {
+            let vouched = match file.publisher_sha512 {
+                Some(_) => "own and publisher digest",
+                None => "own digest only",
+            };
+            let held = self.file(&file.path)?;
+            let named = match self.reading(&held)? {
+                Err(_) => "not read".into(),
+                Ok(reading) => {
+                    let named = match reading.edition {
+                        Some(_) => "names its edition",
+                        None => "names no edition",
+                    };
+                    let labels: HashSet<_> = reading
+                        .units
+                        .iter()
+                        .map(|unit| (&unit.article, &unit.paragraph))
+                        .collect();
+                    let read = match self.parts(&held)? {
+                        None => "read once, so no package".into(),
+                        Some(parts) => {
+                            let twice = format!("read twice, again by {}", self.readers.second);
+                            let skipped = parts.iter().filter(|part| {
+                                let article = part.article.as_ref();
+                                article.is_some_and(|a| !labels.contains(&(a, &part.paragraph)))
+                            });
+                            match skipped.count() {
+                                0 => twice,
+                                count => format!("{twice}, {count} only in the second reading"),
+                            }
+                        }
+                    };
+                    let open = reading.units.iter().filter(|unit| unit.repealed.is_none());
+                    match open.count() {
+                        0 => format!("{named}\t{read}"),
+                        count => format!("{named}\t{read}\t{count} with unknown repeal status"),
+                    }
+                }
+            };
+            lines.push(format!("ok\t{}\t{vouched}\t{named}", file.path));
+        }
+        for (path, data) in self.loose()? {
+            lines.push(format!(
+                "in no edition\t{path}\tany article could be in it, so each absence needs a mention of bytes 0 to {}",
+                data.len()
+            ));
+        }
+        Ok(lines)
+    }
+
+    /// Names the stated absences that don't count, and those that rest on a reason only a person
+    /// can judge.
+    pub fn absences(&self) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        for (work, edition, file) in self.held() {
+            let Some(stated) = self.outline(work, edition)? else {
+                continue;
+            };
+            let held = self.file(&file.path)?;
+            for (this, absent) in stated.absent.iter().enumerate() {
+                let labels = labels_json(absent).line();
+                let name = format!("{} {}\t{labels}", work.id, edition.label);
+                if let Some(why) = self.unproven(&held, stated, this)? {
+                    lines.push(format!("absence not proven\t{name}\t{why}"));
+                    continue;
+                }
+                let silent = silent_words(&held.data, self.parts(&held)?.unwrap_or_default());
+                if !silent.is_empty() {
+                    let places = silent.iter().take(5).map(|(s, e)| format!("{s} to {e}"));
+                    let places: Vec<String> = places.collect();
+                    lines.push(format!(
+                        "absence rests on parts without law\t{name}\t{} part(s) with words, such as bytes {}",
+                        silent.len(),
+                        places.join(", ")
+                    ));
+                }
+                if !absent.mentions.is_empty() {
+                    let places = absent.mentions.iter().map(|m| {
+                        let file = m
+                            .file
+                            .as_ref()
+                            .map_or(String::new(), |file| format!(" of {file}"));
+                        format!("{} to {}{file}", m.at.0, m.at.1)
+                    });
+                    let places: Vec<String> = places.collect();
+                    lines.push(format!(
+                        "absence rests on your reasons\t{name}\tentry {} in 'absent', bytes {}",
+                        this + 1,
+                        places.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(lines)
+    }
+
+    pub fn name(&self) -> Result<String, String> {
+        let package = need(&self.facts, "package", "facts.json")?;
+        let text = |key| need_text(package, key, "facts.json");
+        Ok(format!("{} {}", text("name")?, text("version")?))
+    }
+}
+
+fn refuse(findings: Vec<Finding>) -> Result<(), String> {
+    let lines = findings
+        .iter()
+        .map(|(code, detail)| format!("{code}\t{detail}"));
+    let lines: Vec<String> = lines.collect();
+    if lines.is_empty() {
+        Ok(())
+    } else {
+        Err(lines.join("\n"))
+    }
+}
+
+/// Compares an edition's days, file name and digest with one row of the publisher's list, so rows
+/// can't mix.
+fn check_edition(
+    work: &Work,
+    edition: &Edition,
+    listed: &[&Listed],
+    everything: &[&Listed],
+    recorded: &BTreeMap<String, Row>,
+) -> Vec<Finding> {
+    let name = format!("{} {}", work.id, edition.label);
+    let same = |row: &&&Listed| row.work == work.id && row.edition == edition.label;
+    let rows: Vec<&&Listed> = listed.iter().filter(same).collect();
+    if edition.removed {
+        let finding = ("removed_edition_in_publisher_list", name);
+        return rows.first().map(|_| finding).into_iter().collect();
+    }
+    let row = match rows[..] {
+        [row] => row,
+        [] => return vec![("edition_not_in_publisher_list", name)],
+        _ => return vec![("edition_twice_in_publisher_list", name)],
+    };
+    let mut findings = Vec::new();
+    if edition.in_force.from != row.from || edition.in_force.until != row.until {
+        findings.push(("in_force_differs_from_publisher_list", name));
+    }
+    let Some(file) = &edition.file else {
+        return findings;
+    };
+    if !names(&row.file, &file.path) {
+        findings.push(("file_differs_from_publisher_list", file.path.clone()));
+        return findings;
+    }
+    let files = recorded
+        .keys()
+        .filter(|path| names(&row.file, path))
+        .count();
+    let claims = everything
+        .iter()
+        .filter(|other| names(&other.file, &file.path));
+    let claims: HashSet<_> = claims.map(|other| (&other.work, &other.edition)).collect();
+    if row.sha512.is_none() && (files > 1 || claims.len() > 1) {
+        findings.push(("file_ambiguous_in_publisher_list", file.path.clone()));
+    }
+    if file.publisher_sha512 != row.sha512 {
+        let code = match file.publisher_sha512 {
+            Some(_) => "publisher_digest_not_in_list",
+            None => "publisher_digest_left_out",
+        };
+        findings.push((code, file.path.clone()));
+    }
+    findings
+}
+
+/// The places a unit can have, known without any reader.
+enum Whole {
+    Elements(HashSet<(usize, usize)>),
+    /// The first and the last byte of each line that isn't empty.
+    Lines(HashSet<usize>, HashSet<usize>),
+}
+
+impl Whole {
+    fn holds(&self, unit: &Unit) -> bool {
+        match self {
+            Whole::Elements(places) => places.contains(&(unit.start, unit.end)),
+            Whole::Lines(starts, ends) => starts.contains(&unit.start) && ends.contains(&unit.end),
+        }
+    }
+}
+
+/// In markup a unit is one element, and in a table whole lines: the package format says so. `None`
+/// for any other format, where only a second reading can confirm a start or end.
+fn whole_places(path: &str, data: &[u8]) -> Option<Whole> {
+    if path.ends_with(".tsv") {
+        let (mut starts, mut ends, mut at) = (HashSet::new(), HashSet::new(), 0);
+        for line in data.split_inclusive(|b| *b == b'\n') {
+            let text = line.strip_suffix(b"\n").unwrap_or(line);
+            let text = text.strip_suffix(b"\r").unwrap_or(text);
+            if !text.is_empty() {
+                starts.insert(at);
+                ends.insert(at + text.len());
+            }
+            at += line.len();
+        }
+        return Some(Whole::Lines(starts, ends));
+    }
+    let start = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let markup = start.trim_ascii_start().starts_with(b"<");
+    markup
+        .then(|| elements(data).map(Whole::Elements))
+        .flatten()
+}
+
+/// A space or line break at either end, or a unit partly in another. Tabs may mark an empty column
+/// of a table.
+fn impossible_bounds(data: &[u8], units: &[Unit]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut around: Vec<&Unit> = Vec::new();
+    let mut units: Vec<&Unit> = units.iter().collect();
+    units.sort_by_key(|unit| (unit.start, usize::MAX - unit.end));
+    for unit in units {
+        let blank = |at: usize| matches!(data[at], b' ' | b'\r' | b'\n');
+        if blank(unit.start) || blank(unit.end - 1) {
+            problems.push(format!(
+                "{} starts or ends with a space or line break",
+                unit.path
+            ));
+        }
+        while around.pop_if(|last| last.end <= unit.start).is_some() {}
+        if let Some(last) = around.last().filter(|last| unit.end > last.end) {
+            problems.push(format!("{} lies partly in {}", unit.path, last.path));
+        }
+        around.push(unit);
+    }
+    problems
+}
+
+fn is_unit_row(row: &Value) -> bool {
+    let Some([_, _, repealed, start, end]) = row.array() else {
+        return false;
+    };
+    let status = matches!(repealed, Value::Bool(_) | Value::Null);
+    status && start.offset().is_some() && end.offset().is_some()
+}
+
+/// The file's lines, with `[article, paragraph, repealed, start, end]` for each unit. Skipped parts
+/// stay text.
+fn outline(data: &[u8], units: &[Unit]) -> Vec<Value> {
+    let mut sorted: Vec<&Unit> = units.iter().collect();
+    sorted.sort_by_key(|unit| (unit.start, unit.paragraph.is_some()));
+    let paragraphs: Vec<&&Unit> = sorted
+        .iter()
+        .filter(|unit| unit.paragraph.is_some())
+        .collect();
+    let (mut rows, mut at) = (Vec::new(), 0);
+    for unit in &sorted {
+        rows.extend(text_lines(&data[at..at.max(unit.start)]));
+        rows.push(Value::Array(vec![
+            unit.article.as_str().into(),
+            unit.paragraph.clone().into(),
+            unit.repealed.into(),
+            unit.start.into(),
+            unit.end.into(),
+        ]));
+        let inside = paragraphs.partition_point(|paragraph| paragraph.start < unit.start);
+        let mut inside = paragraphs[inside..]
+            .iter()
+            .take_while(|p| p.start < unit.end);
+        let divided = unit.paragraph.is_none() && inside.any(|p| p.end <= unit.end);
+        at = at.max(if divided { unit.start } else { unit.end });
+    }
+    rows.extend(text_lines(&data[at..]));
+    rows
+}
+
+fn text_lines(data: &[u8]) -> Vec<Value> {
+    let ends = |c: char| matches!(c, '\n'..='\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let text = String::from_utf8_lossy(data);
+    let lines = text
+        .split(ends)
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    lines.map(Value::from).collect()
+}

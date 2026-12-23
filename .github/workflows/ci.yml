@@ -28,3 +28,28 @@ jobs:
         run: python3 source.py check-inputs
       - name: Tests
         run: python3 -m unittest discover tests
+
+  core:
+    name: Compiled core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The oldest Rust that Cargo.toml allows
+        run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
+      - name: Tests
+        run: cargo test --locked --offline
+      - name: Build
+        run: cargo build --release --locked --offline --bins --examples
+      - name: The example's package, from reader.conf and from the reader in Rust
+        working-directory: .
+        run: |
+          rust/target/release/checkable-source check-inputs
+          rust/target/release/checkable-source build-package "$RUNNER_TEMP/described"
+          rust/target/release/examples/own_reader build-package "$RUNNER_TEMP/coded"
+          diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/coded"

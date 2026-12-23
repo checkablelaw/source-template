@@ -1,0 +1,365 @@
+//! A second reading that shares no code with `xml.rs` and `mapping.rs`.
+//!
+//! It walks over the tags without building a tree, takes its labels from the `second.` lines in
+//! `reader.conf`, and says what every byte of the file is.
+
+use std::collections::HashSet;
+
+/// A part of a file as the second reading sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Part {
+    pub start: usize,
+    pub end: usize,
+    pub article: Option<String>,
+    pub paragraph: Option<String>,
+    /// True only when nobody could ask for anything in it, such as markup or a title. Never for an
+    /// annex.
+    pub no_law: bool,
+}
+
+#[derive(Debug)]
+pub struct Scan {
+    pub article: String,
+    /// `@number`, or the name of the first element inside that holds the number.
+    pub article_number: Vec<String>,
+    pub paragraph: Option<(String, Vec<String>)>,
+    pub no_law: Vec<String>,
+    /// Elements whose articles belong to another text.
+    pub skip: Vec<String>,
+}
+
+/// Where every element of a file starts and ends, or `None` when its tags don't pair up. It checks
+/// the places of a reader that nobody read again.
+pub fn elements(data: &[u8]) -> Option<HashSet<(usize, usize)>> {
+    let mut found = HashSet::new();
+    let mut open: Vec<(&[u8], usize)> = Vec::new();
+    let mut at = 0;
+    while let Some((start, end)) = markup_at(data, at)? {
+        at = end;
+        let rest = &data[start..end];
+        if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
+            continue;
+        }
+        let name = name_in(rest);
+        if rest.starts_with(b"</") {
+            let (_, start) = open.pop().filter(|(own, _)| *own == name)?;
+            found.insert((start, end));
+        } else if rest.ends_with(b"/>") {
+            found.insert((start, end));
+        } else {
+            open.push((name, start));
+        }
+    }
+    (open.is_empty() && !found.is_empty()).then_some(found)
+}
+
+/// The next markup from `at`, as `Some(None)` at the end of the file and `None` when it's unclosed.
+#[allow(clippy::option_option)]
+fn markup_at(data: &[u8], at: usize) -> Option<Option<(usize, usize)>> {
+    let Some(start) = position(data, at, b"<") else {
+        return Some(None);
+    };
+    let end = match &data[start..] {
+        [b'<', b'!', b'-', b'-', ..] => position(data, start + 4, b"-->")? + 3,
+        [b'<', b'!', b'[', ..] => position(data, start, b"]]>")? + 3,
+        [b'<', b'?', ..] => position(data, start, b"?>")? + 2,
+        _ => tag_end(data, start)?,
+    };
+    Some(Some((start, end)))
+}
+
+fn name_in(tag: &[u8]) -> &[u8] {
+    let name = &tag[1 + usize::from(tag.starts_with(b"</"))..tag.len() - 1];
+    let length = name.iter().take_while(|b| !b" \t\r\n/".contains(b)).count();
+    &name[..length]
+}
+
+struct Open<'a> {
+    name: &'a [u8],
+    start: usize,
+    inside: usize,
+    number: Option<String>,
+    /// Something in it is a part of its own.
+    divided: bool,
+    holds_units: bool,
+    /// The words directly in it.
+    words: Vec<(usize, usize)>,
+}
+
+impl Scan {
+    /// Every part of the file, or what stopped it.
+    pub fn parts(&self, data: &[u8]) -> Result<Vec<Part>, String> {
+        let mut parts = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
+        // How many elements are open around the one whose inside is passed over.
+        let mut closed_off: Option<usize> = None;
+        let (mut at, mut words_from) = (0, 0);
+        loop {
+            let next = markup_at(data, at).ok_or("unclosed markup")?;
+            let Some((start, end)) = next else { break };
+            let rest = &data[start..end];
+            at = end;
+            if rest.starts_with(b"<![") {
+                continue;
+            }
+            if let Some(around) = open.last_mut()
+                && !data[words_from..start].trim_ascii().is_empty()
+            {
+                around.words.push((words_from, start));
+            }
+            words_from = end;
+            if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
+                // A DOCTYPE isn't a part, so it stays unaccounted for.
+                if closed_off.is_none() && (rest.starts_with(b"<!--") || rest.starts_with(b"<?")) {
+                    parts.push(markup(start, end));
+                    if let Some(around) = open.last_mut() {
+                        around.divided = true;
+                    }
+                }
+                continue;
+            }
+            let closing = rest.starts_with(b"</");
+            let name = name_in(rest);
+            let self_closing = !closing && rest.ends_with(b"/>");
+            if !closing {
+                if let Some(around) = open.last_mut() {
+                    around.divided = true;
+                    around.holds_units |=
+                        self.is_paragraph(name) || name == self.article.as_bytes();
+                }
+                open.push(Open {
+                    name,
+                    start,
+                    inside: end,
+                    number: None,
+                    divided: false,
+                    holds_units: false,
+                    words: Vec::new(),
+                });
+                let passed = self.is_paragraph(name)
+                    || self.no_law.iter().any(|n| n.as_bytes() == name)
+                    || self.skip.iter().any(|n| n.as_bytes() == name);
+                if closed_off.is_none() {
+                    let numbers = match () {
+                        _ if name == self.article.as_bytes() => &self.article_number[..],
+                        _ if self.is_paragraph(name) => self
+                            .paragraph
+                            .as_ref()
+                            .map_or(&[][..], |(_, numbers)| numbers),
+                        _ => &[],
+                    };
+                    let number = numbers
+                        .iter()
+                        .find_map(|n| label(data, start, end, n, &self.paragraph));
+                    if let Some(this) = open.last_mut() {
+                        this.number = number;
+                    }
+                    if passed {
+                        closed_off = Some(open.len());
+                    }
+                }
+            }
+            if closing || self_closing {
+                let depth = open.len();
+                let this = open.pop().filter(|open| open.name == name);
+                let this = this.ok_or(format!("a closing tag that fits no tag at byte {start}"))?;
+                let tag = if self_closing { end } else { start };
+                match closed_off {
+                    Some(around) if depth > around => {}
+                    _ => {
+                        closed_off = None;
+                        self.close(&open, this, tag, end, &mut parts);
+                    }
+                }
+            }
+        }
+        match open.is_empty() {
+            true => Ok(parts),
+            false => Err("the file ends inside an element".into()),
+        }
+    }
+
+    fn is_paragraph(&self, name: &[u8]) -> bool {
+        let paragraph = self.paragraph.as_ref();
+        paragraph.is_some_and(|(element, _)| element.as_bytes() == name)
+    }
+
+    fn close(&self, around: &[Open], this: Open, tag: usize, end: usize, parts: &mut Vec<Part>) {
+        let whole = |article: Option<String>, paragraph| Part {
+            start: this.start,
+            end,
+            article,
+            paragraph,
+            no_law: false,
+        };
+        if self.no_law.iter().any(|name| name.as_bytes() == this.name) {
+            return parts.push(markup(this.start, end));
+        }
+        if self.is_paragraph(this.name) {
+            let article = around.iter().rfind(|o| o.name == self.article.as_bytes());
+            let article = article.and_then(|article| article.number.clone());
+            let labels = article.zip(this.number.clone());
+            let (article, paragraph) = labels.unzip();
+            return parts.push(whole(article, paragraph));
+        }
+        if this.divided && !self.skip.iter().any(|name| name.as_bytes() == this.name) {
+            parts.push(markup(this.start, this.inside));
+            if tag < end {
+                parts.push(markup(tag, end));
+            }
+            // Beside an article or paragraph they stay unaccounted for: that could be a unit whose
+            // element has another name.
+            if !this.holds_units {
+                parts.extend(this.words.iter().map(|&(start, end)| Part {
+                    no_law: false,
+                    ..markup(start, end)
+                }));
+            }
+        }
+        if this.name == self.article.as_bytes() {
+            parts.push(whole(this.number.clone(), None));
+        } else if !around.is_empty() {
+            parts.push(whole(None, None));
+        }
+    }
+}
+
+fn markup(start: usize, end: usize) -> Part {
+    Part {
+        start,
+        end,
+        article: None,
+        paragraph: None,
+        no_law: true,
+    }
+}
+
+fn position(data: &[u8], from: usize, wanted: &[u8]) -> Option<usize> {
+    let found = data[from..].windows(wanted.len()).position(|w| w == wanted);
+    found.map(|at| from + at)
+}
+
+/// The byte after a tag's `>`. One inside quotes doesn't end it.
+fn tag_end(data: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (at, &byte) in data.iter().enumerate().skip(start + 1) {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'>' => return Some(at + 1),
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The number of the unit whose opening tag is `data[start..end]`.
+fn label(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    number: &str,
+    paragraph: &Option<(String, Vec<String>)>,
+) -> Option<String> {
+    let raw = match number.strip_prefix('@') {
+        Some(attribute) => {
+            let tag = &data[start..end];
+            let mut from = 0;
+            loop {
+                let at = position(tag, from, attribute.as_bytes())?;
+                let after = tag[at + attribute.len()..].trim_ascii_start();
+                let quotes = tag[..at].iter().filter(|b| **b == b'"').count();
+                if tag[at - 1].is_ascii_whitespace() && after.starts_with(b"=") && quotes % 2 == 0 {
+                    let value = after[1..].trim_ascii_start();
+                    let length = value[1..].iter().position(|b| *b == value[0])?;
+                    break &value[1..=length];
+                }
+                from = at + 1;
+            }
+        }
+        None => {
+            let opening = |name: &str| {
+                let mut from = end;
+                loop {
+                    let at = position(data, from, format!("<{name}").as_bytes())?;
+                    if b" \t\r\n/>".contains(data.get(at + 1 + name.len())?) {
+                        break Some(at);
+                    }
+                    from = at + 1;
+                }
+            };
+            let name = std::str::from_utf8(&data[start + 1..end]).ok()?;
+            let name = name.split([' ', '\t', '\r', '\n', '/', '>']).next()?;
+            let at = opening(number)?;
+            // The number stands before the unit ends, and an article's before its first paragraph.
+            let close = position(data, end, format!("</{name}").as_bytes())?;
+            let first = paragraph.as_ref().filter(|(element, _)| element != name);
+            let first = first.and_then(|(element, _)| opening(element));
+            if at > close || first.is_some_and(|first| at > first) {
+                return None;
+            }
+            let from = tag_end(data, at)?;
+            &data[from..position(data, from, format!("</{number}").as_bytes())?]
+        }
+    };
+    let text = without_instructions(raw)?;
+    let text = text.trim();
+    // A reference or an element inside a number isn't this reading's to work out.
+    (!text.is_empty() && !text.contains(['&', '<'])).then(|| text.to_string())
+}
+
+fn without_instructions(raw: &[u8]) -> Option<String> {
+    let mut text = std::str::from_utf8(raw).ok()?.to_string();
+    while let Some(start) = text.find("<?") {
+        let end = start + text[start..].find("?>")? + 2;
+        text.replace_range(start..end, "");
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(file: &str) -> Vec<(&str, Option<String>, bool)> {
+        let scan = Scan {
+            article: "article".into(),
+            article_number: vec!["@number".into()],
+            paragraph: Some(("para".into(), vec!["@number".into()])),
+            no_law: vec!["title".into()],
+            skip: Vec::new(),
+        };
+        let mut parts = scan.parts(file.as_bytes()).unwrap();
+        parts.sort_by_key(|part| (part.start, usize::MAX - part.end));
+        let parts = parts.into_iter();
+        parts
+            .map(|part| (&file[part.start..part.end], part.article, part.no_law))
+            .collect()
+    }
+
+    #[test]
+    fn words_beside_other_elements_are_a_part_of_their_own() {
+        let file =
+            "<act><article number='1'><p>Tea <i>is</i> hot.<?break?> Very.</p></article></act>";
+        let own = read(file)
+            .into_iter()
+            .filter(|(_, article, no_law)| article.is_none() && !no_law);
+        let own: Vec<&str> = own.map(|(text, ..)| text).collect();
+        let whole = "<p>Tea <i>is</i> hot.<?break?> Very.</p>";
+        assert_eq!(own, [whole, "Tea ", "<i>is</i>", " hot.", " Very."]);
+    }
+
+    #[test]
+    fn words_beside_articles_or_paragraphs_stay_unaccounted_for() {
+        for file in [
+            "<act>loose<article number='1'><para number='1'>Tea.</para></article></act>",
+            "<act><article number='1'>loose<para number='1'>Tea.</para></article></act>",
+        ] {
+            assert!(
+                read(file).iter().all(|(text, ..)| *text != "loose"),
+                "{file}"
+            );
+        }
+    }
+}
