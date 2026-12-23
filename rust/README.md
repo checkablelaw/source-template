@@ -22,7 +22,7 @@ cargo build --release --locked --offline --manifest-path rust/Cargo.toml
 
 The program is then `rust/target/release/checkable-source`. It's one file: copy it to a machine with the same operating system and processor, and it runs there without Rust. There is no download yet. A program built on Linux needs the same or a newer C library than yours. For one that needs none, run `rustup target add x86_64-unknown-linux-musl` and add `--target x86_64-unknown-linux-musl` to the build.
 
-You need Python only for a reader written in Python.
+You need Python only for a reader written in Python: 3.9 or later. With a program that's already built, such a reader needs no Rust and no C linker.
 
 ## Describe a format in `reader.conf`
 
@@ -133,14 +133,20 @@ In titles and other parts without law, the core finds the number itself, in any 
 
 It doesn't search the text of an article that has its own number, because an article that mentions another isn't that other. So a sentence like `Articles 5-9 have lapsed` inside article 1 doesn't keep article 7 open. Nor does a reference to an annex whose file isn't in `inputs/`.
 
-No check knows whether a reason in a mention is true, or whether a part you called `no_law` has no law. `check-inputs` and `build-package` therefore print `absence rests on your reasons` and `absence rests on parts without law`, with the bytes of every mention, and of every part without law that holds text or is an element with an attribute. They don't name a comment, or a separate opening tag whose attribute holds text. In a large law, `absence not proven` can name thousands of places in one line.
+No check knows whether a reason in a mention is true, or whether a part you called `no_law` has no law. `check-inputs` and `build-package` therefore print two lines with the bytes to read. `absence rests on your reasons` names every mention. `absence rests on parts without law` names every part without law that holds text, and every such element with an attribute. It leaves these out, so read them yourself:
+
+- a comment, or an XML instruction such as `<?law Article seven?>`
+- text in an attribute of an opening tag that is a part of its own
+- in plain text, words between `<` and `>` when every tag in the file happens to pair up
+
+In a large law, `absence not proven` can name thousands of places in one line.
 
 ## Limits
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
 - The core can't tell a misspelt attribute or value in `repealed` from an edition without repealed articles. `check-inputs` and `build-package` print `nothing is marked as repealed` for each such edition.
-- `repealed` takes one value. An article marked `lapsed` counts as in force when `reader.conf` says `gone`, also when other articles in the edition are marked `gone`. The line `marked as repealed` names the ones each edition has, and only the file can tell you whether that's all. A paragraph of a repealed article counts as repealed too, so `2, 2(1)` can come from one mark. A publisher that uses more than one value needs a reader in code.
+- `repealed` takes one value. An article marked `lapsed` counts as in force when `reader.conf` says `gone`, also when other articles in the edition are marked `gone`. The line `marked as repealed` names the ones each edition has, and only the file can tell you whether that's all. A paragraph of a repealed article counts as repealed too, so `2, 2(1)` can come from one mark. A line break in a number is shown as `\n`, and stays as it is in the package. A publisher that uses more than one value needs a reader in code.
 - Add a case for a repealed article or paragraph in every edition that has one, and for every mark the publisher uses: `build-package` refuses when the case and the reader differ.
 - A value in `repealed` that isn't one plain word, such as `gone, in part`, is refused until an article or paragraph has it. The core can't tell it from a value with a remark behind it.
 - A wrong name in `second.no_law` that does occur in a file isn't refused. With `title annex`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
@@ -164,4 +170,4 @@ rust/target/release/examples/own_reader build-package /tmp/by-code
 diff -r /tmp/by-description /tmp/by-code
 ```
 
-This core replaced a starter in Python. `python3 rust/compare_with_reference.py` takes that starter from Git at commit `cf9f8a0`, sends its tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later and this template's own Git history.
+This core replaced a starter in Python. `python3 rust/compare_with_reference.py` takes that starter from Git at commit `cf9f8a0`, sends its tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later, this template's own Git history and the build with `--examples` above, because it also runs `own_reader`.

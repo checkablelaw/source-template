@@ -200,6 +200,20 @@ impl Absent {
     }
 }
 
+/// A label as the messages show it. It comes from the publisher's file, so a line break in it could
+/// pass for a message of the core.
+fn one_line(label: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\\');
+    let mut shown = String::new();
+    for c in label.chars() {
+        match breaks(c) {
+            true => shown.extend(c.escape_default()),
+            false => shown.push(c),
+        }
+    }
+    shown
+}
+
 pub fn labels_json(absent: &Absent) -> Value {
     object([
         ("article", absent.article.as_str().into()),
@@ -859,13 +873,15 @@ impl Source {
         let editions = self.repealed()?.into_iter();
         let lines = editions.map(|(name, repealed, all)| match repealed.len() {
             0 => format!(
-                "nothing is marked as repealed\t{name}\tcheck in the file that this is right, because a misspelt \
-                 attribute or value gives the same"
+                "nothing is marked as repealed\t{}\tcheck in the file that this is right, because a misspelt \
+                 attribute or value gives the same",
+                one_line(&name)
             ),
             count => format!(
-                "marked as repealed\t{name}\t{count} of {all} articles and paragraphs: {}. Check in the file that no \
+                "marked as repealed\t{}\t{count} of {all} articles and paragraphs: {}. Check in the file that no \
                  other is repealed, because one with another mark counts as in force",
-                repealed.join(", ")
+                one_line(&name),
+                one_line(&repealed.join(", "))
             ),
         });
         Ok(lines.collect())

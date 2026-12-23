@@ -1146,6 +1146,43 @@ fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
 }
 
 #[test]
+fn a_repealed_number_never_starts_a_line_of_its_own() {
+    let with = |number: &str| {
+        let own = format!("<article repealed='yes'><nr>{number}</nr>");
+        let tide = Tide::default();
+        Tide {
+            law: tide
+                .law
+                .replace("<article number='2' repealed='yes'>", &own),
+            conf: CONF.replace("article.number = @number", "article.number = @number | nr"),
+            ..tide
+        }
+        .build()
+    };
+    let forged = "2\nok\tinputs/B.xml\town and publisher digest";
+    for (number, shown) in [
+        ("2", "2"),
+        ("8 bis", "8 bis"),
+        ("\u{a7} 2\u{b0}", "\u{a7} 2\u{b0}"),
+        (forged, r"2\nok\tinputs/B.xml\town and publisher digest"),
+        ("2\u{2028}ok\u{85}3", r"2\u{2028}ok\u{85}3"),
+        (r"2\n3", r"2\\n3"),
+    ] {
+        let built = with(number);
+        assert_eq!(built.problem, "", "{number}");
+        let line = format!("\t1 of 4 articles and paragraphs: {shown}. Check in the file");
+        for text in [&built.lines, &built.printed] {
+            assert!(text.contains(&line), "{text}");
+            assert!(!text.contains("\nok\tinputs/B.xml"), "{text}");
+        }
+        let index = built.index.unwrap();
+        let last = index.get("units").unwrap().array().unwrap().last().unwrap();
+        let article = last.get("article").unwrap().text();
+        assert_eq!(article, Some(number), "the package keeps the number");
+    }
+}
+
+#[test]
 fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_it() {
     let (a, b, c) = ("2011-11-22", "2018-07-01", "2022-05-28");
     let all = vec![("A", a, None), ("B", b, None), ("C", c, None)];
