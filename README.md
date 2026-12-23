@@ -2,7 +2,7 @@
 
 A starter for a new Checkable Law Source: a publisher's files, frozen byte for byte, with a reader that finds an article in the edition that was in force on a given day. It comes with an invented law from an invented country, Examplia, so you can run it before you have any data.
 
-You need Python 3.9 or later. Nothing here needs an account, a service, a package or the network.
+You need Python 3.9 or later. The commands need no account, service, package or network. Making your own repository from this template takes a GitHub account.
 
 ## Try it
 
@@ -59,7 +59,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | `outside_coverage` | The Source makes no claim about that day | `1 2026-01-01` |
 | `work_not_in_package` | The Source doesn't have that law | Any other work |
 
-A damaged file gets no outcome. Every command stops with exit code 1 and names the file.
+A damaged file gets no outcome. Every command stops with exit code 1 and names the file. [One exception](#known-limitations) is a file that `reader.py` loads on import.
 
 ## Replace the example
 
@@ -211,7 +211,7 @@ If the publisher states no SHA-512, write `null`. Never fill in your own. `check
 
 A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests.
 
-The Engine is Checkable Law's program that installs Sources and answers lookups. It comes with a separate digest check, `verify-digests.sh`, which expects each unit to start with `<` and end with `>`. Units in any other format, such as plain text or a table with separators, fail that check even when the Engine installs the package and answers from it.
+The Engine is Checkable Law's program that installs Sources and answers lookups. It isn't public. It comes with a separate digest check, which expects each unit to start with `<` and end with `>`. Units in any other format, such as plain text or a table with separators, fail that check even when the Engine installs the package and answers from it.
 
 ## Build the package
 
@@ -229,8 +229,8 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 - When `witness.py` stops with an error, repair that first. Other findings about the text appear only afterwards.
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
 - `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
-- If `reader.py` loads another file from `inputs/`, do that inside `read` or `read_publisher_list`. When it loads a damaged file on import, every command stops without naming that file as damaged.
-- The example reader stops with an error on XML in Shift_JIS, UTF-7 or UTF-32.
+- If `reader.py` loads another file from `inputs/`, do that inside `read` or `read_publisher_list`. When loading a damaged file fails on import, every command stops without naming that file as damaged.
+- The example reader stops with an error on XML in most multi-byte encodings, such as Shift_JIS or Big5. It can't read an edition in UTF-16 or UTF-32 either.
 
 ## What doesn't update by itself
 
