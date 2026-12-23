@@ -109,11 +109,11 @@ An entry only counts when nothing is left where the article could still be. Othe
 - for an article, any part inside another article that `witness.py` returns without a number, such as a list
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
 - markup, titles and other parts without law where the number occurs, for an article also inside other articles
-- an article whose number doesn't fit `ARTICLE` in `witness.py`, such as `7 and 8`, `5-9` or `Final article`: it may stand for the one you ask about
-- for a paragraph, any paragraph of the same article whose label can cover several numbers, such as `2-4` or `2 and 3`; `1.2` and `1(a)` count as one number
+- an article whose number doesn't fit `ARTICLE` in `witness.py`, such as `7 and 8`, `5-9` or `Final article`, or has an open end, such as `5-` or `5 ff.`: it may stand for the one you ask about
+- for a paragraph, any paragraph of the same article whose label can cover several numbers, such as `2-4`, `2 and 3` or `2 ff.`; `1.2`, `1(a)` and `(2)(3)` count as one number, but `1 (a)` and `1. a` count as several
 - a file in `RETRIEVAL.tsv` that belongs to no edition in `facts.json`, such as an annex the publisher keeps apart: it counts for every law and edition
 
-The search for a number in markup and titles ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling there: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. State an absence in the spelling the file uses.
+The search for a number in markup and titles ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling there: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. It doesn't work out a range either: a title such as `Articles 5-9 (lapsed)` counts for 5 and 9, but not for 7. In a label, `5 f.` counts as 5f, and a paragraph labelled `iii` or `three` doesn't count for paragraph 3. State an absence in the spelling the file uses.
 
 `mentions` is where you state that you read such a place and that the article isn't in it. Take this file, which ends with a line break. Article 1 is bytes 0 to 21 and the annex is bytes 22 to 47:
 

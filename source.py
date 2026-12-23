@@ -436,13 +436,25 @@ def names_part(absent, part):
     return paragraph is None or part.paragraph is not None and spelled(part.paragraph) == spelled(paragraph)
 
 
+SIGN = r"[-+/,;&~‐-―…−]"
+LATIN = "bis|ter|quater|quinquies|sexies|septies|octies|novies|nonies|decies"
+OPEN_ENDED = re.compile(rf"{SIGN}.*|.*{SIGN}|.*\d\W*(?:ff|e\.?\s?v)|.*\d\W*\s\W*(?!(?:{LATIN})\Z)[^\W\d_]{{2,}}", re.S)
+
+
+def open_ended(label):
+    """Whether a label has no end, such as 5- or 5 ff. A word after the number says so too, unless it's like 7 bis."""
+    text = " ".join(label.casefold().split())
+    return ".." in text or bool(OPEN_ENDED.fullmatch(text.strip(" .()[]")))
+
+
 def one_article(label):
-    return any(witness.ARTICLE.fullmatch(text) for text in (label, spelled(label)))
+    return not open_ended(label) and any(witness.ARTICLE.fullmatch(text) for text in (label, spelled(label)))
 
 
 def one_paragraph(label):
     """No pattern says what a paragraph's number looks like: 2-4 and 2 and 3 are several, but 1.2 and 1(a) are one."""
-    return not re.search(r"[^\W_](?!(?:\.|\)?\()[^\W_])[\W_]+[^\W_]", spelled(label))
+    several = re.search(r"[^\W_](?!(?:\.|\)?\()[^\W_])[\W_]+[^\W_]", spelled(label))
+    return not several and not open_ended(label)
 
 
 def unclear_labels(parts, absent):
