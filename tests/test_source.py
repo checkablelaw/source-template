@@ -72,7 +72,7 @@ class SourceTest(unittest.TestCase):
 
     def run_source(self, *arguments):
         return subprocess.run(
-            [sys.executable, "-B", "-W", "ignore", str(self.copy / "source.py"), *map(str, arguments)],
+            [sys.executable, "-B", "-W", "ignore::SyntaxWarning", str(self.copy / "source.py"), *map(str, arguments)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",
@@ -966,24 +966,33 @@ class SourceTest(unittest.TestCase):
         self.assert_refused(f"own_digest_mismatch\t{path}", "build-package", self.folder / "package")
         self.assertFalse((self.folder / "package").exists())
 
-    def test_a_changed_file_is_named_when_the_second_reading_does_not_know_it(self):
-        _, edition, data, units = self.needs_second_reading()
-        path = edition["file"]["path"]
-        for unit in units[:20]:
-            changed = bytearray(data)
-            changed[(unit.start + unit.end) // 2] ^= 1
-            try:
-                read(bytes(changed))
-                break
-            except Unreadable:
-                continue
-        else:
-            self.skipTest("the reader refuses each of these changed files, so no second reading is made")
-        (self.copy / path).write_bytes(changed)
-        digest = hashlib.sha256(changed).hexdigest()
-        known_file = f"__import__('hashlib').sha256(data).hexdigest() != {digest!r}"
-        self.second_reading_becomes(f"found if {known_file} else {{}}['a changed file']")
-        self.assert_refused(f"own_digest_mismatch\t{path}")
+    def test_a_damaged_file_is_named_when_it_stops_the_second_reading(self):
+        _, edition, _, _ = self.needs_second_reading()
+        # The second reading may use a file of its own, such as the publisher's table of contents.
+        self.second_reading_becomes("{}['a damaged file']")
+        path = "inputs/contents-of-a-test"
+        record = self.copy / "inputs/RETRIEVAL.tsv"
+        rows = record.read_text(encoding="utf-8").rstrip("\n") + "\n"
+        values = {"path": path, "bytes": "4", "sha256": hashlib.sha256(b"list").hexdigest()}
+        row = "\t".join(values.get(column, "-") for column in rows.splitlines()[0].split("\t")) + "\n"
+        for finding, recorded, present in (
+            ("own_digest_mismatch", rows + row, b"lost"),
+            ("missing_file", rows + row, None),
+            ("unlisted_file", rows, b"list"),
+        ):
+            with self.subTest(finding):
+                record.write_text(recorded, encoding="utf-8")
+                if present is None:
+                    (self.copy / path).unlink()
+                else:
+                    (self.copy / path).write_bytes(present)
+                self.assert_refused(f"{finding}\t{path}")
+                self.assert_refused(f"{finding}\t{path}", "build-package", self.folder / "package")
+        # A file can also be damaged before its size and SHA-256 were written down.
+        (self.copy / path).unlink()
+        edition["file"]["publisher_sha512"] = hashlib.sha512(b"other bytes").hexdigest()
+        self.save_facts()
+        self.assert_refused(f"publisher_digest_mismatch\t{edition['file']['path']}")
 
     def test_a_file_that_differs_from_the_publishers_digest_is_named(self):
         file = held(self.facts)[0]["file"]
@@ -1483,6 +1492,11 @@ class SourceTest(unittest.TestCase):
         (self.copy / path).rename(self.copy / "inputs/stray.txt")
         self.assert_refused(f"missing_file\t{path}")
         self.assert_refused("unlisted_file\tinputs/stray.txt")
+
+    def test_a_file_that_is_neither_there_nor_recorded_is_named(self):
+        held(self.facts)[0]["file"]["path"] = "inputs/no-such-file"
+        self.save_facts()
+        self.assert_refused("not_in_retrieval_record\tinputs/no-such-file")
 
     def test_a_package_holds_the_frozen_bytes_and_builds_the_same_twice(self):
         self.skip_without_package()

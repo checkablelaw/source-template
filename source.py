@@ -212,7 +212,20 @@ def check_inputs(root, facts):
             for a, b in itertools.combinations([e for e in work["editions"] if "withdrawn" not in e], 2)
             if overlap(a["in_force"], b["in_force"], work["coverage"]) and overlap(a["shown"], b["shown"], askable)
         ]
+    # A reading can stop on a damaged file, its own or another one it uses, and then nothing would name that file.
+    if not DAMAGE & {code for code, _ in findings}:
+        for work, edition in held_editions(facts):
+            findings += check_reading(root, work["work"], edition["edition"], edition["file"]["path"])
     return findings
+
+
+DAMAGE = {
+    "missing_file",
+    "not_in_retrieval_record",
+    "own_digest_mismatch",
+    "publisher_digest_mismatch",
+    "unlisted_file",
+}
 
 
 def names(listed_file, path):
@@ -246,10 +259,6 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
     if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
         findings.append(("publisher_digest_mismatch", path))
-    # A reading can stop on a changed file, and then no command would say which file changed.
-    ours = recorded.get(path, {}).get("sha256")
-    if (root / path).is_file() and hashlib.sha256((root / path).read_bytes()).hexdigest() == ours:
-        findings += check_reading(root, work_id, edition["edition"], path)
     return findings
 
 
