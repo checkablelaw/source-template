@@ -72,7 +72,7 @@ class SourceTest(unittest.TestCase):
 
     def run_source(self, *arguments):
         return subprocess.run(
-            [sys.executable, "-B", str(self.copy / "source.py"), *map(str, arguments)],
+            [sys.executable, "-B", "-W", "ignore", str(self.copy / "source.py"), *map(str, arguments)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",
@@ -121,7 +121,7 @@ class SourceTest(unittest.TestCase):
         self.assertTrue(outcomes & {"absent_in_edition", "not_indexed"}, "no case asks for an article that isn't there")
         for case in cases:
             with self.subTest(case["title"]):
-                options = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+                options = ["--paragraph", case["paragraph"]] if case.get("paragraph") else []
                 result = self.run_source("lookup", case["work"], case["article"], case["as_of"], *options, *known(case))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 answer = json.loads(result.stdout)
@@ -159,10 +159,27 @@ class SourceTest(unittest.TestCase):
                 same = frozen[case["start"] : case["end"]] == case["text"].encode("utf-8")
                 self.assertTrue(same, "the text differs")
 
-    def reader_makes_mistake(self, change):
-        """Makes read() return something else. The change is an expression over reading, for instance its units."""
-        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
-            reader.write(f"\n\nright = read\n\n\ndef read(data):\n    reading = right(data)\n    return {change}\n")
+    def function_returns(self, file, function, result, change):
+        """Makes a function in the copy return something else: an expression over data and its result, by this name."""
+        with open(self.copy / file, "a", encoding="utf-8") as code:
+            # A function that calls itself gets its own answer, so the change is made once.
+            code.write(
+                f"\n\ndef {function}_changed_by_a_test(data, unchanged={function}):\n"
+                f"    globals()[{function!r}] = unchanged\n"
+                "    try:\n"
+                f"        {result} = unchanged(data)\n"
+                "    finally:\n"
+                f"        globals()[{function!r}] = {function}_changed_by_a_test\n"
+                f"    return {change}\n\n\n"
+                f"{function} = {function}_changed_by_a_test\n"
+            )
+
+    def reader_makes_mistake(self, change, only_in=None):
+        """Makes read() return something else, for every file or only for one with these bytes."""
+        if only_in is not None:
+            digest = hashlib.sha256(only_in).hexdigest()
+            change = f"{change} if __import__('hashlib').sha256(data).hexdigest() == {digest!r} else reading"
+        self.function_returns("reader.py", "read", "reading", change)
 
     def forget_outlines(self):
         (self.copy / "outline.json").write_text("{}", encoding="utf-8")
@@ -189,15 +206,8 @@ class SourceTest(unittest.TestCase):
 
     def test_the_package_holds_the_reading_that_was_checked(self):
         self.skip_without_package()
-        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
-            reader.write(
-                "\n\nfirst_time, seen = read, set()\n\n\n"
-                "def read(data):\n"
-                "    if data in seen:\n"
-                "        return first_time(data)._replace(units=[])\n"
-                "    seen.add(data)\n"
-                "    return first_time(data)\n"
-            )
+        seen = "globals().setdefault('seen_by_a_test', [])"
+        self.reader_makes_mistake(f"reading._replace(units=[]) if data in {seen} or {seen}.append(data) else reading")
         out = self.folder / "package"
         result = self.run_source("build-package", out)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -232,7 +242,7 @@ class SourceTest(unittest.TestCase):
 
     def test_a_paragraph_passed_off_as_an_article_is_never_proven_absent(self):
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
-        cases = [case for case in cases if case["outcome"] == "found" and "paragraph" in case and stated(case)]
+        cases = [case for case in cases if case["outcome"] == "found" and case.get("paragraph") and stated(case)]
         if not cases:
             self.skipTest("no edition with an outline has a found case for a paragraph")
         untouched = (self.copy / "reader.py").read_bytes()
@@ -252,7 +262,7 @@ class SourceTest(unittest.TestCase):
         found = [case for case in cases if case["outcome"] == "found"]
         case = next((case for case in found if stated(case)), found[0])
         question = ["lookup", case["work"], case["article"], case["as_of"], *known(case)]
-        question += ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+        question += ["--paragraph", case["paragraph"]] if case.get("paragraph") else []
         self.reader_makes_mistake(
             f"reading._replace(units=[u for u in reading.units if u.article != {case['article']!r}])"
         )
@@ -340,7 +350,8 @@ class SourceTest(unittest.TestCase):
                         self.reader_makes_mistake(
                             f"reading._replace(units=[u._replace({field}=u.{field} + {step}) "
                             f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
-                            "for u in reading.units])"
+                            "for u in reading.units])",
+                            only_in=data,
                         )
                         self.assert_refused("outline_differs")
                         self.assert_refused("outline_differs", "build-package", self.folder / "package")
@@ -357,20 +368,21 @@ class SourceTest(unittest.TestCase):
                 continue
             for unit in units:
                 if data[unit.end : unit.end + 1] in (b" ", b"\r", b"\n"):
-                    changes["a space or line break at the end"] = (unit, unit.end + 1)
+                    changes["a space or line break at the end"] = (data, unit, unit.end + 1)
                 if data[unit.start - 1 : unit.start] in (b" ", b"\r", b"\n"):
-                    changes["a space or line break at the start"] = (unit, unit.start - 1)
+                    changes["a space or line break at the start"] = (data, unit, unit.start - 1)
                 after = [other for other in units if other.start >= unit.end and other.end - other.start > 1]
                 if after:
-                    changes["part of the next unit"] = (unit, after[0].start + 1)
-        for name, (unit, place) in changes.items():
+                    changes["part of the next unit"] = (data, unit, after[0].start + 1)
+        for name, (data, unit, place) in changes.items():
             field = "start" if place < unit.start else "end"
             with self.subTest(name):
                 (self.copy / "reader.py").write_bytes(untouched)
                 self.reader_makes_mistake(
                     f"reading._replace(units=[u._replace({field}={place}) "
                     f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
-                    "for u in reading.units])"
+                    "for u in reading.units])",
+                    only_in=data,
                 )
                 self.assert_refused("unit_bounds_impossible")
 
@@ -386,8 +398,9 @@ class SourceTest(unittest.TestCase):
         proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
         proven_before = [a for a in missing if source.unproven(data, units, missing, a) is None]
         missing += [self.accounted_for(data, units, absent) for absent in proven]
-        if not (source.witness and source.witness.ARTICLE.fullmatch("The annex")):
-            missing.append({"article": "The annex", "paragraph": None})
+        no_number = "The annex that no register numbers"
+        if not (source.witness and source.witness.ARTICLE.fullmatch(no_number)):
+            missing.append({"article": no_number, "paragraph": None})
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
         yes = "absent_in_edition" if source.second_reading(data) else "not_indexed"
         for article, paragraph, outcome in (
@@ -395,7 +408,7 @@ class SourceTest(unittest.TestCase):
             (article_99, ["--paragraph", "1"], "not_indexed"),
             (article_98, [], "not_indexed"),
             (article_98, ["--paragraph", "1"], yes),
-            ("The annex", [], "not_indexed"),
+            (no_number, [], "not_indexed"),
         ):
             with self.subTest((article, paragraph)):
                 result = self.run_source("lookup", case["work"], article, case["as_of"], *paragraph, *known(case))
@@ -420,13 +433,14 @@ class SourceTest(unittest.TestCase):
         numbered = {unit.article for unit in units if re.search("[0-9]", unit.article)}
         shapes = sorted({re.sub("[0-9]+", "\0", article, count=1) for article in numbered})
         tries = itertools.chain(range(9001, 9999), range(1, 9001))
-        numbers = (shape.replace("\0", str(n)) for n in tries for shape in shapes)
         pattern = source.witness.ARTICLE if source.witness else re.compile(".+")
-        fresh = (n for n in numbers if source.spelled(n) not in used and pattern.fullmatch(n))
-        found = list(itertools.islice(fresh, 2))
-        if len(found) < 2:
-            self.skipTest("this test can't make up two article numbers in this register's form")
-        return found
+        found = {}
+        for number in (shape.replace("\0", str(n)) for n in tries for shape in shapes):
+            if source.spelled(number) not in used and pattern.fullmatch(number):
+                found.setdefault(source.spelled(number), number)
+            if len(found) == 2:
+                return list(found.values())
+        self.skipTest("this test can't make up two article numbers in this register's form")
 
     def accounted_for(self, data, units, absent):
         """The absence with a mention for each place to check, as an author would add after reading them."""
@@ -437,11 +451,7 @@ class SourceTest(unittest.TestCase):
 
     def second_reading_becomes(self, change):
         """Makes parts() return something else. The change is an expression over found, the parts, and data."""
-        with open(self.copy / "witness.py", "a", encoding="utf-8") as witness:
-            witness.write(
-                "\n\nright = parts\n\n\ndef parts(data):\n    found = right(data)\n"
-                f"    return None if found is None else {change}\n"
-            )
+        self.function_returns("witness.py", "parts", "found", f"None if found is None else {change}")
 
     def needs_second_reading(self):
         for work in self.facts["works"]:
@@ -469,7 +479,7 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("read once, so no package", result.stdout)
                 for case in cases:
-                    options = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+                    options = ["--paragraph", case["paragraph"]] if case.get("paragraph") else []
                     question = ["lookup", case["work"], case["article"], case["as_of"], *options, *known(case)]
                     result = self.run_source(*question)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -493,7 +503,8 @@ class SourceTest(unittest.TestCase):
             self.skipTest("no unit in this edition can end one byte earlier and still look right")
         self.reader_makes_mistake(
             "reading._replace(units=[u._replace(end=u.end - 1) "
-            f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u for u in reading.units])"
+            f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u for u in reading.units])",
+            only_in=data,
         )
         code = (
             "import json, source as s; from reader import read\n"
@@ -525,7 +536,8 @@ class SourceTest(unittest.TestCase):
                     self.reader_makes_mistake(
                         f"reading._replace(units=[u._replace(start={moved[0]}, end={moved[1]}) "
                         f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
-                        "for u in reading.units])"
+                        "for u in reading.units])",
+                        only_in=data,
                     )
                     self.assert_refused("unit_differs_from_second_reading")
                     self.assert_refused("", "build-package", self.folder / "package")
@@ -538,13 +550,13 @@ class SourceTest(unittest.TestCase):
         path.write_bytes(data)
         code = (
             "import sys, reader, witness\n"
-            "print(repr([tuple(part) for part in witness.parts(open(sys.argv[1], 'rb').read())]))"
+            "print(sorted(repr(tuple(part)) for part in witness.parts(open(sys.argv[1], 'rb').read())))"
         )
         command = [sys.executable, "-B", "-c", code, str(path)]
         pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "encoding": "utf-8"}
         result = subprocess.run(command, cwd=self.copy, **pipes)
         self.assertEqual(result.returncode, 0, "witness.py used the reader")
-        self.assertEqual(result.stdout.strip(), repr([tuple(part) for part in source.witness.parts(data)]))
+        self.assertEqual(result.stdout.strip(), str(sorted(repr(tuple(part)) for part in source.witness.parts(data))))
 
     def test_a_second_reading_that_cannot_be_used_stops_every_command(self):
         self.needs_second_reading()
@@ -573,7 +585,9 @@ class SourceTest(unittest.TestCase):
                 self.second_reading_becomes(change)
                 self.assert_refused("witness.py")
                 self.assertNotIn("Traceback", self.run_source("check-inputs").stderr)
-        (self.copy / "witness.py").write_bytes(untouched + b"\n\nARTICLE = '.*'\n")
+        # parts() may use ARTICLE itself, and would then stop first.
+        wrong_pattern = b"\n\nARTICLE = '.*'\n\n\ndef parts(data):\n    return []\n"
+        (self.copy / "witness.py").write_bytes(untouched + wrong_pattern)
         self.assert_refused("witness.py: ARTICLE")
         for line, error in (
             ("(", "SyntaxError"),
@@ -952,6 +966,25 @@ class SourceTest(unittest.TestCase):
         self.assert_refused(f"own_digest_mismatch\t{path}", "build-package", self.folder / "package")
         self.assertFalse((self.folder / "package").exists())
 
+    def test_a_changed_file_is_named_when_the_second_reading_does_not_know_it(self):
+        _, edition, data, units = self.needs_second_reading()
+        path = edition["file"]["path"]
+        for unit in units[:20]:
+            changed = bytearray(data)
+            changed[(unit.start + unit.end) // 2] ^= 1
+            try:
+                read(bytes(changed))
+                break
+            except Unreadable:
+                continue
+        else:
+            self.skipTest("the reader refuses each of these changed files, so no second reading is made")
+        (self.copy / path).write_bytes(changed)
+        digest = hashlib.sha256(changed).hexdigest()
+        known_file = f"__import__('hashlib').sha256(data).hexdigest() != {digest!r}"
+        self.second_reading_becomes(f"found if {known_file} else {{}}['a changed file']")
+        self.assert_refused(f"own_digest_mismatch\t{path}")
+
     def test_a_file_that_differs_from_the_publishers_digest_is_named(self):
         file = held(self.facts)[0]["file"]
         file["publisher_sha512"] = hashlib.sha512(b"other bytes").hexdigest()
@@ -961,12 +994,8 @@ class SourceTest(unittest.TestCase):
     def publisher_states(self, **changes):
         """Makes every row of the publisher's list state something else. Each change is an expression over row."""
         changed = ", ".join(f"{field}={expression}" for field, expression in changes.items())
-        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
-            reader.write(
-                "\n\nas_published = read_publisher_list\n\n\n"
-                "def read_publisher_list(data):\n"
-                f"    return [row._replace({changed}) for row in as_published(data)]\n"
-            )
+        change = f"[row._replace({changed}) for row in rows]"
+        self.function_returns("reader.py", "read_publisher_list", "rows", change)
 
     def two_editions(self, fits=lambda first, second: True):
         for work in self.facts["works"]:
@@ -1028,13 +1057,8 @@ class SourceTest(unittest.TestCase):
         self.facts["works"].append({**work, "work": "ANOTHER-WORK"})
         self.save_facts()
         self.reader_makes_mistake("reading._replace(work=None)")
-        with open(self.copy / "reader.py", "a", encoding="utf-8") as reader:
-            reader.write(
-                "\n\none_work = read_publisher_list\n\n\n"
-                "def read_publisher_list(data):\n"
-                "    rows = one_work(data)\n"
-                f"    return rows + [r._replace(work='ANOTHER-WORK') for r in rows if r.work == {work['work']!r}]\n"
-            )
+        added = f"[row._replace(work='ANOTHER-WORK') for row in rows if row.work == {work['work']!r}]"
+        self.function_returns("reader.py", "read_publisher_list", "rows", f"rows + {added}")
         result = self.run_source("check-inputs")
         self.assertEqual(result.returncode, 0, result.stderr)
         for edition in held(self.facts):
@@ -1070,7 +1094,7 @@ class SourceTest(unittest.TestCase):
             f"if row.work == {work['work']!r} else row.in_force"
         )
         case = cases[work["work"], first["edition"]]
-        paragraph = ["--paragraph", case["paragraph"]] if "paragraph" in case else []
+        paragraph = ["--paragraph", case["paragraph"]] if case.get("paragraph") else []
         return work, first, second, ["lookup", work["work"], case["article"], "2030-06-01", *paragraph]
 
     def test_the_day_an_edition_was_shown_picks_between_two_in_force(self):

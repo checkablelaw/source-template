@@ -246,7 +246,9 @@ def check_edition(root, work_id, edition, listed, everything, recorded):
         findings.append(("publisher_digest_not_in_list" if stated else "publisher_digest_left_out", path))
     if stated and (root / path).is_file() and hashlib.sha512((root / path).read_bytes()).hexdigest() != stated:
         findings.append(("publisher_digest_mismatch", path))
-    if (root / path).is_file():
+    # A reading can stop on a changed file, and then no command would say which file changed.
+    ours = recorded.get(path, {}).get("sha256")
+    if (root / path).is_file() and hashlib.sha256((root / path).read_bytes()).hexdigest() == ours:
         findings += check_reading(root, work_id, edition["edition"], path)
     return findings
 
