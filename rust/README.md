@@ -26,7 +26,7 @@ You need Python only for a reader written in Python.
 
 ## Describe a format in `reader.conf`
 
-Each line is `key = value`. The example's own [`reader.conf`](../reader.conf) describes Examplia's XML. A key that doesn't exist, or half a description, stops every command.
+Each line is `key = value`. A comment starts with `#` and has a line of its own. The example's own [`reader.conf`](../reader.conf) describes Examplia's XML. A key that doesn't exist, or half a description, stops every command.
 
 | Key | Meaning |
 | --- | --- |
@@ -47,7 +47,7 @@ Each line is `key = value`. The example's own [`reader.conf`](../reader.conf) de
 
 A place is `@attribute`, `element/element` or `element/@attribute`. An article's or paragraph's number is counted from its own element, and what a row of the list says from that row. `work`, `edition` and `list.work` are counted from the file's outermost element. In `second.` lines a place is `@attribute` or the name of the first element inside.
 
-Put a space between names, as in `article = article in act chapter` or `second.no_law = title note`. Only `other` and `list.other` take commas, between an element with its parents and the next: `title in act, note in article para`.
+Put a space between names, as in `article = article in act chapter` or `second.no_law = title note`. In `other` and `list.other`, each element comes with its own parents, so put a comma before the next element: `title in act, note in article para`.
 
 List the elements in `other` when you can. With `other = any`, the first reading says nothing about an element the publisher adds later.
 
@@ -139,7 +139,7 @@ No check knows whether a reason in a mention is true. `check-inputs` therefore p
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
-- The core doesn't notice a wrong attribute or value in `repealed`: every article then counts as in force. A case or an outline with a repealed article shows it.
+- The core can't tell a misspelt attribute or value in `repealed` from a law without repealed articles. `check-inputs` prints `nothing is marked as repealed` for both. When the law has a repealed article or paragraph, add a case for it: `build-package` refuses when the two differ.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
 - In the BWB register, `repealed` can't be `null`, because the BWB marks each repeal.
 - The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.

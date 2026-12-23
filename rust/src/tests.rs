@@ -419,8 +419,53 @@ fn a_comma_in_any_other_name_is_refused() {
         let problem = Settings::new(&conf).err().unwrap_or_default();
         assert!(problem.contains("comma"), "{wrong}: {problem}");
     }
-    let value = CONF.replace("@repealed yes", "@repealed gone, in part");
-    assert_eq!(Settings::new(&value).err(), None);
+    for (right, other) in [
+        ("@repealed yes", "@repealed gone, in part"),
+        ("looks_like = 9a", "looks_like = 9,9"),
+    ] {
+        assert!(CONF.contains(right), "{right}");
+        let conf = CONF.replace(right, other);
+        assert_eq!(Settings::new(&conf).err(), None, "{other}");
+    }
+}
+
+#[test]
+fn a_comment_behind_a_line_is_refused() {
+    for line in [
+        "repealed = @repealed yes",
+        "second.no_law = title",
+        "other = title in act, annex in act",
+        "list.until = @until",
+    ] {
+        assert!(CONF.contains(line), "{line}");
+        for comment in [" # gone law", "\t#gone"] {
+            let conf = CONF.replacen(line, &format!("{line}{comment}"), 1);
+            let problem = Settings::new(&conf).err().unwrap_or_default();
+            assert!(problem.contains("a line of its own"), "{line}: {problem}");
+        }
+    }
+    for line in ["# A comment", "edition.program = sh read.sh #1"] {
+        let conf = format!("{CONF}\n{line}");
+        assert_eq!(Settings::new(&conf).err(), None, "{line}");
+    }
+}
+
+#[test]
+fn a_source_where_nothing_is_repealed_says_so() {
+    let says = |conf: String| {
+        let built = Tide {
+            conf,
+            ..Tide::default()
+        }
+        .build();
+        assert_eq!(built.problem, "");
+        built.lines.contains("nothing is marked as repealed")
+    };
+    assert!(!says(CONF.into()));
+    for wrong in ["@repeald yes", "@repealed Yes", "@repealed = yes"] {
+        assert!(says(CONF.replace("@repealed yes", wrong)), "{wrong}");
+    }
+    assert!(!says(CONF.replace("repealed = @repealed yes", "")));
 }
 
 #[test]

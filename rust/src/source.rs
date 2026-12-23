@@ -1257,7 +1257,11 @@ impl Source {
     /// What `check-inputs` prints about each file.
     pub fn describe(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
+        let mut statuses = HashSet::new();
         for (_, _, file) in self.held() {
+            if let Ok(reading) = self.reading(&*self.file(&file.path)?)? {
+                statuses.extend(reading.units.iter().map(|unit| unit.repealed));
+            }
             let vouched = match file.publisher_sha512 {
                 Some(_) => "own and publisher digest",
                 None => "own digest only",
@@ -1297,6 +1301,13 @@ impl Source {
                 }
             };
             lines.push(format!("ok\t{}\t{vouched}\t{named}", file.path));
+        }
+        if statuses.contains(&Some(false)) && !statuses.contains(&Some(true)) {
+            lines.push(
+                "nothing is marked as repealed\tcheck in the files that this is right, because a misspelt \
+                 attribute or value gives the same"
+                    .into(),
+            );
         }
         for (path, _) in self.loose()? {
             lines.push(format!(

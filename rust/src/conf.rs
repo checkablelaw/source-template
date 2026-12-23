@@ -29,8 +29,14 @@ impl Conf {
                     Some((attribute, _)) => attribute,
                     None => value,
                 },
+                // An article number can be written as 5,1.
+                "article.looks_like" if !value.contains(", ") && !value.contains(" ,") => "",
                 _ => value,
             };
+            let comment = value.split_whitespace().any(|word| word.starts_with('#'));
+            if comment && !key.ends_with(".program") {
+                return Err(format!("'{key}': put a comment on a line of its own"));
+            }
             if names.contains(',') {
                 return Err(format!(
                     "'{key}' takes no comma. Put a space between names, and '|' between alternatives"
