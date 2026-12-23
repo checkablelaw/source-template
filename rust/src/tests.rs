@@ -666,3 +666,117 @@ fn a_file_of_no_edition_needs_one_mention_of_the_whole_file() {
         assert_eq!(built.outcome, outcome, "{name}");
     }
 }
+
+/// Builds a law from the publisher's list, as (label, from, until), and the editions `facts.json`
+/// takes from it, as (label, shown). Each case is (as_of, as_known_on, the edition it expects).
+#[derive(Clone)]
+struct Dated {
+    list: Vec<(&'static str, &'static str, Option<&'static str>)>,
+    editions: Vec<(&'static str, &'static str)>,
+    coverage: (&'static str, &'static str),
+    cases: Vec<(&'static str, Option<&'static str>, &'static str)>,
+}
+
+impl Dated {
+    /// The problem that stops the package.
+    fn build(&self) -> Result<(), String> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("checkable-source-dated-{}-{number}", std::process::id());
+        let root: PathBuf = std::env::temp_dir().join(name);
+        fs::create_dir_all(root.join("inputs")).unwrap();
+        let paragraph = |label: &str| format!("<para number='1'>Tide {label}.</para>");
+        let end = |until: Option<&str>, before: &str, after: &str| {
+            until.map_or(String::new(), |day| format!("{before}{day}{after}"))
+        };
+        let rows = self.list.iter().map(|(label, from, until)| {
+            let until = end(*until, " until='", "'");
+            format!("<edition label='{label}' from='{from}'{until} file='{label}.xml'/>")
+        });
+        let rows: String = rows.collect();
+        let mut files = vec![(
+            "inputs/list.xml".to_string(),
+            format!("<editions work='TIDE'>{rows}</editions>"),
+        )];
+        let mut editions = Vec::new();
+        for (label, shown) in &self.editions {
+            let (_, from, until) = self.list.iter().find(|row| row.0 == *label).unwrap();
+            let until = end(*until, r#", "until": ""#, "\"");
+            let paragraph = paragraph(label);
+            files.push((
+                format!("inputs/{label}.xml"),
+                format!("<act id='TIDE' edition='{label}'><article number='1'>{paragraph}</article></act>"),
+            ));
+            editions.push(format!(
+                r#"{{"edition": "{label}", "in_force": {{"from": "{from}"{until}}}, "shown": {shown},
+                "registered_at": "2011-01-01T00:00:00+00:00", "held": true,
+                "file": {{"path": "inputs/{label}.xml", "publisher_sha512": null}}}}"#
+            ));
+        }
+        let mut record = String::from("path\tbytes\tsha256\n");
+        for (path, text) in &files {
+            record += &format!("{path}\t{}\t{}\n", text.len(), sha256(text.as_bytes()));
+            fs::write(root.join(path), text).unwrap();
+        }
+        fs::write(root.join("inputs/RETRIEVAL.tsv"), record).unwrap();
+        let (from, until) = self.coverage;
+        let facts = format!(
+            r#"{{"package": {{"name": "tide", "version": "1"}}, "register": "TIDES", "works": [{{"work": "TIDE",
+            "publisher_manifest": {{"path": "inputs/list.xml", "generated_at": "2025-01-01T12:00:00+00:00"}},
+            "coverage": {{"from": "{from}", "until": "{until}"}}, "editions": [{}]}}]}}"#,
+            editions.join(", ")
+        );
+        fs::write(root.join("facts.json"), facts).unwrap();
+        let cases = self.cases.iter().map(|(as_of, as_known_on, label)| {
+            let text = paragraph(label);
+            let law = &files.iter().find(|(path, _)| *path == format!("inputs/{label}.xml")).unwrap().1;
+            let start = law.find(&text).unwrap();
+            let known = end(*as_known_on, r#""as_known_on": ""#, "\",");
+            format!(
+                r#"{{"title": "{as_of} {as_known_on:?}", "work": "TIDE", "article": "1", "paragraph": "1", "as_of": "{as_of}",
+                {known} "outcome": "found", "edition": "{label}", "text": "{text}", "start": {start}, "end": {}, "repealed": false}}"#,
+                start + text.len()
+            )
+            .replace("Some(\"", "")
+            .replace("\")", "")
+        });
+        let cases: Vec<String> = cases.collect();
+        fs::write(root.join("cases.json"), format!("[{}]", cases.join(", "))).unwrap();
+        fs::write(root.join("outline.json"), "{}").unwrap();
+        let mut settings = Settings::new(CONF).unwrap();
+        let shapes = std::mem::take(&mut settings.numbers);
+        let built = Source::load(&root, Readers::new(settings, true), shapes)
+            .and_then(|source| source.build_package(&root.join("package")));
+        fs::remove_dir_all(&root).unwrap();
+        built
+    }
+}
+
+#[test]
+fn a_case_is_asked_as_known_on_its_own_day() {
+    let year = |label| (label, "2024-01-01", Some("2024-12-31"));
+    let law = Dated {
+        list: vec![year("A"), year("B")],
+        editions: vec![
+            ("A", r#"{"from": "2024-01-01", "until": "2024-06-30"}"#),
+            ("B", r#"{"from": "2024-07-01"}"#),
+        ],
+        coverage: ("2024-01-01", "2024-12-31"),
+        cases: vec![
+            ("2024-05-01", Some("2024-06-30"), "A"),
+            ("2024-05-01", None, "B"),
+            ("2024-05-01", Some("2024-07-01"), "B"),
+            ("2024-05-01", Some("2024-03-01"), "A"),
+        ],
+    };
+    assert_eq!(law.build(), Ok(()));
+    let swapped = Dated {
+        cases: vec![
+            ("2024-05-01", Some("2024-06-30"), "B"),
+            ("2024-05-01", None, "A"),
+        ],
+        ..law
+    };
+    let problem = swapped.build().unwrap_err();
+    assert_eq!(problem.matches("edition: ").count(), 2, "{problem}");
+}
