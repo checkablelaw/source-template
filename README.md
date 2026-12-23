@@ -67,9 +67,9 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
 3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`.
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
-5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list. Remove `witness.py` and `tests/test_witness.py` for now: every command except `build-package` works without them.
+5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list. Remove `witness.py` and `tests/test_witness.py` for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails the tests until step 8, because one reading can't prove an absence.
-7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
+7. Add an outline to `outline.json` for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
 8. Write your own `witness.py` and its test, as [Read each file twice](#read-each-file-twice) says.
 9. Run the check, the tests and `build-package` again, then replace this README.
 
@@ -91,7 +91,7 @@ python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); t = sys.argv[2].enco
 
 The first number is how often the text occurs. When it isn't 1, the command gives the place of the first occurrence only. Give every edition your reader can read at least one `found` case. Include a whole article, a paragraph, a letter outside ASCII and a repealed paragraph when the law has them.
 
-An outline in `outline.json` has two required fields.
+`outline.json` holds an object per law, with an outline per edition: `{"<law>": {"<edition>": {"absent": [], "lines": []}}}`. An outline has two required fields.
 
 `lines` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number, whether it's repealed, its first byte and the byte after its last one. `["2", "1", false, 420, 486]` is article 2(1), and `["2", null, false, 395, 499]` is article 2 as a whole. Text on one line in the file is split where a row goes in, but not at the end of an article with paragraphs: `</article></act>` stays one line. A lookup in an edition without an outline that answers `not_indexed` prints the lines your reader makes. Use them to see that every article and paragraph has its own row. Take the numbers from the publisher's file by another route, such as the command above or a second parser: a wrong end that you copy from your reader stays wrong.
 
@@ -112,7 +112,7 @@ An entry only counts when nothing is left where the article could still be. Othe
 
 The search for a number ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. State an absence in the spelling the file uses.
 
-`mentions` is where you state that you read such a place and that the article isn't in it. Take this file, in which article 1 is bytes 0 to 21 and the annex is bytes 22 to 47:
+`mentions` is where you state that you read such a place and that the article isn't in it. Take this file, which ends with a line break. Article 1 is bytes 0 to 21 and the annex is bytes 22 to 47:
 
 ```text
 Article 1
@@ -136,7 +136,7 @@ Give every place its own mention and its own reason. When two entries point at t
 
 ### Read each file twice
 
-A reader that ends an article one byte early, or skips one, gives no error: the package holds a cut-off text or lacks the article. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
+A reader that skips an article, or ends it one byte early, gives no error: the package lacks the article or holds a cut-off text. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until `witness.py` reads it too. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
 
 `witness.py` needs three things: the class `Part`, the pattern `ARTICLE` and the function `parts(data)`. For the file with the annex above, a list made by hand is enough:
 
@@ -165,11 +165,11 @@ def parts(data):
     return BY_HAND.get(hashlib.sha256(data).hexdigest())
 ```
 
-For more or longer files, write a second parser. The `witness.py` in this template is one.
+For more or longer files, write a second parser. The template's original `witness.py` is one.
 
 `parts(data)` in `witness.py` returns every article and paragraph with its place, and everything else in the file. `check-inputs` refuses an article or paragraph whose number, start or end differs between the two, one that the second reading finds more often, and any text it passes over. An article or paragraph your reader doesn't have at all is only counted, as `1 only in the second reading`, and answers `not_indexed`. Set `no_law` only on a part nobody could ask about, such as markup or a title. An annex, a preamble or a recital is a part without `no_law`. `ARTICLE` says what an article number looks like. Return `None` for a file without a second route.
 
-A second script doesn't prove by itself that the reading is independent. It only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
+A second script doesn't prove by itself that the second reading is independent. That reading only proves something when it takes another route than the reader: another parser, numbers from another place in the file, the publisher's table of contents or a list made by hand. The tests notice a `witness.py` that calls `read`. They don't notice one that uses another function from `reader.py` or copies its rules.
 
 ### The edition a file names
 
@@ -222,6 +222,15 @@ python3 source.py build-package <empty-folder>
 This writes the files, an index for each edition the reader can read, and `source.json`, in the format the Engine installs.
 
 The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` and the tests do.
+
+## Known limitations
+
+- `check-inputs` works in stages: damaged files first, then differences with the publisher's list, then problems in the text. Run it again after each repair.
+- When `witness.py` stops with an error, repair that first. Other findings about the text appear only afterwards.
+- `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
+- `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
+- If `reader.py` loads another file from `inputs/`, do that inside `read` or `read_publisher_list`. When it loads a damaged file on import, every command stops without naming that file as damaged.
+- The example reader stops with an error on XML in Shift_JIS, UTF-7 or UTF-32.
 
 ## What doesn't update by itself
 
