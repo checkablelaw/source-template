@@ -468,6 +468,23 @@ fn a_paragraph_is_absent_only_when_no_label_can_stand_for_it() {
         ("3.a", "3a", "not_indexed"),
         ("3a", "3", "absent_in_edition"),
         ("3 bis", "3", "absent_in_edition"),
+        // Another script can write 3 too.
+        ("\u{4e09}", "3", "not_indexed"),
+        ("\u{7b2c}\u{4e09}", "3", "not_indexed"),
+        ("\u{2162}", "3", "not_indexed"),
+        ("\u{2172}", "3", "not_indexed"),
+        ("\u{3b3}", "3", "not_indexed"),
+        ("\u{5d2}", "3", "not_indexed"),
+        ("3\u{aa}", "3", "not_indexed"),
+        ("2\u{aa}", "3", "absent_in_edition"),
+        ("3me", "3", "not_indexed"),
+        ("3o", "3", "not_indexed"),
+        ("2o", "3", "absent_in_edition"),
+        ("2:4", "3", "not_indexed"),
+        ("2 v.", "3", "not_indexed"),
+        ("2 s.", "3", "not_indexed"),
+        ("2 f", "3", "not_indexed"),
+        ("2v", "3", "absent_in_edition"),
         ("3(b)", "3(a)", "absent_in_edition"),
         ("3.1", "3.2", "absent_in_edition"),
     ] {
@@ -529,6 +546,9 @@ fn an_article_is_absent_only_when_no_label_can_stand_for_it() {
         (&["5rr", "5ss"], "7", "absent_in_edition"),
         (&["5eu", "5ev"], "7", "absent_in_edition"),
         (&["5ev"], "7", "not_indexed"),
+        (&["5 v."], "7", "not_indexed"),
+        (&["5 s."], "7", "not_indexed"),
+        (&["5 f"], "7", "not_indexed"),
     ] {
         let articles = labels.iter().map(|label| {
             format!("<article number='{label}'><title>Article {label}</title><para number='1'>Lapsed.</para></article>")

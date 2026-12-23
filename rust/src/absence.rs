@@ -82,8 +82,8 @@ const LATIN: [&str; 10] = [
     "nonies",
     "decies",
 ];
-const ORDINALS: [&str; 10] = [
-    "e", "de", "ste", "er", "re", "\u{e8}re", "st", "nd", "rd", "th",
+const ORDINALS: [&str; 12] = [
+    "e", "de", "ste", "er", "re", "\u{e8}re", "st", "nd", "rd", "th", "me", "o",
 ];
 
 /// The parts in the order of the file, refused when they contradict each other.
@@ -298,19 +298,35 @@ fn after_letters(after: &str) -> Option<&str> {
     belongs.then_some(rest)
 }
 
-/// The text without its tags, so that a range is found across them.
-fn untagged(text: &str) -> String {
+/// The text with this in place of each tag, so that a number or range is found across them.
+fn untagged(text: &str, gap: Option<char>) -> String {
     let mut inside = false;
     let kept = text.chars().filter_map(|c| {
         let was = inside;
         inside = c == '<' || inside && c != '>';
         match (was, inside) {
             (false, false) => Some(c),
-            (true, false) => Some(' '),
+            (true, false) => gap,
             _ => None,
         }
     });
     kept.collect()
+}
+
+/// The length of a day written as 01-07-2012 at this place in the text. It isn't a range from 7 to
+/// 2012, and each of its numbers still counts by itself.
+fn day_length(text: &str, start: usize) -> Option<usize> {
+    let day = text.get(start..start + 10)?;
+    let shaped = day.bytes().enumerate().all(|(at, b)| match at {
+        2 | 5 => b == b'-',
+        _ => b.is_ascii_digit(),
+    });
+    let within = |part: &str, most: u32| part.parse().is_ok_and(|n: u32| (1..=most).contains(&n));
+    let part_of_more = |c: char| c.is_alphanumeric() || DASHES.contains(&c) || ".:/".contains(c);
+    let before = text[..start].ends_with(part_of_more);
+    let after = text[start + 10..].starts_with(|c: char| part_of_more(c) && c != '.');
+    let real = shaped && within(&day[..2], 31) && within(&day[3..5], 12);
+    (real && !before && !after).then_some(10)
 }
 
 /// Whether the text holds a range of numbers around the one this label starts with. `own` is as in
@@ -326,6 +342,10 @@ fn holds_range(text: &str, label: &str, own: Option<&str>) -> bool {
     let mut at = 0;
     while let Some(start) = text[at..].find(|c: char| c.is_ascii_digit()) {
         let start = at + start;
+        if let Some(length) = day_length(text, start) {
+            (before, at) = (None, start + length);
+            continue;
+        }
         let Some((high, length)) = number(&text[start..]) else {
             break;
         };
@@ -380,7 +400,11 @@ fn runs_on(after: &str) -> bool {
         return !digit(next.trim_start_matches('.'));
     }
     // `5 f.` is 5 and the next one, and `5f` is a number of its own.
-    spaced && rest.strip_prefix("f.").is_some_and(ends)
+    let next_one = rest.strip_prefix(['f', 'v', 's']).is_some_and(|rest| {
+        let last = rest.is_empty() || rest.starts_with('<');
+        last || rest.strip_prefix('.').is_some_and(ends)
+    });
+    spaced && next_one
         || ONWARDS
             .iter()
             .any(|word| rest.strip_prefix(word).is_some_and(ends))
@@ -452,9 +476,15 @@ fn roman(label: &str) -> Option<u64> {
 fn holds_number(text: &[u8], label: &str, own: Option<&str>) -> bool {
     // As text, because bytes have no upper and lower case outside ASCII.
     let text = referred(&String::from_utf8_lossy(text)).to_lowercase();
-    if holds_range(&text, label, own) || holds_range(&untagged(&text), label, own) {
-        return true;
-    }
+    let joined = untagged(&text, None);
+    let spaced = untagged(&text, Some(' '));
+    let mut every = [&text, &spaced, &joined].into_iter();
+    every.any(|text| holds_range(text, label, own))
+        || says_number(&text, label)
+        || says_number(&joined, label)
+}
+
+fn says_number(text: &str, label: &str) -> bool {
     let text: Vec<char> = text.chars().collect();
     let mut wanted: Vec<char> = Vec::new();
     for c in spelled(label).chars() {
@@ -494,7 +524,7 @@ fn single(label: &str) -> Option<Vec<String>> {
     let lower = label.trim().to_lowercase();
     let said = lower.strip_prefix('\u{a7}').unwrap_or(&lower);
     let mut rest = said
-        .trim_end_matches(['\u{b0}', '\u{ba}'])
+        .trim_end_matches(['\u{b0}', '\u{ba}', '\u{aa}'])
         .trim_matches([' ', '.', ':', '(', ')', '[', ']']);
     let mut words: Vec<String> = Vec::new();
     let mut before: Option<bool> = None;
@@ -507,9 +537,11 @@ fn single(label: &str) -> Option<Vec<String>> {
         let short = |most: usize| word.chars().count() <= most || LATIN.contains(&word);
         let fits = match (before, numeric) {
             (None, _) if !between.is_empty() => false,
+            // Another script can write a number with letters.
+            _ if !word.is_ascii() => false,
             (None, true) => true,
             (None, false) => (1..3).contains(&word.chars().count()),
-            (Some(true), true) => matches!(between, "." | ":"),
+            (Some(true), true) => between == ".",
             (Some(true), false) if between.is_empty() => short(2),
             (Some(true), false) => between.chars().all(|c| " .()".contains(c)) && short(1),
             // 2t4 can be 2 to 4.
@@ -950,6 +982,19 @@ mod tests {
             ("Articles 5, 9", "7", false),
             ("Articles 5(2) and 9", "7", false),
             ("Section 5.6 - 5.9", "7", false),
+            ("Article <b>7</b>a", "7a", true),
+            ("Article 7<sup>bis</sup>", "7bis", true),
+            ("Article 1<i>5</i>", "15", true),
+            ("Articles 10-1<i>5</i>", "12", true),
+            ("Article <b>8</b>a", "7a", false),
+            ("Articles 5 v.", "7", true),
+            ("In force on 01-07-2012", "551", false),
+            ("In force on 01-07-2012", "7", true),
+            ("In force on 01-07-2012", "8", false),
+            ("Articles 5-01-07-2012", "8", true),
+            ("Articles 01-07-20123", "8", true),
+            ("Articles 1-7-2012", "8", true),
+            ("Articles 05-13-2012", "20", true),
         ] {
             assert_eq!(
                 holds_number(text.as_bytes(), label, None),

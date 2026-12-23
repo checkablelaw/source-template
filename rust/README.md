@@ -112,13 +112,17 @@ A label counts as one article or paragraph when it's one number with its letters
 
 - several numbers or a range: `7 and 8`, `5-9`, `(2)(3)`, `2t4`
 - a range without an end: `5-`, `5 ff.`, `2 e.v.`, `5 vlg.`
-- a number in words or in a script other than 0 to 9
+- a number followed by a loose `f`, `v` or `s`: `5 f.`, `2 v.`
+- two numbers with a colon as a paragraph: `2:4`
+- a number in words, or a paragraph's label with letters or digits other than a to z and 0 to 9: `三`, `Ⅲ`, `γ`
 - a Roman numeral, for the paragraph with that number: `ii` keeps paragraph 2 open
-- the same number in another spelling, or a piece of it: `3rd` and `3(a)` keep paragraph 3 open
+- the same number in another spelling, or a piece of it: `3rd`, `3ª`, `3me`, `3o` and `3(a)` keep paragraph 3 open
+
+`3d` counts as paragraph 3d. Where a publisher means the third paragraph by it, don't state paragraph 3 absent.
 
 A label such as `77ff` can be article 77ff, or article 77 and the ones after it. The core takes it as one article only when the file counts on to it: the article just before it has to be `77ee` or `77fe`. A lone `77ff` stays open, and so does `77 ff.` everywhere.
 
-In titles and other parts without law, the core finds the number itself, in any capitals and with or without a space before its letter. It also finds a range such as `5-9`, `5 to 9` or `3:10-3:18`, and an open one such as `5 ff.`, also when tags stand in between. It doesn't find:
+In titles and other parts without law, the core finds the number itself, in any capitals and with or without a space before its letter. It also finds a range such as `5-9`, `5 to 9` or `3:10-3:18`, and an open one such as `5 ff.`. Tags in between don't hide any of these, so `<b>7</b>a` is 7a. A day written as `01-07-2012` isn't a range, but its numbers 1, 7 and 2012 still count. The core doesn't find:
 
 - numbers in words or Roman numerals: `Articles five to nine`, `Articles V-IX`
 - a range that starts with a word: `from Article 5`
