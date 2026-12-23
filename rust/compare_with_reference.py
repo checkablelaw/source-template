@@ -21,7 +21,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REFERENCE = "7ce6859"
+REFERENCE = sys.argv[1] if len(sys.argv) > 1 else "cf9f8a0"
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "rust/target/release/checkable-source"
 OWN = ROOT / "rust/target/release/examples/own_reader"
@@ -60,6 +60,14 @@ def run_starter_tests(starter):
 
     test_source.SourceTest.run_source = run_core
     tests = unittest.defaultTestLoader.loadTestsFromModule(test_source)
+    unasked = []
+
+    def note(test, setup=test_source.SourceTest.setUp):
+        before = len(asked)
+        setup(test)
+        test.addCleanup(lambda: len(asked) == before and unasked.append(test._testMethodName))
+
+    test_source.SourceTest.setUp = note
     result = unittest.TextTestRunner(stream=io.StringIO()).run(tests)
     failed = set()
     for test, _ in result.failures + result.errors:
@@ -67,6 +75,8 @@ def run_starter_tests(starter):
         name = getattr(test, "_message", "") if whole is not test else ""
         failed.add((whole._testMethodName, str(name)))
     print(f"starter's tests: {result.testsRun} ran, {len(asked)} commands went to the core")
+    for name in sorted(unasked):
+        print(f"  says nothing about the core, because it calls source.py's functions: {name}")
     for name in sorted(failed & set(DIFFERENT)):
         print(f"  differs on purpose: {' '.join(name).strip()}: {DIFFERENT[name]}")
     wrong = [f"fails: {name}" for name in sorted(failed - set(DIFFERENT))]

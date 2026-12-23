@@ -79,10 +79,32 @@ struct File {
     publisher_sha512: Option<String>,
 }
 
+/// A place where an absent article could still be.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Spot {
+    /// In the edition's own file.
+    Bytes(usize, usize),
+    /// The whole of a file that belongs to no edition.
+    File(String),
+}
+
+pub fn named_spots(spots: &[&Spot]) -> String {
+    let (mut named, mut files) = (Vec::new(), Vec::new());
+    for spot in spots {
+        match spot {
+            Spot::Bytes(start, end) if named.is_empty() => {
+                named.push(format!("bytes {start} to {end}"));
+            }
+            Spot::Bytes(start, end) => named.push(format!("{start} to {end}")),
+            Spot::File(path) => files.push(format!("the whole file {path}")),
+        }
+    }
+    named.extend(files);
+    named.join(", ")
+}
+
 pub struct Mention {
-    /// Another file in `inputs/`, or `None` for the edition's own.
-    pub file: Option<String>,
-    pub at: (usize, usize),
+    pub at: Spot,
     pub sha256: String,
     pub reason: String,
 }
@@ -300,26 +322,22 @@ fn load_work(stated: &Value) -> Result<Work, String> {
 }
 
 fn load_mention(stated: &Value) -> Option<Mention> {
-    let file = match stated.get("file") {
-        None => None,
-        Some(file) => Some(file.text()?.to_string()),
-    };
-    let whole = stated.object()?.len() == 3 + usize::from(file.is_some());
-    let [start, end] = stated.get("at")?.array()? else {
-        return None;
-    };
-    let (start, end) = (start.offset()?, end.offset()?);
     let text = |key| {
         let text = stated.get(key)?.text()?;
         (!text.trim().is_empty()).then(|| text.to_string())
     };
+    let at = match stated.get("at") {
+        None => Spot::File(text("file")?),
+        Some(at) => {
+            let [start, end] = at.array()? else {
+                return None;
+            };
+            let (start, end) = (start.offset()?, end.offset()?);
+            (start < end).then_some(Spot::Bytes(start, end))?
+        }
+    };
     let (sha256, reason) = (text("sha256")?, text("reason")?);
-    (whole && start < end).then_some(Mention {
-        file,
-        at: (start, end),
-        sha256,
-        reason,
-    })
+    (stated.object()?.len() == 3).then_some(Mention { at, sha256, reason })
 }
 
 fn load_absent(stated: &Value) -> Option<Absent> {
@@ -364,7 +382,8 @@ fn load_outline(stated: &Value, place: &str) -> Result<Outline, String> {
         every.push(load_absent(stated).ok_or(format!(
             "{place}: entry {number} in 'absent' isn't {{\"article\": \"7\", \"paragraph\": null}} or \
              {{\"article\": \"7\", \"paragraph\": \"1\"}}, with or without 'mentions': \
-             [{{\"at\": [120, 164], \"sha256\": \"...\", \"reason\": \"...\"}}]"
+             [{{\"at\": [120, 164], \"sha256\": \"...\", \"reason\": \"...\"}}], \
+             or \"file\": \"inputs/...\" instead of \"at\""
         ))?);
     }
     Ok(Outline {
@@ -1186,10 +1205,9 @@ impl Source {
             };
             lines.push(format!("ok\t{}\t{vouched}\t{named}", file.path));
         }
-        for (path, data) in self.loose()? {
+        for (path, _) in self.loose()? {
             lines.push(format!(
-                "in no edition\t{path}\tany article could be in it, so each absence needs a mention of bytes 0 to {}",
-                data.len()
+                "in no edition\t{path}\tany article could be in it, so each absence needs a mention of the whole file"
             ));
         }
         Ok(lines)
@@ -1222,18 +1240,11 @@ impl Source {
                     ));
                 }
                 if !absent.mentions.is_empty() {
-                    let places = absent.mentions.iter().map(|m| {
-                        let file = m
-                            .file
-                            .as_ref()
-                            .map_or(String::new(), |file| format!(" of {file}"));
-                        format!("{} to {}{file}", m.at.0, m.at.1)
-                    });
-                    let places: Vec<String> = places.collect();
+                    let spots: Vec<&Spot> = absent.mentions.iter().map(|m| &m.at).collect();
                     lines.push(format!(
-                        "absence rests on your reasons\t{name}\tentry {} in 'absent', bytes {}",
+                        "absence rests on your reasons\t{name}\tentry {} in 'absent', {}",
                         this + 1,
-                        places.join(", ")
+                        named_spots(&spots)
                     ));
                 }
             }
@@ -1422,4 +1433,123 @@ fn text_lines(data: &[u8]) -> Vec<Value> {
         .map(str::trim)
         .filter(|line| !line.is_empty());
     lines.map(Value::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moment(text: &str) -> Instant {
+        instant(text).unwrap()
+    }
+
+    fn days(from: &str, until: Option<&str>) -> Period {
+        Period {
+            from: from.into(),
+            until: until.map(str::to_string),
+        }
+    }
+
+    /// A law whose editions are in force from 2030, each shown on its own days.
+    fn law(
+        generated_at: &str,
+        shown: &[Period],
+        live_from: Option<&str>,
+        registered: &str,
+    ) -> Work {
+        let editions = (1..).zip(shown).map(|(number, shown)| Edition {
+            label: number.to_string(),
+            in_force: days("2030-01-01", None),
+            shown: days(&shown.from, shown.until.as_deref()),
+            registered_at: moment(registered),
+            file: None,
+            withdrawn: false,
+            removed: false,
+        });
+        Work {
+            id: "ANY".into(),
+            list: "list.xml".into(),
+            generated_at: moment(generated_at),
+            coverage: days("2030-01-01", None),
+            live_from: live_from.map(moment),
+            editions: editions.collect(),
+        }
+    }
+
+    fn choose(work: &Work, as_known_on: Option<&str>) -> String {
+        match Source::choose_edition(work, "2030-06-01", as_known_on) {
+            Ok(Ok(edition)) => edition.label.clone(),
+            Ok(Err(outcome)) => outcome.into(),
+            Err(problem) => problem,
+        }
+    }
+
+    #[test]
+    fn the_day_an_edition_was_shown_picks_it_and_two_are_never_chosen_between() {
+        let old = "2020-01-01T00:00:00+00:00";
+        let generated = "2031-06-01T12:00:00+00:00";
+        let replaced = [
+            days("2020-01-01", Some("2031-03-31")),
+            days("2031-04-01", None),
+        ];
+        let work = law(generated, &replaced, None, old);
+        assert_eq!(choose(&work, Some("2031-03-31")), "1");
+        assert_eq!(choose(&work, Some("2031-04-01")), "2");
+        assert_eq!(choose(&work, None), "2");
+        assert_eq!(choose(&work, Some("2019-12-31")), "not_shown");
+        assert_eq!(choose(&work, Some("2031-06-01")), "outside_knowledge");
+        assert!(
+            choose(&work, Some("1995-12-31")).contains("the first day the Engine can ask about")
+        );
+
+        // As in CELLAR, where no consolidation states an end.
+        let open = law(
+            generated,
+            &[days("2020-01-01", None), days("2020-01-01", None)],
+            None,
+            old,
+        );
+        let refused = choose(&open, None);
+        assert!(
+            refused.starts_with("2 editions of ANY in force on 2030-06-01"),
+            "{refused}"
+        );
+        assert!(refused.ends_with("1, 2"), "{refused}");
+    }
+
+    #[test]
+    fn days_end_on_amsterdam_time_to_the_nanosecond() {
+        let old = "2020-01-01T00:00:00+00:00";
+        for (day, end) in [
+            ("2031-01-15", "2031-01-15T22:59:59.99999999"),
+            ("2031-03-30", "2031-03-30T21:59:59.99999999"),
+            ("2031-10-26", "2031-10-26T22:59:59.99999999"),
+        ] {
+            let shown = [days("2020-01-01", None)];
+            let at = |digit: &str| law(&format!("{end}{digit}+00:00"), &shown, None, old);
+            assert_eq!(choose(&at("9"), Some(day)), "1", "{day}");
+            assert_eq!(choose(&at("8"), Some(day)), "outside_knowledge", "{day}");
+        }
+    }
+
+    #[test]
+    fn registration_counts_from_the_moment_the_register_was_live() {
+        let [before, cut_off, after] = ["1", "10000001", "1000001"]
+            .map(|digits| format!("2031-06-15T10:00:00.{digits}+00:00"));
+        for (live_from, registered, outcome) in [
+            (&before, &before, "1"),
+            (&before, &cut_off, "1"),
+            (&before, &after, "not_confirmed"),
+            (&cut_off, &after, "not_confirmed"),
+            (&after, &after, "1"),
+        ] {
+            let work = law(
+                &cut_off,
+                &[days("2020-01-01", None)],
+                Some(live_from),
+                registered,
+            );
+            assert_eq!(choose(&work, None), outcome, "{live_from} {registered}");
+        }
+    }
 }

@@ -185,7 +185,9 @@ impl Tide {
         let built = Built {
             problem,
             lines: if clean {
-                source.absences().unwrap().join("\n")
+                [source.describe().unwrap(), source.absences().unwrap()]
+                    .concat()
+                    .join("\n")
             } else {
                 String::new()
             },
@@ -335,6 +337,10 @@ fn a_package_needs_a_second_reading_that_agrees_on_every_place() {
     for (name, change) in changes {
         let built = Tide::default().build_with(Some(Box::new(change)));
         assert_ne!(built.problem, "", "{name}");
+        // A CI log can be public.
+        for law in ["Dry.", "Wet.", "An <i>old</i>"] {
+            assert!(!built.problem.contains(law), "{name}: {}", built.problem);
+        }
         assert_eq!(
             (built.outcome.as_str(), built.absent().as_str()),
             ("refused", "no package"),
@@ -422,6 +428,48 @@ fn a_paragraph_is_absent_only_when_no_label_can_stand_for_it() {
         ("iii", "3", "not_indexed"),
         ("ii", "2", "not_indexed"),
         ("IV", "4", "not_indexed"),
+        ("1(a)", "3", "absent_in_edition"),
+        ("1 (a)", "3", "absent_in_edition"),
+        ("1. a", "3", "absent_in_edition"),
+        ("(1)(a)", "3", "absent_in_edition"),
+        ("2bis", "3", "absent_in_edition"),
+        ("2 bis", "3", "absent_in_edition"),
+        ("2\u{b0}", "3", "absent_in_edition"),
+        ("\u{a7} 2", "3", "absent_in_edition"),
+        ("1.1a", "3", "absent_in_edition"),
+        ("(2)(3)", "3", "not_indexed"),
+        ("2)(3", "3", "not_indexed"),
+        ("2 3", "3", "not_indexed"),
+        ("2 bis 3", "3", "not_indexed"),
+        ("2(a)-4(b)", "3", "not_indexed"),
+        ("1.2-1.4", "3", "not_indexed"),
+        ("\u{a7}\u{a7} 2", "3", "not_indexed"),
+        ("-4", "3", "not_indexed"),
+        ("2 onwards", "3", "not_indexed"),
+        ("2 (or 3)", "3", "not_indexed"),
+        ("2 or", "3", "not_indexed"),
+        ("three", "3", "not_indexed"),
+        ("a-c", "3", "not_indexed"),
+        ("2..4", "3", "not_indexed"),
+        ("2t4", "3", "not_indexed"),
+        ("2ss", "3", "not_indexed"),
+        ("2vlg", "3", "not_indexed"),
+        ("2 e.a.", "3", "not_indexed"),
+        ("2 f.f.", "3", "not_indexed"),
+        ("\u{663}", "3", "not_indexed"),
+        // The same number in another spelling, or only a piece of it.
+        ("3\u{b0}", "3", "not_indexed"),
+        ("3rd", "3", "not_indexed"),
+        ("3de", "3", "not_indexed"),
+        ("3e", "3", "not_indexed"),
+        ("3(a)", "3", "not_indexed"),
+        ("3.1", "3", "not_indexed"),
+        ("3 (a)", "3a", "not_indexed"),
+        ("3.a", "3a", "not_indexed"),
+        ("3a", "3", "absent_in_edition"),
+        ("3 bis", "3", "absent_in_edition"),
+        ("3(b)", "3(a)", "absent_in_edition"),
+        ("3.1", "3.2", "absent_in_edition"),
     ] {
         let absent = ("1", Some(asked));
         let built = Tide {
@@ -441,5 +489,146 @@ fn a_paragraph_is_absent_only_when_no_label_can_stand_for_it() {
             (outcome, listed),
             "{label}, asked {asked}"
         );
+    }
+}
+
+#[test]
+fn an_article_is_absent_only_when_no_label_can_stand_for_it() {
+    for (labels, asked, outcome) in [
+        (&["8 bis"][..], "7", "absent_in_edition"),
+        (&["7bis"], "7", "absent_in_edition"),
+        (&["7f"], "7", "absent_in_edition"),
+        (&["8 A."], "7", "absent_in_edition"),
+        // The tag itself says 7.
+        (&["7 bis"], "7", "not_indexed"),
+        (&["8."], "7", "absent_in_edition"),
+        (&["(8)"], "7", "absent_in_edition"),
+        (&["8 A"], "7", "absent_in_edition"),
+        (&["-9"], "7", "not_indexed"),
+        (&["5 onwards"], "7", "not_indexed"),
+        (&["5 bis 9"], "7", "not_indexed"),
+        (&["(5)-(9)"], "7", "not_indexed"),
+        (&["Final article"], "7", "not_indexed"),
+        // The file's own numbering says whether ff is a pair of letters or 'and following'.
+        (&["5ff"], "7", "not_indexed"),
+        (&["5ee", "5ff"], "7", "absent_in_edition"),
+        (&["5fe", "5ff"], "7", "absent_in_edition"),
+        (&["5ee", "5ff", "5gg"], "7", "absent_in_edition"),
+        (&["5ff", "5gg"], "7", "not_indexed"),
+        (&["5ee", "6", "5ff"], "7", "not_indexed"),
+        (&["4ee", "5ff"], "7", "not_indexed"),
+        (&["5dd", "5ff"], "7", "not_indexed"),
+        (&["5ee", "5 ff."], "7", "not_indexed"),
+        (&["5ee", "5ff."], "7", "not_indexed"),
+        (&["5ee", "5 ff"], "7", "not_indexed"),
+        (&["5ss"], "7", "not_indexed"),
+        (&["5vlg"], "7", "not_indexed"),
+        (&["5aff"], "7", "not_indexed"),
+        (&["5fff"], "7", "not_indexed"),
+        (&["5eee", "5fff"], "7", "absent_in_edition"),
+        (&["5rr", "5ss"], "7", "absent_in_edition"),
+        (&["5eu", "5ev"], "7", "absent_in_edition"),
+        (&["5ev"], "7", "not_indexed"),
+    ] {
+        let articles = labels.iter().map(|label| {
+            format!("<article number='{label}'><title>Article {label}</title><para number='1'>Lapsed.</para></article>")
+        });
+        let conf = CONF.replace("title in act", "title in act article");
+        let law =
+            "<act id='TIDE' edition='A'><article number='1'><para number='1'>Dry.</para></article>";
+        let law = format!("{law}{}</act>", articles.collect::<String>());
+        let built = Tide {
+            law,
+            conf,
+            absent: (asked, None),
+            ..Tide::default()
+        }
+        .build();
+        assert_eq!(built.problem, "", "{labels:?}");
+        assert_eq!(built.outcome, outcome, "{labels:?}, asked {asked}");
+        assert_eq!(
+            built.absent() == "[]",
+            outcome == "not_indexed",
+            "{labels:?}"
+        );
+    }
+}
+
+#[test]
+fn a_heading_elsewhere_with_ff_stays_open_beside_an_article_that_ends_in_ff() {
+    let law = |title: &str| {
+        format!(
+            "<act id='TIDE' edition='A'><title>{title}</title><article number='1'><para number='1'>Dry.</para></article>\
+             <article number='5ee'><para number='1'>a</para></article><article number='5ff'><para number='1'>b</para></article></act>"
+        )
+    };
+    for (title, outcome) in [
+        ("Tides", "absent_in_edition"),
+        ("Articles 5ff", "not_indexed"),
+        ("Articles 5 ff.", "not_indexed"),
+    ] {
+        let built = Tide {
+            law: law(title),
+            ..Tide::default()
+        }
+        .build();
+        assert_eq!(
+            (built.problem.as_str(), built.outcome.as_str()),
+            ("", outcome),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn a_file_of_no_edition_needs_one_mention_of_the_whole_file() {
+    let annex = "<annex>Article seven. Seals.</annex>";
+    let digest = sha256(annex.as_bytes());
+    let none = "0".repeat(64);
+    let reason = "the annex only tells where seals sleep";
+    let whole =
+        format!(r#"{{"file": "inputs/annex.xml", "sha256": "{digest}", "reason": "{reason}"}}"#);
+    for (name, mentions, outcome) in [
+        ("none", String::new(), "not_indexed"),
+        ("the whole file", whole.clone(), "absent_in_edition"),
+        (
+            "another digest",
+            whole.replace(&digest, &none),
+            "not_indexed",
+        ),
+        (
+            "another file",
+            whole.replace("annex.xml", "A.xml"),
+            "not_indexed",
+        ),
+        (
+            "the file twice",
+            format!("{whole}, {}", whole.replace("only", "just")),
+            "not_indexed",
+        ),
+        (
+            "bytes of a file",
+            whole.replace(r#""sha256""#, r#""at": [0, 5], "sha256""#),
+            "refused",
+        ),
+        (
+            "an empty path",
+            whole.replace("inputs/annex.xml", " "),
+            "refused",
+        ),
+    ] {
+        let built = Tide {
+            law: format!(
+                "<act id='TIDE' edition='A'><title>Tides</title>{}</act>",
+                ARTICLES.replace("<p>An <i>old</i> tide.</p>", "<para number='1'>Old.</para>")
+            ),
+            loose: Some(annex),
+            mentions: format!(r#", "mentions": [{mentions}]"#),
+            ..Tide::default()
+        }
+        .build();
+        let asks = built.lines.contains("needs a mention of the whole file");
+        assert_eq!(asks, outcome != "refused", "{name}");
+        assert_eq!(built.outcome, outcome, "{name}");
     }
 }

@@ -5,37 +5,50 @@ use crate::conf::looks_like;
 use crate::digest::sha256;
 use crate::json::Value;
 use crate::scan::Part;
-use crate::source::{Absent, Finding, labels_json};
+use crate::source::{Absent, Finding, Mention, Spot, labels_json, named_spots};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type Place = (usize, usize);
 
 /// Words and marks that make one number out of two: 5-9 and 5 to 9 hold 7 as well.
-const RANGES: [&str; 19] = [
-    "-",
-    "\u{2010}",
-    "\u{2011}",
-    "\u{2012}",
-    "\u{2013}",
-    "\u{2014}",
-    "\u{2212}",
+const RANGES: [&str; 21] = [
     "/",
+    "~",
+    "a",
+    "al",
     "..",
     "...",
     "\u{2026}",
     "to",
+    "up to",
+    "up to and including",
     "through",
+    "through to",
     "until",
+    "till",
     "tot",
     "tot en met",
     "t/m",
+    "t.e.m",
+    "au",
     "bis",
     "\u{e0}",
 ];
 
 /// What makes a number stand for the ones after it too, such as in 5 ff.
-const ONWARDS: [&str; 17] = [
+const ONWARDS: [&str; 28] = [
+    "+",
+    "et s",
+    "en hoger",
+    "and further",
+    "or later",
     "ff",
+    "f.f",
+    "ss",
+    "vlg",
+    "vlgg",
+    "e.a",
+    "and up",
     "e.v",
     "ev",
     "e. v",
@@ -55,6 +68,22 @@ const ONWARDS: [&str; 17] = [
 ];
 const DASHES: [char; 7] = [
     '-', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+];
+/// Words that belong to the number before them, as in 7 bis.
+const LATIN: [&str; 10] = [
+    "bis",
+    "ter",
+    "quater",
+    "quinquies",
+    "sexies",
+    "septies",
+    "octies",
+    "novies",
+    "nonies",
+    "decies",
+];
+const ORDINALS: [&str; 10] = [
+    "e", "de", "ste", "er", "re", "\u{e8}re", "st", "nd", "rd", "th",
 ];
 
 /// The parts in the order of the file, refused when they contradict each other.
@@ -250,57 +279,100 @@ fn referred(text: &str) -> String {
     out
 }
 
-/// Whether the text holds a range of numbers around the one this label starts with.
-fn holds_range(text: &str, label: &str) -> bool {
-    let number = |digits: &str| digits.parse::<u64>().ok();
-    let Some(wanted) = leading(label) else {
+/// Whether a label or title goes from one number to another with this between the two.
+fn joins(between: &str) -> bool {
+    let words: Vec<&str> = between.split_whitespace().collect();
+    let words = words.join(" ");
+    let bare = words.trim_matches([' ', '.', '(', ')', '[', ']']);
+    let dashes = !bare.is_empty() && bare.chars().all(|c| c == ' ' || DASHES.contains(&c));
+    dashes || RANGES.contains(&&words[..]) || RANGES.contains(&bare)
+}
+
+/// Without the letters that belong to the number before it, such as in 5a-9, 5aa ff. and 5 bis-9.
+fn after_letters(after: &str) -> Option<&str> {
+    let said = after.trim_start();
+    let end = said.find(|c: char| !c.is_alphabetic());
+    let (word, rest) = said.split_at(end.unwrap_or(said.len()));
+    let most = if said.len() == after.len() { 3 } else { 1 };
+    let belongs = (1..=most).contains(&word.chars().count()) || LATIN.contains(&word);
+    belongs.then_some(rest)
+}
+
+/// The text without its tags, so that a range is found across them.
+fn untagged(text: &str) -> String {
+    let mut inside = false;
+    let kept = text.chars().filter_map(|c| {
+        let was = inside;
+        inside = c == '<' || inside && c != '>';
+        match (was, inside) {
+            (false, false) => Some(c),
+            (true, false) => Some(' '),
+            _ => None,
+        }
+    });
+    kept.collect()
+}
+
+/// Whether the text holds a range of numbers around the one this label starts with. `own` is as in
+/// `open_ranges`.
+fn holds_range(text: &str, label: &str, own: Option<&str>) -> bool {
+    let Some((wanted, _)) = number(&spelled(label)) else {
         return false;
     };
-    if open_ranges(text).iter().any(|low| *low <= wanted) {
+    if open_ranges(text, own).iter().any(|low| *low <= wanted) {
         return true;
     }
-    let mut before: Option<(u64, usize)> = None;
+    let mut before: Option<(Vec<u64>, usize)> = None;
     let mut at = 0;
-    while let Some(start) = text[at..]
-        .find(|c: char| c.is_ascii_digit())
-        .map(|n| at + n)
-    {
-        let rest = &text[start..];
-        let length = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let this = number(&rest[..length]);
-        if let (Some((low, end)), Some(high)) = (before, this) {
-            // A letter may follow the first number, as in 5a-9.
-            let between = text[end..start].trim();
-            let mut without = between.chars();
-            let lettered = without.next().is_some_and(char::is_alphabetic);
-            let joins = |between: &str| RANGES.contains(&between.trim());
-            let joined = joins(between) || lettered && joins(without.as_str());
-            if joined && (low..=high).contains(&wanted) {
-                return true;
-            }
-        }
+    while let Some(start) = text[at..].find(|c: char| c.is_ascii_digit()) {
+        let start = at + start;
+        let Some((high, length)) = number(&text[start..]) else {
+            break;
+        };
         at = start + length;
-        before = this.map(|this| (this, at));
+        let low = match before.take() {
+            None => high,
+            // 5(2)-9 runs from 5.
+            Some((low, end)) if text[end..start] == *"(" => low,
+            Some((low, end)) => {
+                let between = &text[end..start];
+                let joined = joins(between) || after_letters(between).is_some_and(joins);
+                // 2-4 holds 3:10 as well.
+                let whole = &wanted[..wanted.len().min(high.len())];
+                if joined && low <= wanted && *whole <= high[..] {
+                    return true;
+                }
+                high
+            }
+        };
+        before = Some((low, at));
     }
     false
 }
 
 /// Whether what follows a number, in lower case, leaves open where its range ends.
 fn runs_on(after: &str) -> bool {
-    // A letter may belong to the number, as in 5a ff.
-    let mut without = after.chars();
-    let lettered = without.next().is_some_and(char::is_alphabetic);
-    if lettered && without.as_str().starts_with([' ', '-', '\u{a0}']) && runs_on(without.as_str()) {
+    if after_letters(after).is_some_and(|rest| !rest.is_empty() && runs_on(rest)) {
         return true;
     }
+    // 5aff can be 5a ff.
+    let mut without = after.chars();
+    let lettered = without.next().is_some_and(char::is_alphabetic);
+    let joined = without.as_str().strip_prefix("ff");
+    if lettered && joined.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)) {
+        return true;
+    }
+    let after = after.trim_start_matches([')', ']']);
     let rest = after.trim_start();
     let spaced = rest.len() < after.len();
     let ends = |rest: &str| !rest.starts_with(char::is_alphanumeric);
-    let digit = |rest: &str| rest.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    let digit = |rest: &str| {
+        let next = rest.trim_start_matches(|c: char| c.is_whitespace() || "([".contains(c));
+        next.starts_with(|c: char| c.is_ascii_digit())
+    };
     if let Some(next) = rest.strip_prefix(DASHES) {
         // `5 - Boats` is a number and its title.
+        let next = next.trim_start_matches(DASHES);
         let closed = next.trim_start().is_empty() || next.trim_start().starts_with('<');
         return closed || !spaced && ends(next) && !digit(next);
     }
@@ -314,31 +386,45 @@ fn runs_on(after: &str) -> bool {
             .any(|word| rest.strip_prefix(word).is_some_and(ends))
 }
 
-/// The numbers in the text that stand for the ones after them too.
-fn open_ranges(text: &str) -> Vec<u64> {
+/// The numbers in the text that stand for the ones after them too. `own` is a label such as 77ff
+/// that the file's numbering shows to be one number.
+fn open_ranges(text: &str, own: Option<&str>) -> Vec<Vec<u64>> {
     let text = referred(text).to_lowercase();
     let mut found = Vec::new();
     let mut rest = text.as_str();
     while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
         let digits = &rest[start..];
-        let length = digits
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(digits.len());
+        let Some((low, length)) = number(digits) else {
+            break;
+        };
         rest = &digits[length..];
-        if runs_on(rest) {
-            found.push(digits[..length].parse().unwrap_or(0));
+        let after = own.and_then(|own| digits.strip_prefix(own));
+        let is_own = after
+            .is_some_and(|after| !after.starts_with(|c: char| c == '.' || c.is_alphanumeric()));
+        if !is_own && runs_on(rest) {
+            found.push(low);
         }
     }
     found
 }
 
-/// The number at the start of a label.
-fn leading(label: &str) -> Option<u64> {
-    let said = spelled(label);
-    let end = said
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(said.len());
-    said[..end].parse().ok()
+/// The number the text starts with, such as 5, or 3:10 as 3 and 10, and its length.
+fn number(text: &str) -> Option<(Vec<u64>, usize)> {
+    let (mut parts, mut at) = (Vec::new(), 0);
+    loop {
+        let digits = text[at..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            break;
+        }
+        parts.push(text[at..at + digits].parse().unwrap_or(0));
+        at += digits;
+        let more = text[at..].strip_prefix([':', '.']);
+        if !more.is_some_and(|more| more.starts_with(|c: char| c.is_ascii_digit())) {
+            break;
+        }
+        at += 1;
+    }
+    (!parts.is_empty()).then_some((parts, at))
 }
 
 /// What a label says as a Roman numeral, such as 2 for ii.
@@ -363,10 +449,10 @@ fn roman(label: &str) -> Option<u64> {
 
 /// Whether the text holds this number, alone or in a range, whatever its capitals, leading zeros
 /// and the space before a letter.
-fn holds_number(text: &[u8], label: &str) -> bool {
+fn holds_number(text: &[u8], label: &str, own: Option<&str>) -> bool {
     // As text, because bytes have no upper and lower case outside ASCII.
     let text = referred(&String::from_utf8_lossy(text)).to_lowercase();
-    if holds_range(&text, label) {
+    if holds_range(&text, label, own) || holds_range(&untagged(&text), label, own) {
         return true;
     }
     let text: Vec<char> = text.chars().collect();
@@ -398,25 +484,107 @@ fn holds_number(text: &[u8], label: &str) -> bool {
     })
 }
 
-/// Whether a paragraph's label is one number or letter. `1 and 2`, `1-3` and `2 ff.` are more, and
-/// so is a number with a word this doesn't know: `2a`, `2 a` and `2aa` are the longest it takes.
-fn is_single(label: &str) -> bool {
-    if !open_ranges(label).is_empty() {
-        return false;
+/// The numbers and letters of a paragraph's label when it's one paragraph: `2`, `2a`, `1.2`,
+/// `1 (a)` or `2 bis`. `None` for `1 and 2`, `1-3`, `(2)(3)` and `2 ff.`, and for a number with a
+/// word this doesn't know.
+fn single(label: &str) -> Option<Vec<String>> {
+    if !open_ranges(label, None).is_empty() {
+        return None;
     }
-    let added = label.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let added = &added[added.trim_end_matches(char::is_alphabetic).len()..];
-    let numbered = label.contains(|c: char| c.is_numeric());
-    let spaced = label.contains(&format!(" {added}"));
-    if numbered && added.chars().count() > if spaced { 1 } else { 2 } {
-        return false;
+    let lower = label.trim().to_lowercase();
+    let said = lower.strip_prefix('\u{a7}').unwrap_or(&lower);
+    let mut rest = said
+        .trim_end_matches(['\u{b0}', '\u{ba}'])
+        .trim_matches([' ', '.', ':', '(', ')', '[', ']']);
+    let mut words: Vec<String> = Vec::new();
+    let mut before: Option<bool> = None;
+    while !rest.is_empty() {
+        let at = rest.find(char::is_alphanumeric).unwrap_or(rest.len());
+        let (between, next) = rest.split_at(at);
+        let numeric = next.starts_with(|c: char| c.is_ascii_digit());
+        let ends = |c: char| c.is_ascii_digit() != numeric || !numeric && !c.is_alphabetic();
+        let (word, after) = next.split_at(next.find(ends).unwrap_or(next.len()));
+        let short = |most: usize| word.chars().count() <= most || LATIN.contains(&word);
+        let fits = match (before, numeric) {
+            (None, _) if !between.is_empty() => false,
+            (None, true) => true,
+            (None, false) => (1..3).contains(&word.chars().count()),
+            (Some(true), true) => matches!(between, "." | ":"),
+            (Some(true), false) if between.is_empty() => short(2),
+            (Some(true), false) => between.chars().all(|c| " .()".contains(c)) && short(1),
+            // 2t4 can be 2 to 4.
+            (Some(false), true) => between == "." || between.is_empty() && words.len() == 1,
+            (Some(false), false) => false,
+        };
+        if !fits {
+            return None;
+        }
+        words.push(match numeric {
+            true => word.trim_start_matches('0').to_string(),
+            false => word.to_string(),
+        });
+        (before, rest) = (Some(numeric), after);
     }
-    let one = |c: char| c.is_alphanumeric() || matches!(c, '.' | ':');
-    let said = spelled(label);
-    said.chars().all(one)
-        && said
-            .chars()
-            .any(|c| c.is_numeric() || said.chars().count() < 3 && c.is_alphabetic())
+    (!words.is_empty()).then_some(words)
+}
+
+/// Whether the paragraph with this label can be, or hold, the one that is asked for.
+fn can_hold(label: &str, asked: &str) -> bool {
+    let said = |label: &str| match number(&spelled(label)) {
+        Some((number, _)) => Some(number),
+        None => roman(label).map(|number| vec![number]),
+    };
+    if roman(label).or(roman(asked)).is_some() && said(label) == said(asked) {
+        return true;
+    }
+    let (Some(theirs), Some(ours)) = (single(label), single(asked)) else {
+        return true;
+    };
+    // 3a isn't in 3, but 3(a) is, and 3e, 3de and 3rd can be 3 itself.
+    let own_letter = matches!(&theirs[..], [_, letters]
+        if ours.len() == 1 && letters.chars().all(char::is_alphabetic)
+            && spelled(label) == theirs.concat() && !ORDINALS.contains(&letters.as_str()));
+    theirs.starts_with(&ours) && !own_letter
+}
+
+/// Whether an article's label is one number in this register, as `shapes` write it or in another
+/// spelling, such as `(8)` or `8 bis`.
+fn is_article(label: &str, shapes: &[String]) -> bool {
+    let fits = |label: &str| shapes.iter().any(|shape| looks_like(label, shape));
+    let bare = label.trim_matches([' ', '.', '(', ')', '[', ']']);
+    let words = bare.split_whitespace().skip(1).map(str::to_lowercase);
+    let mut unknown = words.filter(|w| w.chars().count() > 1 && !LATIN.contains(&w.as_str()));
+    let whole = !bare.starts_with(DASHES) && !bare.ends_with(DASHES);
+    fits(label) || whole && unknown.next().is_none() && fits(&spelled(label))
+}
+
+/// Whether `label` is what comes after `before` when letters count on: 77ff after 77ee or 77fe.
+fn counts_on(before: &str, label: &str) -> bool {
+    let split = |label: &str| {
+        let number = label.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        (number.to_string(), label[number.len()..].to_string())
+    };
+    let ((earlier, letters), (number, wanted)) = (split(before), split(label));
+    let next = |c: char| char::from_u32(c as u32 + 1).unwrap_or(c);
+    let mut last = letters.clone();
+    let raised = last.pop().map(|c| format!("{last}{}", next(c)));
+    let doubled: String = letters.chars().map(next).collect();
+    let same = letters.chars().all(|c| letters.starts_with(c));
+    let numbered = number.ends_with(|c: char| c.is_ascii_digit());
+    earlier == number && numbered && (raised.as_ref() == Some(&wanted) || same && doubled == wanted)
+}
+
+/// The articles whose label ends like 'and following', such as 77ff, but whose number simply counts
+/// on from the article before them in the file.
+fn counted(parts: &[Part]) -> Vec<(Place, &str)> {
+    let articles = parts.iter().filter(|part| part.paragraph.is_none());
+    let articles =
+        articles.filter_map(|part| Some(((part.start, part.end), part.article.as_deref()?)));
+    let articles: Vec<(Place, &str)> = articles.collect();
+    let pairs = articles
+        .windows(2)
+        .filter(|pair| counts_on(pair[0].1, pair[1].1));
+    pairs.map(|pair| pair[1]).collect()
 }
 
 /// Where the article or paragraph could still be: text nobody divided, its number in parts without
@@ -448,12 +616,18 @@ fn places_to_check(
         }
         pieces
     };
+    let counted = counted(parts);
     let numbered = |start: usize, end: usize, read: &[Place], label: &str| {
         let inside = beside
             .iter()
             .copied()
             .filter(|&(s, e)| start <= s && e <= end);
-        let named = inside.filter(|&(s, e)| holds_number(&data[s..e], label));
+        let named = inside.filter(|&(s, e)| {
+            let around = counted
+                .iter()
+                .find(|((from, to), _)| *from <= s && e <= *to);
+            holds_number(&data[s..e], label, around.map(|(_, own)| *own))
+        });
         let named: Vec<Place> = named.collect();
         named
             .into_iter()
@@ -492,22 +666,15 @@ fn places_to_check(
     for (article, paragraph, start, end) in of_units.chain(of_parts) {
         let unclear = match paragraph {
             None => {
-                !shapes.iter().any(|shape| looks_like(article, shape))
-                    || !open_ranges(article).is_empty()
+                let open = !open_ranges(article, None).is_empty();
+                !is_article(article, shapes) || open && !counted.contains(&((start, end), article))
             }
             Some(paragraph) => {
                 let asked = absent
                     .paragraph
                     .as_deref()
                     .filter(|_| spelled(article) == spelled(&absent.article));
-                asked.is_some_and(|asked| {
-                    let (theirs, ours) = (
-                        leading(paragraph).or(roman(paragraph)),
-                        leading(asked).or(roman(asked)),
-                    );
-                    let also_roman = roman(paragraph).or(roman(asked)).is_some() && theirs == ours;
-                    !is_single(paragraph) || also_roman
-                })
+                asked.is_some_and(|asked| can_hold(paragraph, asked))
             }
         };
         if unclear {
@@ -540,9 +707,7 @@ pub fn silent_words(data: &[u8], parts: &[Part]) -> Vec<Place> {
     silent.map(|part| (part.start, part.end)).collect()
 }
 
-type Given<'a> = ((Option<&'a str>, Place), String);
-
-fn given_reasons(absent: &Absent) -> Vec<Given<'_>> {
+fn given_reasons(absent: &Absent) -> Vec<(&Spot, String)> {
     let words = |reason: &str| {
         let words: Vec<String> = reason.split_whitespace().map(str::to_lowercase).collect();
         words.join(" ")
@@ -550,12 +715,7 @@ fn given_reasons(absent: &Absent) -> Vec<Given<'_>> {
     absent
         .mentions
         .iter()
-        .map(|mention| {
-            (
-                (mention.file.as_deref(), mention.at),
-                words(&mention.reason),
-            )
-        })
+        .map(|mention| (&mention.at, words(&mention.reason)))
         .collect()
 }
 
@@ -591,29 +751,18 @@ pub fn unproven(evidence: &Evidence, every_absent: &[Absent], this: usize) -> Op
         return Some("this isn't an article number in this register".into());
     }
     let here = places_to_check(data, units, parts, shapes, absent);
-    let mut places: Vec<(Option<&str>, Place)> = here.into_iter().map(|at| (None, at)).collect();
-    places.extend(
-        loose
-            .iter()
-            .map(|(path, data)| (Some(path.as_str()), (0, data.len()))),
-    );
-    let stated = absent
-        .mentions
-        .iter()
-        .map(|mention| (mention.file.as_deref(), mention.at));
-    let stated: Vec<(Option<&str>, Place)> = stated.collect();
+    let files = loose.iter().map(|(path, _)| Spot::File(path.clone()));
+    let bytes = here.iter().map(|&(start, end)| Spot::Bytes(start, end));
+    // Files first, because only the first five places are named.
+    let places: Vec<Spot> = files.chain(bytes).collect();
+    let stated: Vec<&Spot> = absent.mentions.iter().map(|mention| &mention.at).collect();
     let missing = places.iter().filter(|place| !stated.contains(place));
-    let missing: Vec<String> = missing
-        .map(|(file, (start, end))| {
-            let file = file.map_or(String::new(), |file| format!(" of {file}"));
-            format!("{start} to {end}{file}")
-        })
-        .collect();
+    let missing: Vec<&Spot> = missing.collect();
     if !missing.is_empty() {
         return Some(format!(
-            "nobody accounted for {} place(s) where it could be, such as bytes {}",
+            "nobody accounted for {} place(s) where it could be, such as {}",
             missing.len(),
-            missing[..missing.len().min(5)].join(", ")
+            named_spots(&missing[..missing.len().min(5)])
         ));
     }
     if stated.len() != places.len() {
@@ -622,12 +771,15 @@ pub fn unproven(evidence: &Evidence, every_absent: &[Absent], this: usize) -> Op
                 .into(),
         );
     }
-    let same = |mention: &crate::source::Mention| {
-        let other = loose
-            .iter()
-            .find(|(path, _)| Some(path) == mention.file.as_ref());
-        let data = other.map_or(data, |(_, data)| data);
-        sha256(&data[mention.at.0..mention.at.1]) == mention.sha256
+    let same = |mention: &Mention| {
+        let bytes = match &mention.at {
+            Spot::Bytes(start, end) => Some(&data[*start..*end]),
+            Spot::File(file) => loose
+                .iter()
+                .find(|(path, _)| path == file)
+                .map(|(_, data)| &data[..]),
+        };
+        bytes.is_some_and(|bytes| sha256(bytes) == mention.sha256)
     };
     if !absent.mentions.iter().all(same) {
         return Some("a mention has another SHA-256 than the bytes it points at".into());
@@ -773,9 +925,34 @@ mod tests {
             ("version 1.0 UTF-8", "7", false),
             ("2024-01-01", "7", false),
             ("Article 7&#160;a", "7a", true),
+            ("Artikelen 3:10-3:18", "3:14", true),
+            ("Artikelen 3:10 tot en met 3:18", "3:14a", true),
+            ("Artikelen 3:10 e.v.", "3:14", true),
+            ("Artikelen 3:10-3:18", "3:19", false),
+            ("Artikelen 2:1-2:5", "3:14", false),
+            ("Artikelen 3:10-3:18", "14", false),
+            ("Afdelingen 2-4", "3:14", true),
+            ("Articles 5.-9.", "7", true),
+            ("Articles (5)-(9)", "7", true),
+            ("Articles [5]-[9]", "7", true),
+            ("Articles 5(8)-9", "7", true),
+            ("Articles 5aa-9", "7", true),
+            ("Articles 5bis-9", "7", true),
+            ("Articles 5aa ff.", "7", true),
+            ("Articles 5 -- 9", "7", true),
+            ("Articles 5<?break?>-9", "7", true),
+            ("Articles <b>5</b>-<b>9</b>", "7", true),
+            ("Artikelen 5 tot\n en met 9", "7", true),
+            ("Articles 5 up to and including 9", "7", true),
+            ("Artikelen 5 t.e.m. 9", "7", true),
+            ("Artikelen 5 vlg.", "7", true),
+            ("Articles 5 and up", "7", true),
+            ("Articles 5, 9", "7", false),
+            ("Articles 5(2) and 9", "7", false),
+            ("Section 5.6 - 5.9", "7", false),
         ] {
             assert_eq!(
-                holds_number(text.as_bytes(), label),
+                holds_number(text.as_bytes(), label, None),
                 counts,
                 "{text}, {label}"
             );
@@ -811,5 +988,18 @@ mod tests {
         }
         let fewer: Vec<Part> = parts.iter().filter(|p| p.start != 0).cloned().collect();
         assert_eq!(codes(&units, &fewer, &[]), ["part_of_file_unaccounted"]);
+    }
+
+    #[test]
+    fn text_between_the_parts_inside_a_part_is_unaccounted() {
+        let parts = [(0, 11), (0, 3), (8, 11)].map(|(start, end)| Part {
+            start,
+            end,
+            article: None,
+            paragraph: None,
+            no_law: false,
+        });
+        let found = unaccounted(b"one two  six", &parts);
+        assert_eq!(found, BTreeSet::from([(4, 7), (11, 12)]));
     }
 }
