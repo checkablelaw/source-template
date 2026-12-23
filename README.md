@@ -110,6 +110,8 @@ An entry only counts when nothing is left where the article could still be. Othe
 - for a paragraph, the text of its article outside the paragraphs, so all of an article without paragraphs
 - markup, titles and other parts without law where the number occurs, for an article also inside other articles
 
+The search for a number ignores capitals, leading zeros and a space between a digit and a letter. It misses any other spelling: `7-a` and `7&#160;a` don't count for 7a, and `L. 121-1` doesn't count for L121-1. State an absence in the spelling the file uses.
+
 When you've read a place and the article isn't there, say so in the entry with the exact bytes, their SHA-256 and what they hold instead:
 
 ```json

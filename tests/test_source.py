@@ -386,7 +386,8 @@ class SourceTest(unittest.TestCase):
         proven = [{"article": article_99, "paragraph": None}, {"article": article_98, "paragraph": "1"}]
         proven_before = [a for a in missing if source.unproven(data, units, missing, a) is None]
         missing += [self.accounted_for(data, units, absent) for absent in proven]
-        missing.append({"article": "The annex", "paragraph": None})
+        if not (source.witness and source.witness.ARTICLE.fullmatch("The annex")):
+            missing.append({"article": "The annex", "paragraph": None})
         (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
         yes = "absent_in_edition" if source.second_reading(data) else "not_indexed"
         for article, paragraph, outcome in (
@@ -409,9 +410,11 @@ class SourceTest(unittest.TestCase):
         self.assertEqual((index["complete"], index["absent"]), (False, expected))
 
     def numbers_nobody_uses(self, data, units):
-        """Two article numbers that look like this register's own and aren't in a case or either reading."""
+        """Two article numbers that look like this register's own and that this Source names nowhere."""
         cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
         named = {case["article"] for case in cases} | {unit.article for unit in units}
+        named |= {a["article"] for law in outlines.values() for stated in law.values() for a in stated["absent"]}
         named |= {part.article for part in source.second_reading(data) or [] if part.article}
         used = {source.spelled(article) for article in named}
         numbered = {unit.article for unit in units if re.search("[0-9]", unit.article)}
@@ -602,14 +605,26 @@ class SourceTest(unittest.TestCase):
     def test_a_part_only_the_second_reading_finds_is_counted(self):
         _, _, data, units = self.needs_second_reading()
         self.forget_outlines()
-        skipped = units[0].article
-        self.reader_makes_mistake(f"reading._replace(units=[u for u in reading.units if u.article != {skipped!r}])")
-        result = self.run_source("check-inputs")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        left = {(unit.article, unit.paragraph) for unit in units if unit.article != skipped}
-        again = [part for part in source.second_reading(data) if part.article]
-        count = sum((part.article, part.paragraph) not in left for part in again)
-        self.assertIn(f"read twice, {count} only in the second reading", result.stdout)
+        untouched = (self.copy / "reader.py").read_bytes()
+        labels = [(unit.article, unit.paragraph) for unit in units]
+        again = [(part.article, part.paragraph) for part in source.second_reading(data) if part.article]
+        for name, skipped in (
+            ("an article", [label for label in labels if label[0] == labels[0][0]]),
+            ("a paragraph", [label for label in labels if label[1] is not None][:1]),
+        ):
+            if not skipped:
+                continue
+            with self.subTest(name):
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.reader_makes_mistake(
+                    "reading._replace(units=[u for u in reading.units "
+                    f"if (u.article, u.paragraph) not in {skipped!r}])"
+                )
+                result = self.run_source("check-inputs")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                left = set(labels) - set(skipped)
+                count = sum(label not in left for label in again)
+                self.assertIn(f"read twice, {count} only in the second reading", result.stdout)
 
     # The next tests use an invented file and both readings of it, so they hold for a Source in any format.
 
@@ -658,25 +673,24 @@ class SourceTest(unittest.TestCase):
         again = parts + (LanternPart(*place(data, b"Annex I."), "2"),)
         again_1 = parts + (LanternPart(*place(data, b"Annex I."), "1", "1"),)
         renumbered = [units[0], units[1]._replace(paragraph="2"), units[2]]
-        dotted, dotted_again = (
-            [row._replace(article="1.02") if row.article == "2" else row for row in rows] for rows in (units, parts)
-        )
-        lettered, lettered_again = (
-            [row._replace(article="2a") if row.article == "2" else row for row in rows] for rows in (units, parts)
-        )
+
+        def article_2_becomes(label):
+            return [[r._replace(article=label) if r.article == "2" else r for r in rows] for rows in (units, parts)]
+
         for name, read_once, read_again, absent, finding in (
             ("nothing wrong", units, parts, ("8", None), None),
             ("another article number", [units[0]._replace(article="3"), *units[1:]], parts, None, "unit_differs"),
             ("another paragraph number", renumbered, parts, None, "unit_differs"),
             ("an article read once and found twice", units, again, None, "unit_twice_in_second_reading"),
             ("a paragraph read once and found twice", units, again_1, None, "unit_twice_in_second_reading"),
-            ("1.2 beside 1.02", dotted, dotted_again, ("1.2", None), None),
+            ("1.2 beside 1.02", *article_2_becomes("1.02"), ("1.2", None), None),
+            ("1 2 beside 12", *article_2_becomes("12"), ("1 2", None), None),
             ("an absent article only the second reading has", units[:2], parts, ("2", None), "absent_unit_in"),
             ("an absent paragraph only the second reading has", units[::2], parts, ("1", "1"), "absent_unit_in"),
             ("another spelling of an article", units, parts, ("02.", None), "absent_unit_in"),
             ("another spelling of a paragraph", units, parts, ("1", "(01)"), "absent_unit_in"),
             ("another paragraph of the same article", units, parts, ("1", "2"), None),
-            ("a space before the letter", lettered, lettered_again, ("2 A", None), "absent_unit_in"),
+            ("a space before the letter", *article_2_becomes("2a"), ("2 A", None), "absent_unit_in"),
             ("a number with a letter", units, parts, ("2a", None), None),
             ("a number with a star", units, parts, ("2*", None), None),
         ):
