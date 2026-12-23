@@ -384,6 +384,20 @@ fn an_unknown_status_stays_unknown_and_the_bwb_has_none() {
 }
 
 #[test]
+fn a_comma_between_names_that_take_a_space_is_refused() {
+    for (right, wrong) in [
+        ("second.no_law = title", "second.no_law = title, note"),
+        ("second.no_law = title", "second.skip = quote, note"),
+        ("article = article in act", "article = article in act, part"),
+        ("root = act", "root = act\nskip = quote,note"),
+    ] {
+        let conf = CONF.replacen(right, wrong, 1);
+        let problem = Settings::new(&conf).err().unwrap_or_default();
+        assert!(problem.contains("space"), "{wrong}: {problem}");
+    }
+}
+
+#[test]
 fn a_damaged_file_is_named_and_never_read() {
     let built = Tide {
         damage: true,

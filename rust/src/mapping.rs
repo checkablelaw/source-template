@@ -84,7 +84,7 @@ impl Mapping {
             paragraph,
             path: path.transpose()?,
             repealed: repealed.transpose()?,
-            skip: conf.words("skip"),
+            skip: conf.names("skip")?,
             other: other(conf.take("other"))?,
         }))
     }
@@ -333,6 +333,11 @@ fn first(elements: &[Element], at: usize, values: &[Value]) -> Result<Option<Str
 }
 
 fn place(line: &str) -> Result<Place, String> {
+    if line.contains(',') {
+        return Err(format!(
+            "'{line}' takes a space between parents, not a comma"
+        ));
+    }
     match &line
         .split_whitespace()
         .map(str::to_string)

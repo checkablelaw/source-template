@@ -40,6 +40,15 @@ impl Conf {
         let line = self.take(key).unwrap_or_default();
         line.split_whitespace().map(str::to_string).collect()
     }
+
+    /// Names of elements, with a space between them.
+    pub fn names(&mut self, key: &str) -> Result<Vec<String>, String> {
+        let names = self.words(key);
+        match names.iter().any(|name| name.contains(',')) {
+            true => Err(format!("'{key}' takes a space between names, not a comma")),
+            false => Ok(names),
+        }
+    }
 }
 
 /// Everything `reader.conf` says.
@@ -71,8 +80,8 @@ impl Settings {
                     None => None,
                     Some(name) => Some((name, alternatives(conf.need("second.paragraph.number")?))),
                 },
-                no_law: conf.words("second.no_law"),
-                skip: conf.words("second.skip"),
+                no_law: conf.names("second.no_law")?,
+                skip: conf.names("second.skip")?,
             }),
         };
         let settings = Settings {
