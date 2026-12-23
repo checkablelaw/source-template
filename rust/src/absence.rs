@@ -4,7 +4,7 @@ use crate::Unit;
 use crate::conf::looks_like;
 use crate::digest::sha256;
 use crate::json::Value;
-use crate::scan::Part;
+use crate::scan::{Part, elements};
 use crate::source::{Absent, Finding, Mention, Spot, labels_json, named_spots};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -726,13 +726,21 @@ fn places_to_check(
     places.into_iter().collect()
 }
 
-/// Parts without law that do hold words, such as a title. Whoever called them that has to be right.
+/// Parts without law that do hold words, such as a title, or an element with an attribute. Whoever
+/// called them that has to be right.
 pub fn silent_words(data: &[u8], parts: &[Part]) -> Vec<Place> {
+    let elements = elements(data);
     let words = |part: &&Part| {
         let bytes = &data[part.start..part.end];
+        // In plain text a `<` starts no tag.
+        let Some(elements) = &elements else {
+            return !bytes.trim_ascii().is_empty();
+        };
+        let stated = elements.contains(&(part.start, part.end)) && bytes.contains(&b'=');
         let mut inside = false;
         // The text of a CDATA section stands between a `<` and a `>`.
-        bytes.windows(9).any(|w| w == b"<![CDATA[")
+        stated
+            || bytes.windows(9).any(|w| w == b"<![CDATA[")
             || bytes.iter().any(|b| {
                 inside = *b == b'<' || inside && *b != b'>';
                 !inside && *b != b'>' && !b.is_ascii_whitespace()

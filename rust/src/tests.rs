@@ -1,5 +1,7 @@
 //! An invented Source made on the spot, so these tests hold whatever this repository's own Source is.
 
+use crate::Part;
+use crate::absence::silent_words;
 use crate::command::command;
 use crate::conf::Settings;
 use crate::digest::sha256;
@@ -340,10 +342,37 @@ fn every_place_an_absence_rests_on_is_named_however_many_there_are() {
         assert!(rests.contains("\t8 part(s) with words: bytes "), "{rests}");
         assert!(rests.ends_with(&format!(", {place}")), "{rests}");
     }
-    let empty = "<annex><!-- seals --></annex>";
-    let (rests, place) = line(empty);
-    assert!(rests.contains("\t7 part(s) with words: bytes "), "{rests}");
-    assert!(!rests.contains(&place), "{rests}");
+    for annex in [
+        "<annex text='Article seven: seals sleep here.'/>",
+        "<annex><p text='Article seven: seals sleep here.'></p></annex>",
+    ] {
+        let (rests, place) = line(annex);
+        assert!(rests.ends_with(&format!(", {place}")), "{rests}");
+    }
+    for empty in ["<annex><!-- seals --></annex>", "<annex/>"] {
+        let (rests, place) = line(empty);
+        assert!(rests.contains("\t7 part(s) with words: bytes "), "{rests}");
+        assert!(!rests.contains(&place), "{rests}");
+    }
+
+    // In plain text a `<` starts no tag.
+    for annex in [
+        "< Article seven: seals sleep here.",
+        "<<Article seven: seals sleep here>>",
+        "<Article seven: seals sleep here>",
+    ] {
+        let text = format!("Article 1. Dry.\n{annex}\n");
+        let part = |start, end| Part {
+            start,
+            end,
+            article: None,
+            paragraph: None,
+            no_law: true,
+        };
+        let parts = [part(15, 16), part(16, 16 + annex.len())];
+        let named = silent_words(text.as_bytes(), &parts);
+        assert_eq!(named, [(16, 16 + annex.len())], "{annex}");
+    }
 
     let annexes: String = (1..=6)
         .map(|n| format!("<annex>Seal {n}0.</annex>"))
@@ -1097,9 +1126,11 @@ fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
             let answer = command(&root, &arguments, |_| {});
             let answer = answer.unwrap_or_else(|_| panic!("{arguments:?} refused"));
             let lines = answer.lines().filter(|line| line.contains("as repealed"));
-            let lines =
-                lines.map(|line| line.splitn(3, '\t').take(2).collect::<Vec<_>>().join(" "));
-            lines.collect::<Vec<_>>()
+            let lines = lines.map(|line| line.split("\tcheck").next().unwrap());
+            let lines = lines.map(|line| line.split(". Check").next().unwrap());
+            lines
+                .map(|line| line.replace('\t', " "))
+                .collect::<Vec<_>>()
         };
         let checked = run(&["check-inputs"]);
         assert_eq!(checked, run(&["build-package", package.to_str().unwrap()]));
@@ -1107,7 +1138,8 @@ fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
         checked
     };
     let nothing = |label| format!("nothing is marked as repealed TIDE {label}");
-    let some = |label| format!("marked as repealed TIDE {label}");
+    let some =
+        |label| format!("marked as repealed TIDE {label} 2 of 4 articles and paragraphs: 2, 2(1)");
     assert_eq!(says("EDITION"), [some("yes"), nothing("lapsed")]);
     assert_eq!(says("yes"), [some("yes"), some("lapsed")]);
     assert_eq!(says("no"), [nothing("yes"), nothing("lapsed")]);

@@ -28,7 +28,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    nothing is marked as repealed	EX-LANTERN 2024-01-01	check in the file that this is right, because a misspelt attribute or value gives the same
-   marked as repealed	EX-LANTERN 2025-01-01	1 of 8 articles and paragraphs. Check in the file that no other is repealed, because one with another mark counts as in force
+   marked as repealed	EX-LANTERN 2025-01-01	1 of 8 articles and paragraphs: 2(2). Check in the file that no other is repealed, because one with another mark counts as in force
    days rest on the publisher's word	EX-LANTERN 2025-01-01	in force after 2025-01-01: The register lists every edition and states the last day of each one that has ended. (inputs/PROVENANCE.md, checked on 2026-12-22)
    absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words: bytes 171 to 203
    ```

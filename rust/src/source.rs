@@ -819,7 +819,7 @@ impl Source {
         };
         let value = described.repealed.as_ref().filter(|value| !plain(value));
         let editions = self.repealed()?;
-        let nothing = editions.iter().all(|(_, repealed, _)| *repealed == 0);
+        let nothing = editions.iter().all(|(_, repealed, _)| repealed.is_empty());
         if let Some(value) = value
             && nothing
             && !editions.is_empty()
@@ -833,17 +833,21 @@ impl Source {
         Ok(findings)
     }
 
-    /// Each edition whose file gives a repeal status, with how many articles and paragraphs are
-    /// repealed and how many there are.
-    fn repealed(&self) -> Result<Vec<(String, usize, usize)>, String> {
+    /// Each edition whose file gives a repeal status, with the articles and paragraphs that are
+    /// repealed and how many there are in all.
+    fn repealed(&self) -> Result<Vec<(String, Vec<String>, usize)>, String> {
         let mut editions = Vec::new();
         for (work, edition, file) in self.held() {
             if let Ok(reading) = self.reading(&*self.file(&file.path)?)?
                 && reading.units.iter().any(|unit| unit.repealed.is_some())
             {
                 let repealed = reading.units.iter().filter(|u| u.repealed == Some(true));
+                let repealed = repealed.map(|unit| match &unit.paragraph {
+                    Some(paragraph) => format!("{}({paragraph})", unit.article),
+                    None => unit.article.clone(),
+                });
                 let name = format!("{} {}", work.id, edition.label);
-                editions.push((name, repealed.count(), reading.units.len()));
+                editions.push((name, repealed.collect(), reading.units.len()));
             }
         }
         Ok(editions)
@@ -853,14 +857,15 @@ impl Source {
     /// nothing about the next, because a publisher can change its marks.
     pub fn repeals(&self) -> Result<Vec<String>, String> {
         let editions = self.repealed()?.into_iter();
-        let lines = editions.map(|(name, repealed, all)| match repealed {
+        let lines = editions.map(|(name, repealed, all)| match repealed.len() {
             0 => format!(
                 "nothing is marked as repealed\t{name}\tcheck in the file that this is right, because a misspelt \
                  attribute or value gives the same"
             ),
-            _ => format!(
-                "marked as repealed\t{name}\t{repealed} of {all} articles and paragraphs. Check in the file that no \
-                 other is repealed, because one with another mark counts as in force"
+            count => format!(
+                "marked as repealed\t{name}\t{count} of {all} articles and paragraphs: {}. Check in the file that no \
+                 other is repealed, because one with another mark counts as in force",
+                repealed.join(", ")
             ),
         });
         Ok(lines.collect())

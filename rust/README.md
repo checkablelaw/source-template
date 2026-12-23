@@ -133,15 +133,15 @@ In titles and other parts without law, the core finds the number itself, in any 
 
 It doesn't search the text of an article that has its own number, because an article that mentions another isn't that other. So a sentence like `Articles 5-9 have lapsed` inside article 1 doesn't keep article 7 open. Nor does a reference to an annex whose file isn't in `inputs/`.
 
-No check knows whether a reason in a mention is true, or whether a part you called `no_law` has no law. `check-inputs` and `build-package` therefore print `absence rests on your reasons` and `absence rests on parts without law`, with the bytes of every place to read. In a large law such a line can name hundreds of places.
+No check knows whether a reason in a mention is true, or whether a part you called `no_law` has no law. `check-inputs` and `build-package` therefore print `absence rests on your reasons` and `absence rests on parts without law`, with the bytes of every mention, and of every part without law that holds text or is an element with an attribute. They don't name a comment, or a separate opening tag whose attribute holds text. In a large law, `absence not proven` can name thousands of places in one line.
 
 ## Limits
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
 - The core can't tell a misspelt attribute or value in `repealed` from an edition without repealed articles. `check-inputs` and `build-package` print `nothing is marked as repealed` for each such edition.
-- `repealed` takes one value. An article marked `lapsed` counts as in force when `reader.conf` says `gone`, also when other articles in the edition are marked `gone`. The line `marked as repealed` says how many each edition has, and only the file can tell you whether that's all. A publisher that uses more than one value needs a reader in code.
-- Add a case for a repealed article or paragraph in every edition that has one: `build-package` refuses when the case and the reader differ.
+- `repealed` takes one value. An article marked `lapsed` counts as in force when `reader.conf` says `gone`, also when other articles in the edition are marked `gone`. The line `marked as repealed` names the ones each edition has, and only the file can tell you whether that's all. A paragraph of a repealed article counts as repealed too, so `2, 2(1)` can come from one mark. A publisher that uses more than one value needs a reader in code.
+- Add a case for a repealed article or paragraph in every edition that has one, and for every mark the publisher uses: `build-package` refuses when the case and the reader differ.
 - A value in `repealed` that isn't one plain word, such as `gone, in part`, is refused until an article or paragraph has it. The core can't tell it from a value with a remark behind it.
 - A wrong name in `second.no_law` that does occur in a file isn't refused. With `title annex`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
