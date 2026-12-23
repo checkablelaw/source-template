@@ -16,8 +16,8 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 
    ```text
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
-   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition
-   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition
+   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	states every bound
+   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	states every bound
    ```
 
 2. Look up article 2(1) on a day in 2024.
@@ -51,8 +51,8 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | Outcome | Meaning | Try `lookup EX-LANTERN` with |
 | --- | --- | --- |
 | `found` | The edition has the article | `2 2024-05-01` |
-| `absent_in_edition` | The article isn't in the edition, and `outline.json` accounts for the whole file | `3 2024-05-01` |
-| `not_indexed` | The reader found no such article, but the edition has no outline, so it may have missed it | None in the example |
+| `absent_in_edition` | The article isn't in the edition: you checked the file and wrote that down in `outline.json` | `3 2024-05-01` |
+| `not_indexed` | The reader found no such article, and nobody wrote down that it's absent, so it may still be there | `9 2024-05-01` |
 | `edition_not_held` | The edition is known, but its file isn't here | `3 2022-05-01` |
 | `unsupported_format` | The file is here, and the reader can't read it | `1 2023-05-01` |
 | `ambiguous_in_edition` | More than one article fits | None in the example |
@@ -69,7 +69,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 4. Rewrite `inputs/PROVENANCE.md` for your files. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Replace `reader.py` and `tests/test_reader.py` with a reader for your publisher's formats: `read` for an edition and `read_publisher_list` for the list.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says.
-7. Empty `outline.json` to `{}`, then add an outline for each edition in which you want to prove that an article is absent.
+7. Empty `outline.json` to `{}`. Then add an outline for each edition where you want to state that an article is absent, or want every start and end checked.
 8. Run the check, the tests and `build-package` again, then replace this README.
 
 `source.py` and `tests/test_source.py` stay as they are.
@@ -90,7 +90,19 @@ python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); t = sys.argv[2].enco
 
 The first number is how often the text occurs. When it isn't 1, the command gives the place of the first occurrence only. Give every edition your reader can read at least one `found` case. Include a whole article, a paragraph, a letter outside ASCII and a repealed paragraph when the law has them.
 
-An outline in `outline.json` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number and whether it's repealed. `["2", "1", false]` is article 2(1), and `["2", null, false]` is article 2 as a whole. Anything your reader skips, such as an annex, stays in the outline as text. A lookup that answers `not_indexed` prints the outline your reader makes. Compare it with the publisher's file before you copy it: every article and paragraph has its own row with the right numbers, and no law text is left over. Without an outline, the package marks the edition as incomplete, and nobody can use it to prove that an article is absent.
+An outline in `outline.json` has two required fields.
+
+`lines` is the whole file, line by line, with a row in place of each article and paragraph: its article number, its paragraph number, whether it's repealed, its first byte and the byte after its last one. `["2", "1", false, 420, 486]` is article 2(1), and `["2", null, false, 395, 499]` is article 2 as a whole. A lookup in an edition without an outline that answers `not_indexed` prints the lines your reader makes. Use them to see that every article and paragraph has its own row. Take the numbers from the publisher's file by another route, such as the command above or a second parser: a wrong end that you copy from your reader stays wrong.
+
+`absent` lists the articles and paragraphs that aren't in the edition, or is `[]`:
+
+```json
+"absent": [{"article": "3", "paragraph": null}, {"article": "2", "paragraph": "2"}]
+```
+
+Read the whole file yourself before you add one, annexes included. `check-inputs` refuses an entry that your reader did find, but it can't tell whether your reader missed something. That's why a package never claims to be complete, and why a missing article or paragraph you don't list gives `not_indexed`. An entry covers one question: article 3 as a whole says nothing about article 3(1).
+
+Without an outline, you can't state that an article is absent, and `check-inputs` reports `states bounds only in cases`. It still refuses an article or paragraph that starts or ends with a space or line break, or lies partly in another one. Any other wrong start or end goes unnoticed in an article or paragraph without its own case.
 
 ### The edition a file names
 
@@ -132,7 +144,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 
 There is no command or form to submit a Source. Open an issue in [checkablelaw/.github](https://github.com/checkablelaw/.github/issues) with the address of your repository, the commit to review and the output of `check-inputs` and the tests.
 
-Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case, such as an end one byte too late, can still pass. Someone else has to check your answers against the publisher.
+Passing tests don't make a Source Verified. They show that your files are unchanged and that your reader gives the answers you wrote down. A mistake in an article without a case can still pass when the edition has no outline, or when you copied the mistake into it. Someone else has to check your answers against the publisher.
 
 ## Licence
 

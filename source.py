@@ -101,6 +101,8 @@ def check_inputs(root, facts):
             lists[manifest] = read_publisher_list((root / manifest).read_bytes())
         except Unreadable as error:
             findings.append(("publisher_list_unreadable", f"{manifest}\t{error}"))
+    ids = {(work["work"], edition["edition"]) for work, edition in held_editions(facts)}
+    findings += [("outline_without_held_edition", " ".join(name)) for name in stated_outlines(root) if name not in ids]
     if set(lists) != manifests:
         return findings
     everything = [row for rows in lists.values() for row in rows]
@@ -167,12 +169,35 @@ def check_reading(root, work_id, label, path):
     findings = []
     if (reading.work or work_id, reading.edition or label) != (work_id, label):
         findings.append(("file_names_another_edition", f"{path}\t{reading.work} {reading.edition}"))
-    stated, found = stated_outline(root, work_id, label), outline(data, reading.units)
-    if stated is not None and stated != found:
-        rows = ["+" + json.dumps(row, ensure_ascii=False) for row in found if row not in stated]
-        rows += ["-" + json.dumps(row, ensure_ascii=False) for row in stated if row not in found]
+    findings += [("unit_bounds_impossible", f"{path}\t{problem}") for problem in impossible_bounds(data, reading.units)]
+    stated = stated_outline(root, work_id, label)
+    if stated is None:
+        return findings
+    lines, found = stated["lines"], outline(data, reading.units)
+    if lines != found:
+        rows = ["+" + json.dumps(row, ensure_ascii=False) for row in found if row not in lines]
+        rows += ["-" + json.dumps(row, ensure_ascii=False) for row in lines if row not in found]
+        rows = rows or ["the same rows, in another order or number"]
         findings.append(("outline_differs", "\t".join([path] + rows)))
+    for absent in stated["absent"]:
+        if any(absent["article"] == u.article and absent["paragraph"] in (None, u.paragraph) for u in reading.units):
+            findings.append(("absent_unit_is_in_file", f"{path}\t{json.dumps(absent, ensure_ascii=False)}"))
     return findings
+
+
+def impossible_bounds(data, units):
+    """A space or line break at either end, or a unit partly in another. Tabs may mark an empty column of a table."""
+    problems, around = [], []
+    for unit in sorted(units, key=lambda unit: (unit.start, -unit.end)):
+        text = data[unit.start : unit.end]
+        if text != text.strip(b" \r\n"):
+            problems.append(f"{unit.path} starts or ends with a space or line break")
+        while around and around[-1].end <= unit.start:
+            around.pop()
+        if around and unit.end > around[-1].end:
+            problems.append(f"{unit.path} lies partly in {around[-1].path}")
+        around.append(unit)
+    return problems
 
 
 @functools.lru_cache(maxsize=None)
@@ -202,11 +227,12 @@ def read_edition(data):
 
 
 def outline(data, units):
-    """The file's lines, with [article, paragraph, repealed] for each unit. What the reader skipped stays text."""
+    """The file's lines, with [article, paragraph, repealed, start, end] for each unit. Skipped parts stay text."""
     paragraphs = [u for u in units if u.paragraph is not None]
     rows, at = [], 0
     for unit in sorted(units, key=lambda unit: (unit.start, unit.paragraph is not None)):
-        rows += text_lines(data[at : max(at, unit.start)]) + [[unit.article, unit.paragraph, unit.repealed]]
+        rows += text_lines(data[at : max(at, unit.start)])
+        rows.append([unit.article, unit.paragraph, unit.repealed, unit.start, unit.end])
         divided = unit.paragraph is None and any(unit.start <= p.start and p.end <= unit.end for p in paragraphs)
         at = max(at, unit.start if divided else unit.end)
     return rows + text_lines(data[at:])
@@ -216,8 +242,30 @@ def text_lines(data):
     return [line.strip() for line in data.decode("utf-8", "replace").splitlines() if line.strip()]
 
 
+def stated_outlines(root):
+    """outline.json as {(law, edition): outline}, refused when the Engine would trip over what it states."""
+    outlines = json.loads((root / "outline.json").read_text(encoding="utf-8"))
+    if not isinstance(outlines, dict) or not all(isinstance(editions, dict) for editions in outlines.values()):
+        raise Stop("outline.json holds an object per law, with an outline per edition")
+    outlines = {(work, label): stated for work, editions in outlines.items() for label, stated in editions.items()}
+    for (work, label), stated in outlines.items():
+        if not isinstance(stated, dict) or set(stated) != {"absent", "lines"}:
+            raise Stop(f"outline.json, {work} {label}: an outline has 'absent' and 'lines', and nothing else")
+        if not all(isinstance(stated[field], list) for field in stated):
+            raise Stop(f"outline.json, {work} {label}: 'absent' and 'lines' are lists")
+        for absent in stated["absent"]:
+            whole = isinstance(absent, dict) and set(absent) == {"article", "paragraph"}
+            labels = [absent["article"], "-" if absent["paragraph"] is None else absent["paragraph"]] if whole else []
+            if not whole or not all(isinstance(text, str) and text for text in labels):
+                raise Stop(
+                    f"outline.json, {work} {label}: {absent!r} in 'absent' isn't "
+                    '{"article": "7", "paragraph": null} or {"article": "7", "paragraph": "1"}'
+                )
+    return outlines
+
+
 def stated_outline(root, work_id, label):
-    return json.loads((root / "outline.json").read_text(encoding="utf-8")).get(work_id, {}).get(label)
+    return stated_outlines(root).get((work_id, label))
 
 
 def check_cases(root, facts):
@@ -278,10 +326,12 @@ def lookup(root, facts, work_id, article, paragraph, as_of):
         return {**answer, "outcome": "unsupported_format", "unreadable": {"reason": error.reason, "at": error.at}}
     found = [u for u in units if (u.article, u.paragraph) == (article, paragraph)]
     same_article = [u for u in units if (u.article, u.paragraph) == (article, None)]
-    if not found and stated_outline(root, work_id, edition["edition"]) is None:
-        return {**answer, "outcome": "not_indexed", "outline": outline(data, units)}
     if not found:
-        return {**answer, "outcome": "absent_in_edition"}
+        stated = stated_outline(root, work_id, edition["edition"])
+        if stated is None:
+            return {**answer, "outcome": "not_indexed", "outline": {"absent": [], "lines": outline(data, units)}}
+        proven = {"article": article, "paragraph": paragraph} in stated["absent"]
+        return {**answer, "outcome": "absent_in_edition" if proven else "not_indexed"}
     if len(found) > 1 or len(same_article) > 1:
         return {**answer, "outcome": "ambiguous_in_edition", "candidates": [u.path for u in found]}
     unit = found[0]
@@ -324,8 +374,10 @@ def build_package(root, facts, out):
         edition["reading"] = "indexed"
         edition["index"] = f"editions/{work['work']}/{edition['edition']}.index.json"
         index = {"format": INDEX_FORMAT, "work": work["work"], "expression": edition["edition"]}
-        complete = stated_outline(root, work["work"], edition["edition"]) is not None
-        index.update(file=Path(file["path"]).name, complete=complete, units=[unit._asdict() for unit in units])
+        stated = stated_outline(root, work["work"], edition["edition"])
+        # Never complete: nothing here can tell whether the reader missed an annex or a paragraph.
+        index.update(file=Path(file["path"]).name, complete=False, units=[unit._asdict() for unit in units])
+        index["absent"] = stated["absent"] if stated else []
         write_json(out / edition["index"], index)
     paths = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     manifest["files"] = [
@@ -351,17 +403,22 @@ def main():
         if args.command == "build-package":
             build_package(ROOT, facts, args.out)
             print(f"built {facts['package']['name']} {facts['package']['version']} in {args.out}")
+            for work, edition in held_editions(facts):
+                if stated_outline(ROOT, work["work"], edition["edition"]) is None:
+                    print(f"no outline\t{work['work']} {edition['edition']}\tonly the bounds in cases are checked")
             return 0
         require_clean_inputs(ROOT, facts)
         if args.command == "lookup":
             answer = lookup(ROOT, facts, args.work, args.article, args.paragraph, args.as_of)
             print(json.dumps(answer, indent=2, ensure_ascii=False))
             return 0
-        for _, edition in held_editions(facts):
+        for work, edition in held_editions(facts):
             path = edition["file"]["path"]
+            stated = stated_outline(ROOT, work["work"], edition["edition"])
             vouched = "own and publisher digest" if edition["file"]["publisher_sha512"] else "own digest only"
             try:
                 named = "names its edition" if read_edition((ROOT / path).read_bytes()).edition else "names no edition"
+                named += "\tstates every bound" if stated else "\tstates bounds only in cases"
             except Unreadable:
                 named = "not read"
             print(f"ok\t{path}\t{vouched}\t{named}")

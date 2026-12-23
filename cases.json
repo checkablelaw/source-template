@@ -85,6 +85,14 @@
     "edition": "2024-01-01"
   },
   {
+    "title": "The reader finds no article 9, and the outline doesn't state that it's absent",
+    "work": "EX-LANTERN",
+    "article": "9",
+    "as_of": "2024-05-01",
+    "outcome": "not_indexed",
+    "edition": "2024-01-01"
+  },
+  {
     "title": "The file of the 2022 edition isn't held, so nobody can say what it lacks",
     "work": "EX-LANTERN",
     "article": "3",

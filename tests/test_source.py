@@ -83,7 +83,8 @@ class SourceTest(unittest.TestCase):
                 wanted = (case["article"], case.get("paragraph"))
                 units = [unit for unit in index["units"] if (unit["article"], unit["paragraph"]) == wanted]
                 if case["outcome"] != "found":
-                    self.assertEqual((units, index["complete"]), ([], case["outcome"] == "absent_in_edition"))
+                    listed = {"article": wanted[0], "paragraph": wanted[1]} in index.get("absent", [])
+                    self.assertEqual((units, listed), ([], case["outcome"] == "absent_in_edition"))
                     continue
                 self.assertEqual(
                     [(unit["start"], unit["end"], unit["repealed"]) for unit in units],
@@ -114,8 +115,13 @@ class SourceTest(unittest.TestCase):
             with self.subTest(field):
                 (self.copy / "reader.py").write_bytes(untouched)
                 self.reader_makes_mistake(f"reading._replace(units=[u._replace({change}) for u in reading.units])")
-                self.assert_refused(f"\t{field}: ", "build-package", self.folder / "package")
+                self.assert_refused("", "build-package", self.folder / "package")
                 self.assertFalse((self.folder / "package").exists())
+                # The check on bounds can refuse the build first, so ask the cases directly.
+                code = "import source as s; print(s.check_cases(s.ROOT, s.load_facts(s.ROOT)))"
+                command = [sys.executable, "-B", "-c", code]
+                cases = subprocess.run(command, cwd=self.copy, stdout=subprocess.PIPE, encoding="utf-8")
+                self.assertIn(f"\\t{field}: ", cases.stdout)
 
     def test_the_package_holds_the_reading_that_was_checked(self):
         if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
@@ -193,7 +199,131 @@ class SourceTest(unittest.TestCase):
         self.forget_outlines()
         result = self.run_source(*question)
         self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["outcome"], "not_indexed")
+        # An outline copied from the reader has the same gap, and still proves nothing.
+        copied = {case["work"]: {case["edition"]: answer["outline"]}}
+        (self.copy / "outline.json").write_text(json.dumps(copied), encoding="utf-8")
+        result = self.run_source(*question)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["outcome"], "not_indexed")
+
+    def outlined(self):
+        """Every held edition with an outline, as (work, edition, its file's bytes, the units in it)."""
+        outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
+        for work in self.facts["works"]:
+            for edition in held({"works": [work]}):
+                if edition["edition"] in outlines.get(work["work"], {}):
+                    data = (ROOT / edition["file"]["path"]).read_bytes()
+                    yield work["work"], edition["edition"], data, read(data).units
+
+    def test_a_moved_start_or_end_differs_from_the_outline_without_any_case(self):
+        (self.copy / "cases.json").write_text("[]", encoding="utf-8")
+        untouched = (self.copy / "reader.py").read_bytes()
+        for work, edition, data, units in self.outlined():
+            divided = {unit.article for unit in units if unit.paragraph is not None}
+            shapes = {(unit.paragraph is None, unit.article in divided): unit for unit in units}
+            for unit in shapes.values():
+                for field, step in (("start", -1), ("start", 1), ("end", -1), ("end", 1)):
+                    moved = unit._replace(**{field: getattr(unit, field) + step})
+                    if not 0 <= moved.start < moved.end <= len(data):
+                        continue
+                    with self.subTest(f"{edition} {unit.path} {field} {step:+d}"):
+                        (self.copy / "reader.py").write_bytes(untouched)
+                        self.reader_makes_mistake(
+                            f"reading._replace(units=[u._replace({field}=u.{field} + {step}) "
+                            f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
+                            "for u in reading.units])"
+                        )
+                        self.assert_refused("outline_differs")
+                        self.assert_refused("outline_differs", "build-package", self.folder / "package")
+
+    def test_bounds_no_unit_can_have_are_refused_without_an_outline(self):
+        self.forget_outlines()
+        untouched = (self.copy / "reader.py").read_bytes()
+        changes = {}
+        for edition in held(self.facts):
+            data = (ROOT / edition["file"]["path"]).read_bytes()
+            try:
+                units = sorted(read(data).units, key=lambda unit: unit.start)
+            except Unreadable:
+                continue
+            for unit in units:
+                if data[unit.end : unit.end + 1] in (b" ", b"\r", b"\n"):
+                    changes["a space or line break at the end"] = (unit, unit.end + 1)
+                if data[unit.start - 1 : unit.start] in (b" ", b"\r", b"\n"):
+                    changes["a space or line break at the start"] = (unit, unit.start - 1)
+                after = [other for other in units if other.start >= unit.end and other.end - other.start > 1]
+                if after:
+                    changes["part of the next unit"] = (unit, after[0].start + 1)
+        for name, (unit, place) in changes.items():
+            field = "start" if place < unit.start else "end"
+            with self.subTest(name):
+                (self.copy / "reader.py").write_bytes(untouched)
+                self.reader_makes_mistake(
+                    f"reading._replace(units=[u._replace({field}={place}) "
+                    f"if (u.path, u.start, u.end) == {(unit.path, unit.start, unit.end)!r} else u "
+                    "for u in reading.units])"
+                )
+                self.assert_refused("unit_bounds_impossible")
+
+    def test_only_an_absence_the_outline_states_is_proven(self):
+        cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+        case = next((c for c in cases if c["outcome"] in ("found", "absent_in_edition") and stated(c)), None)
+        if case is None:
+            self.skipTest("no edition with an outline has a case")
+        outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
+        missing = outlines[case["work"]][case["edition"]]["absent"]
+        missing.append({"article": "no such article", "paragraph": None})
+        (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+        for article, outcome in (("no such article", "absent_in_edition"), ("The annex", "not_indexed")):
+            with self.subTest(article):
+                result = self.run_source("lookup", case["work"], article, case["as_of"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["outcome"], outcome)
+        if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):
+            self.skipTest("the publisher states no SHA-512 for an edition, so no package can be built")
+        result = self.run_source("build-package", self.folder / "package")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = self.folder / "package/editions" / case["work"] / f"{case['edition']}.index.json"
+        index = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((index["complete"], index["absent"]), (False, missing))
+
+    def test_an_outline_the_engine_could_not_use_stops_every_command(self):
+        work = self.facts["works"][0]["work"]
+        edition = held(self.facts)[0]["edition"]
+        for outline in (
+            None,
+            {"lines": []},
+            {"absent": []},
+            {"absent": [], "lines": [], "skipped": []},
+            {"absent": [], "lines": None},
+            {"absent": None, "lines": []},
+            {"absent": ["3"], "lines": []},
+            {"absent": [{"article": "3"}], "lines": []},
+            {"absent": [{"article": 3, "paragraph": None}], "lines": []},
+            {"absent": [{"article": "3", "paragraph": ""}], "lines": []},
+            {"absent": [{"article": "3", "paragraph": None, "part": "Annex"}], "lines": []},
+        ):
+            with self.subTest(outline):
+                (self.copy / "outline.json").write_text(json.dumps({work: {edition: outline}}), encoding="utf-8")
+                self.assert_refused(f"outline.json, {work} {edition}: ")
+                self.assert_refused("outline.json, ", "build-package", self.folder / "package")
+
+    def test_an_outline_for_an_edition_that_is_not_held_is_named(self):
+        outlines = json.loads((self.copy / "outline.json").read_text(encoding="utf-8"))
+        outlines["NO-SUCH-WORK"] = {"2024-01-01": {"absent": [], "lines": []}}
+        (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+        self.assert_refused("outline_without_held_edition\tNO-SUCH-WORK 2024-01-01")
+
+    def test_a_unit_in_the_file_cannot_be_stated_absent(self):
+        for work, edition, _, units in self.outlined():
+            for unit in {unit.paragraph is None: unit for unit in units}.values():
+                outlines = json.loads((ROOT / "outline.json").read_text(encoding="utf-8"))
+                outlines[work][edition]["absent"].append({"article": unit.article, "paragraph": unit.paragraph})
+                (self.copy / "outline.json").write_text(json.dumps(outlines), encoding="utf-8")
+                with self.subTest(f"{edition} {unit.path}"):
+                    self.assert_refused("absent_unit_is_in_file")
 
     def test_an_edition_without_an_outline_is_packed_as_incomplete(self):
         if any(edition["file"]["publisher_sha512"] is None for edition in held(self.facts)):

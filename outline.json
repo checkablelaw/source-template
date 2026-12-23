@@ -1,41 +1,47 @@
 {
   "EX-LANTERN": {
-    "2024-01-01": [
-      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-      "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
-      "<act id=\"EX-LANTERN\" edition=\"2024-01-01\">",
-      "<title>Paper Lantern Act</title>",
-      ["1", null, false],
-      "<article number=\"1\">",
-      ["1", "1", false],
-      ["1", "2", false],
-      "</article>",
-      ["2", null, false],
-      "<article number=\"2\">",
-      ["2", "1", false],
-      "</article>",
-      "</act>"
-    ],
-    "2025-01-01": [
-      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-      "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
-      "<act id=\"EX-LANTERN\" edition=\"2025-01-01\">",
-      "<title>Paper Lantern Act</title>",
-      ["1", null, false],
-      "<article number=\"1\">",
-      ["1", "1", false],
-      ["1", "2", false],
-      "</article>",
-      ["2", null, false],
-      "<article number=\"2\">",
-      ["2", "1", false],
-      ["2", "2", true],
-      "</article>",
-      ["3", null, false],
-      "<article number=\"3\">",
-      ["3", "1", false],
-      "</article>",
-      "</act>"
-    ]
+    "2024-01-01": {
+      "absent": [{"article": "3", "paragraph": null}],
+      "lines": [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
+        "<act id=\"EX-LANTERN\" edition=\"2024-01-01\">",
+        "<title>Paper Lantern Act</title>",
+        ["1", null, false, 206, 392],
+        "<article number=\"1\">",
+        ["1", "1", false, 231, 302],
+        ["1", "2", false, 307, 379],
+        "</article>",
+        ["2", null, false, 395, 499],
+        "<article number=\"2\">",
+        ["2", "1", false, 420, 486],
+        "</article>",
+        "</act>"
+      ]
+    },
+    "2025-01-01": {
+      "absent": [],
+      "lines": [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!-- INVENTED for the Checkable Law source template. Not law, and never published. -->",
+        "<act id=\"EX-LANTERN\" edition=\"2025-01-01\">",
+        "<title>Paper Lantern Act</title>",
+        ["1", null, false, 206, 392],
+        "<article number=\"1\">",
+        ["1", "1", false, 231, 302],
+        ["1", "2", false, 307, 379],
+        "</article>",
+        ["2", null, false, 395, 573],
+        "<article number=\"2\">",
+        ["2", "1", false, 420, 488],
+        ["2", "2", true, 493, 560],
+        "</article>",
+        ["3", null, false, 576, 683],
+        "<article number=\"3\">",
+        ["3", "1", false, 601, 670],
+        "</article>",
+        "</act>"
+      ]
+    }
   }
 }
