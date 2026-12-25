@@ -3,11 +3,13 @@ Copyright 2026 The Checkable Law contributors
 
 The code is under the Apache License, Version 2.0, in LICENSE: rust/ except
 rust/README.md, python/, reader.conf, .github/workflows/, facts.json,
-cases.json, outline.json, .gitignore and .gitattributes.
+cases.json, outline.json, .gitignore and .gitattributes. So are the runnable
+examples, the code blocks marked sh in README.md and rust/README.md. Lines
+quoted from a file listed here keep that file's licence.
 
 The documentation and the example's files are under Creative Commons
-Attribution 4.0 International (CC BY 4.0), in LICENSE-docs.txt: README.md,
-rust/README.md, CONTRIBUTORS.md, inputs/PROVENANCE.md and everything else in inputs/.
+Attribution 4.0 International (CC BY 4.0), in LICENSE-docs.txt: the rest of
+README.md and rust/README.md, CONTRIBUTORS.md, inputs/PROVENANCE.md and everything else in inputs/.
 
 LICENSE and LICENSE-docs.txt are the licences' own texts, unchanged.
 

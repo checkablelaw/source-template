@@ -292,4 +292,4 @@ A package that builds doesn't make a Source Verified. It shows that your files a
 
 ## Licence
 
-The code is under the [Apache License 2.0](LICENSE). The documentation and the invented files are under [CC BY 4.0](LICENSE-docs.txt). [The notice](NOTICE) says which is which. A publisher's files keep their own terms.
+The code and the runnable examples are under the [Apache License 2.0](LICENSE). The documentation and the invented files are under [CC BY 4.0](LICENSE-docs.txt). [The notice](NOTICE) says which is which. A publisher's files keep their own terms.
