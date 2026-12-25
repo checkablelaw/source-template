@@ -171,4 +171,4 @@ rust/target/release/examples/own_reader build-package /tmp/by-code
 diff -r /tmp/by-description /tmp/by-code
 ```
 
-This core replaced a starter in Python. `python3 rust/compare_with_reference.py` takes that starter from Git at commit `cf9f8a0`, sends its tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later, this template's own Git history and the build with `--examples` above, because it also runs `own_reader`.
+`python3 rust/compare_with_reference.py` compares the core with a separate implementation, the earlier Python template, which it takes from Git at commit `cf9f8a0`. It sends that template's tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later, this template's own Git history and the build with `--examples` above, because it also runs `own_reader`.
