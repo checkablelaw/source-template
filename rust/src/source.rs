@@ -600,6 +600,10 @@ pub fn check_header(facts: &Value) -> Result<(), String> {
     check_rights(facts)
 }
 
+/// In bytes of UTF-8. The Engine sends the text in an HTTP header, where each byte can take three, and
+/// Node refuses headers of more than 16 KB.
+const LONGEST_ATTRIBUTION: usize = 1000;
+
 /// The Engine refuses a package with any other value.
 fn check_rights(facts: &Value) -> Result<(), String> {
     let stated = |key| facts.get("rights").and_then(|rights| rights.get(key));
@@ -630,13 +634,15 @@ fn check_rights(facts: &Value) -> Result<(), String> {
             let usable = |text: &str| {
                 text.contains(char::is_alphanumeric)
                     && text.trim() == text
+                    && text.len() <= LONGEST_ATTRIBUTION
                     && !text.contains(breaks_line)
             };
             match text.is_some_and(usable) {
                 true => Ok(()),
                 false => Err(
                     "facts.json: rights.evidence has an 'attribution' that isn't one line with a letter or \
-                     digit in it, without tabs or other control characters and without spaces around it"
+                     digit in it, without tabs or other control characters, without spaces around it and with at most \
+                     1000 bytes in UTF-8"
                         .into(),
                 ),
             }

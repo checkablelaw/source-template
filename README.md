@@ -517,7 +517,7 @@ A licence such as CC BY lets others use the files if they name the publisher. St
 `statement` quotes the publisher's condition, and `attribution` is the text to repeat. The core refuses the Source unless:
 
 - exactly one item in `rights.evidence` has an `attribution`. That item also has a `statement` and a `source` that aren't only spaces, and a real day in `checked_on`
-- the text is one line with a letter or digit in it, without tabs or other control characters and without spaces around it
+- the text is one line with a letter or digit in it, without tabs or other control characters and without spaces around it, and has at most 1000 bytes in UTF-8. The Engine sends it in an HTTP header, and programs refuse one that is too long
 - `inputs/PROVENANCE.md` has the same text, letter by letter, without a line break in it. It may be part of a longer line
 
 `rights.evidence` has to be a list, and an `attribution` in it while `rights.attribution` isn't `required` is refused too. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare the text with the licence, and look at the page the way a reader does.
