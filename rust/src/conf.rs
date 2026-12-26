@@ -5,6 +5,7 @@ use crate::Status;
 use crate::json::Value;
 use crate::mapping::{ListMapping, Mapping};
 use crate::scan::Scan;
+use std::collections::HashSet;
 
 /// A table below `[reader]`, with the name to call it by.
 #[derive(Clone)]
@@ -92,9 +93,10 @@ impl<'a> Section<'a> {
             own.name
         ))?;
         let mut values: Vec<(String, Status)> = Vec::new();
+        let mut seen = HashSet::new();
         for status in [Status::Current, Status::NotYetInForce, Status::Repealed] {
             for value in own.texts(status.name())?.unwrap_or_default() {
-                if values.iter().any(|(other, _)| *other == value) {
+                if !seen.insert(value.clone()) {
                     return Err(format!("[{}] gives one of its words twice", own.name));
                 }
                 values.push((value, status));

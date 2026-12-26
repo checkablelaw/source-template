@@ -247,6 +247,21 @@ fn a_file_full_of_mistakes_gives_the_first_hundred() {
     }
 }
 
+/// A file without any mistake has to be quick too.
+#[test]
+fn many_words_for_a_status_take_no_time() {
+    let words = |more: &str| {
+        let words: String = (0..200_000).map(|own| format!("\"w{own}\",")).collect();
+        let current = format!("current = [{words}{more}]");
+        CONF.replacen("current = [\"valid\"]", &current, 1)
+    };
+    let start = std::time::Instant::now();
+    assert!(settings(&words("")).is_ok());
+    let twice = settings(&words("\"w7\"")).err().unwrap();
+    assert!(twice.contains("gives one of its words twice"), "{twice}");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 #[test]
 fn a_file_over_four_mebibytes_is_not_read() {
     for (size, code) in [(4 << 20, "wrong_contents"), ((4 << 20) + 1, "too_large")] {
@@ -279,6 +294,14 @@ fn a_value_of_another_kind_is_refused_wherever_it_stands() {
         ),
         (programs, "reader.programs.edition"),
         (twice, "reader.article_looks_like"),
+        (
+            "[[link_sets]]\nsnapshots = [\"a\"]".into(),
+            "link_sets[].snapshots",
+        ),
+        (
+            "[[link_sets]]\nsnapshots = [[\"a\", 1]]".into(),
+            "link_sets[].snapshots",
+        ),
     ] {
         let said = preview_of(text.as_bytes()).unwrap_err().line();
         assert!(
@@ -311,6 +334,10 @@ fn a_folder_without_a_manifest_and_one_inside_another_member_are_named() {
         );
         assert!(problem.starts_with(&start), "{problem}");
     }
+    let workspace = Workspace::new(&["packages/en", "packages/en-gb"]);
+    let packages = workspace.0.join("packages");
+    fs::rename(packages.join("pt"), packages.join("en-gb")).unwrap();
+    preview(&workspace.0).unwrap();
 }
 
 #[test]
