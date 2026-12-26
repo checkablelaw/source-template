@@ -1237,7 +1237,17 @@ pub fn frozen_problems(inputs: &Inputs) -> Result<Vec<Finding>, String> {
         }
     }
     for path in recorded.keys().filter(|path| !present.contains(*path)) {
-        findings.push(("missing_file", one_line(path)));
+        findings.push(match path.starts_with("inputs/") {
+            true => ("missing_file", one_line(path)),
+            false => (
+                "file_outside_inputs",
+                format!(
+                    "{}\tevery recorded file has to be below inputs/: move it there, and correct its path in \
+                     Source.toml and inputs/retrieval.toml",
+                    one_line(path)
+                ),
+            ),
+        });
     }
     for (path, row) in recorded.iter().filter(|(path, _)| present.contains(*path)) {
         let data = inputs.bytes(path)?;

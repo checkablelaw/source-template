@@ -2414,6 +2414,18 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             add_loose(root, value);
             fs::remove_file(root.join(format!("inputs/{value}.txt"))).unwrap();
         }),
+        ("file_outside_inputs", &both, |root, value, _| {
+            add_loose(root, value);
+            let (loose, value) = (root.join(format!("inputs/{value}.txt")), quoted(value));
+            fs::rename(loose, root.join("moved.txt")).unwrap();
+            let from = format!("path = \"inputs/{value}.txt\"");
+            swap(
+                root,
+                "inputs/retrieval.toml",
+                &from,
+                &format!("path = \"{value}.txt\""),
+            );
+        }),
         ("own_digest_mismatch", &both, |root, value, _| {
             add_loose(root, value);
             fs::write(root.join(format!("inputs/{value}.txt")), "Changed.").unwrap();
