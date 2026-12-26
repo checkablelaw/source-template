@@ -154,6 +154,8 @@ A file that can't be read gives `{"unreadable": {"reason": "...", "at": 0}}` for
 
 `checkable-source read edition <file>`, `read list <file>` and `read parts <file>` print what `reader.conf` describes in this form, so you can compare your program with it. The file can be anywhere, but not a link or a named pipe. Without `<file>`, they read standard input.
 
+The folder [`python/`](../python) reads the example this way. [`python_reader.py`](../python/python_reader.py) turns what `reader.py` and `witness.py` return into JSON and checks nothing. To try it, copy `python/reader.conf` over `reader.conf`. A Source made from the earlier Python template can keep its two files: put them in this folder, let both return `status` instead of `repealed`, and move the pattern `ARTICLE` to `article.looks_like`.
+
 ### A check of your own as a program
 
 Name a program in `inputs.program` to check your files, for instance against the publisher's catalogue. For `check-inputs`, `lookup` and `build-package`, the core runs it in the Source's folder with `inputs` as last argument, before its own checks.
@@ -173,8 +175,6 @@ It prints one of these two answers:
 Write the reason on one line, without the publisher's text. Any other answer stops the command, and so does a program that fails or can't start.
 
 `accepted` switches none of the core's checks off. It also proves nothing about your rights or about who published a file, because you wrote the program. A Source without a check of its own gets the line `no check of its own` from `check-inputs` and `build-package`.
-
-The folder [`python/`](../python) reads the example this way. [`python_reader.py`](../python/python_reader.py) turns what `reader.py` and `witness.py` return into JSON and checks nothing. To try it, copy `python/reader.conf` over `reader.conf`. A Source made from the earlier Python template can keep its two files: put them in this folder, let both return `status` instead of `repealed`, and move the pattern `ARTICLE` to `article.looks_like`.
 
 ## What a second reading does and doesn't show
 

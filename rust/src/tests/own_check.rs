@@ -45,6 +45,16 @@ fn checked(
 
 const ACCEPT: &str = "cat > SEEN\necho '{\"accepted\": true}'\n";
 
+/// A file that changes on disk while the check runs isn't the one it accepted.
+#[test]
+fn the_package_holds_the_bytes_the_program_saw() {
+    let script =
+        "cat > SEEN\nprintf changed > $(dirname SEEN)/inputs/A.xml\necho '{\"accepted\": true}'\n";
+    let (said, seen, built) = checked("build-package", Some(script), |_| {});
+    assert!(built, "{said:?}");
+    assert!(!String::from_utf8_lossy(&seen).contains("changed"));
+}
+
 #[test]
 fn the_program_gets_every_file_the_core_checks() {
     let files = RefCell::new(Vec::new());

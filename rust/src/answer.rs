@@ -1,8 +1,9 @@
 //! What a reader in another language prints, and what `read` prints: one JSON object.
 
 use crate::json::{Value, object};
-use crate::more::{DAYS, OF_A_UNIT};
+use crate::more::OF_A_UNIT;
 use crate::scan::Part;
+use crate::source::one_line;
 use crate::{Digest, Listed, OtherText, Reading, Status, Unit, Unreadable};
 use std::borrow::Cow;
 
@@ -127,6 +128,21 @@ fn members<'a, const N: usize>(value: &'a Value, names: [&str; N]) -> Option<[&'
     whole.then(|| names.map(|name| value.get(name).unwrap_or(&Value::Null)))
 }
 
+/// Which field is missing or doesn't belong there, for a message. The names can come from anywhere.
+fn misfit(value: &Value, names: &[&str], optional: &[&str]) -> String {
+    let Some(own) = value.object() else {
+        return ": it isn't an object".into();
+    };
+    if let Some(name) = names.iter().find(|name| value.get(name).is_none()) {
+        return format!(": '{name}' is missing");
+    }
+    let known = |name: &str| names.contains(&name) || optional.contains(&name);
+    match own.iter().find(|(name, _)| !known(name)) {
+        Some((name, _)) => format!(": '{}' isn't a field here", one_line(name)),
+        None => ": a field has a value of another kind".into(),
+    }
+}
+
 /// An object without the members it may leave out, and those members.
 fn apart(value: &Value, optional: &[&str]) -> Option<(Value, Vec<(String, Value)>)> {
     let own = value.object()?.iter().cloned();
@@ -165,18 +181,21 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
     if let Some(error) = refusal(answer) {
         return Ok(Err(error));
     }
+    let of_unit = [
+        "article",
+        "paragraph",
+        "path",
+        "parents",
+        "start",
+        "end",
+        "status",
+    ];
+    let of_text = ["path", "start", "end", "status"];
+    let beside_text = ["effective_from", "retroactive_amendments", "kind"];
+    let whole = ["work", "edition", "units"];
     let unit = |value: &Value| {
-        let names = [
-            "article",
-            "paragraph",
-            "path",
-            "parents",
-            "start",
-            "end",
-            "status",
-        ];
         let (value, more) = apart(value, &OF_A_UNIT)?;
-        let [article, paragraph, path, parents, start, end, status] = members(&value, names)?;
+        let [article, paragraph, path, parents, start, end, status] = members(&value, of_unit)?;
         let parents: Option<Vec<String>> = parents
             .array()?
             .iter()
@@ -194,8 +213,8 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
         })
     };
     let text = |value: &Value| {
-        let (value, mut more) = apart(value, &[&DAYS[..], &["kind"]].concat())?;
-        let [path, start, end, status] = members(&value, ["path", "start", "end", "status"])?;
+        let (value, mut more) = apart(value, &beside_text)?;
+        let [path, start, end, status] = members(&value, of_text)?;
         let kind = match more.iter().position(|(name, _)| name == "kind") {
             Some(at) => Some(more.remove(at).1.text()?.to_string()),
             None => None,
@@ -211,7 +230,7 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
     };
     let read = || {
         let (answer, more) = apart(answer, &["texts"])?;
-        let [work, edition, units] = members(&answer, ["work", "edition", "units"])?;
+        let [work, edition, units] = members(&answer, whole)?;
         let texts = match &more[..] {
             [] => None,
             [(_, texts)] => Some(texts.array()?.to_vec()),
@@ -220,17 +239,26 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
         let units = units.array()?.to_vec();
         Some((optional(work)?, optional(edition)?, units, texts))
     };
-    let (work, edition, rows, listed) = read().ok_or("the reader didn't return an edition")?;
+    let (work, edition, rows, listed) = read().ok_or_else(|| {
+        format!(
+            "the reader didn't return an edition{}",
+            misfit(answer, &whole, &["texts"])
+        )
+    })?;
     let mut texts = listed.as_ref().map(|_| Vec::new());
     for (number, row) in (1..).zip(listed.iter().flatten()) {
-        let unusable = || format!("the reader returned a text that can't be used: number {number}");
-        let row = text(row).ok_or_else(unusable)?;
+        let row = text(row).ok_or_else(|| {
+            let why = misfit(row, &of_text, &beside_text);
+            format!("the reader returned a text that can't be used: number {number}{why}")
+        })?;
         texts.get_or_insert_default().push(row);
     }
     let mut units = Vec::new();
     for (number, row) in (1..).zip(&rows) {
-        let unusable = || format!("the reader returned a unit that can't be used: number {number}");
-        units.push(unit(row).ok_or_else(unusable)?);
+        units.push(unit(row).ok_or_else(|| {
+            let why = misfit(row, &of_unit, &OF_A_UNIT);
+            format!("the reader returned a unit that can't be used: number {number}{why}")
+        })?);
     }
     Ok(Ok(Reading {
         work,

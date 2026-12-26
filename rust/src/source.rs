@@ -1478,7 +1478,17 @@ impl Source {
                 let name = one_line(&format!("{} {}", work.id, edition.label));
                 let day = work.chosen_on();
                 let begun = edition.shown.as_ref().is_none_or(|days| days.from <= day);
+                let undated = |other: &Edition| {
+                    other.label != edition.label
+                        && other.file.is_some()
+                        && other.shown.is_none()
+                        && other.in_force.overlaps(&[&edition.in_force])
+                };
+                let undated = work.editions.iter().any(undated);
                 let way = match edition.withdrawn && begun {
+                    true if undated => {
+                        "The other one has no 'shown', so nothing tells which was first. Give that one \"held\": false"
+                    }
                     true => {
                         "Let its 'shown' run as long as that of the other one, and then the Engine names it as withdrawn"
                     }

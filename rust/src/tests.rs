@@ -1936,6 +1936,16 @@ fn a_withdrawn_edition_is_named_on_every_day_an_older_one_answers() {
             "withdrawn edition\tTIDE B\t",
         ),
         (
+            "in force later, and shown from the same day",
+            vec![year("A"), half("B")],
+            vec![
+                ("A", SINCE),
+                ("B", r#"{"from": "2011-01-01", "until": "2024-08-15"}"#),
+            ],
+            vec![("2024-07-01", None, "A")],
+            "edition_passed_over\tTIDE B\t",
+        ),
+        (
             "a duplicate shown from the same day",
             vec![half("A"), half("B")],
             vec![

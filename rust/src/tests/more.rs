@@ -216,15 +216,37 @@ fn a_program_states_the_same_and_no_other_field_passes() {
     let read = |json: &str| crate::answer::edition(&Value::parse(json.as_bytes()).unwrap());
     let reading = read(&whole).unwrap();
     assert_eq!(crate::answer::edition_json(&reading).line(), whole);
-    for (old, new) in [
-        (r#""references": []"#, r#""target": []"#),
-        (r#""kind": "annex""#, r#""stam_id": "1""#),
-        (r#""kind": "annex""#, r#""headings": []"#),
-        (r#""kind": "annex""#, r#""kind": null"#),
-        (r#""texts": ["#, r#""loose": ["#),
+    for (old, new, says) in [
+        (
+            r#""references": []"#,
+            r#""target": []"#,
+            "a unit that can't be used: number 1: 'target' isn't",
+        ),
+        (r#""path": "/2", "#, "", "number 1: 'path' is missing"),
+        (
+            r#""kind": "annex""#,
+            r#""stam_id": "1""#,
+            "a text that can't be used: number 1: 'stam_id' isn't",
+        ),
+        (
+            r#""kind": "annex""#,
+            r#""headings": []"#,
+            "'headings' isn't a field here",
+        ),
+        (
+            r#""kind": "annex""#,
+            r#""kind": null"#,
+            "a value of another kind",
+        ),
+        (
+            r#""texts": ["#,
+            r#""loose": ["#,
+            "an edition: 'loose' isn't a field here",
+        ),
     ] {
         assert!(whole.contains(old), "{old}");
-        assert!(read(&whole.replace(old, new)).is_err(), "{new}");
+        let problem = read(&whole.replace(old, new)).unwrap_err();
+        assert!(problem.contains(says), "{new}: {problem}");
     }
 }
 
