@@ -62,6 +62,12 @@ jobs:
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/rust"
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/python"
           git checkout Source.toml
+      - name: The same package from a checkout with the line endings of Windows
+        run: |
+          git clone --quiet --config core.autocrlf=true . "$RUNNER_TEMP/windows"
+          core="$PWD/rust/target/release/checkable-source"
+          (cd "$RUNNER_TEMP/windows" && "$core" build-package "$RUNNER_TEMP/from-windows")
+          diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/from-windows"
       - name: The same answers for damaged files
         run: python3 rust/compare_readers.py
 

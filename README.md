@@ -473,6 +473,8 @@ members = ["packages/en", "packages/pt"]
 
 Each member is a whole package, with its own `Source.toml`, `tests/` and `inputs/`. It's a folder below the root and can't be a workspace itself. Two members can't have the same jurisdiction and name. There's one `Source.lock`, in the root, and Checkable Law's CLI writes it.
 
+One member can't lie inside another. Keep the template's `.gitattributes` in the root: it stops Git on Windows from changing the line endings in every `inputs/` and TOML file.
+
 Run `check-inputs`, `lookup` and `build-package` in the member's folder:
 
 ```sh
@@ -525,7 +527,7 @@ A core older than that had `repealed`, with `true`, `false` or `null`, where thi
 5. Let a reader of your own return `status` in place of `repealed`, in both readings. When you made your Source from the earlier Python template, put its two files in `python/`, and move the pattern `ARTICLE` to `article_looks_like`.
 6. For the BWB, name each edition [as the BWB does](#the-name-of-an-edition-in-the-bwb), and leave `until` out of `shown` where it says `9999-12-31`. This core refuses both.
 
-Then run `build-package`, and give the package a new `version`, because its pin changes. Commit everything in one commit, with `Source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
+Copy the lines about `inputs/` and TOML files from this template's `.gitattributes`. Then run `build-package`, and give the package a new `version`, because its pin changes. Commit everything in one commit, with `Source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
 
 ## Ask for a review
 

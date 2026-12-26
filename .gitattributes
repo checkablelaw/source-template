@@ -1,5 +1,6 @@
-inputs/** -text
-profiles/*/inputs/** -text
+# Git for Windows can change line endings, and those count in a digest and in a text of several lines.
+**/inputs/** -text
+*.toml -text
 # The texts of others stay as they are, with the spaces at the end of a line.
 rust/THIRD-PARTY-LICENSES.txt -text -whitespace
 rust/notices/*.txt -text -whitespace
