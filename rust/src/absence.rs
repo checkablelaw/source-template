@@ -426,12 +426,19 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
         let within = |&&(start, end): &&Place| article.start <= start && end <= article.end;
         let mut covered = inner.clone();
         covered.extend(beside.iter().filter(within));
+        // Among the tags between two words, nobody would see an element without any. So only a part
+        // that is a whole element says that such a one, or one around it, holds no law.
+        let whole = |by: &&Place| elements.binary_search(by).is_ok();
+        let whole: Vec<Place> = covered.iter().filter(whole).copied().collect();
         let first = elements.partition_point(|place| place.0 <= article.start);
         let after = elements[first..].iter();
         let mut other = after
             .take_while(|place| place.0 < article.end)
             .filter(|own| {
-                let read = covered.iter().any(|by| by.0 <= own.0 && own.1 <= by.1);
+                let read = match words(own) {
+                    true => uncovered(data, own.0, own.1, &covered).is_empty(),
+                    false => whole.iter().any(|by| by.0 <= own.0 && own.1 <= by.1),
+                };
                 let around = inner.iter().any(|by| own.0 <= by.0 && by.1 <= own.1);
                 !read && !around && !bare(own)
             });

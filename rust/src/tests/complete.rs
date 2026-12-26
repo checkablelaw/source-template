@@ -249,6 +249,41 @@ fn words_beside_the_paragraphs_of_an_article_leave_doubt() {
     }
 }
 
+/// A second reading can return the words and the tags of a heading as parts of their own. An image
+/// has no words, so among those tags nobody would see it.
+#[test]
+fn a_heading_in_pieces_counts_as_a_whole_and_an_image_between_tags_doesnt() {
+    let said = |more: &str, no_law: &[&str]| {
+        let second = format!("<art><p>Ebb.</p>{more}</art>");
+        beside_one(&second, "2", &[("<p>Ebb.</p>", "1")], no_law)
+    };
+    let heading = "<h><l>Article</l> <n s='x'>2</n></h>";
+    let pieces = ["<h><l>", "Article", "</l> <n s='x'>", "2", "</n></h>"];
+    assert_eq!(said(heading, &pieces), None);
+    let image = "<img src='formula.png'/>";
+    let inside = format!("<h>Article 2{image}</h>");
+    let named = ["<h>", "Article 2", image, "</h>"];
+    assert_eq!(said(&inside, &named), None);
+    let (beside, tail) = (format!("<h>Article 2</h>{image}"), format!("</h>{image}"));
+    let joined = format!("{image}</h>");
+    let grouped = format!("<g>2{image}</g>");
+    let close = format!("{image}</g>");
+    for (more, no_law) in [
+        (heading, &["<h><l>", "Article", "</l> <n s='x'>", "2"][..]),
+        (heading, &["<h><l>", "Article", "2", "</n></h>"]),
+        (
+            heading,
+            &["<h><l>", "Article", "</l> <n s='x'>", "</n></h>"],
+        ),
+        (&beside, &["<h>", "Article 2", &tail]),
+        (&inside, &["<h>", "Article 2", &joined]),
+        (&grouped, &["<g>", "2", &close]),
+    ] {
+        let why = said(more, no_law).expect(more);
+        assert!(why.contains("beside its paragraphs"), "{why}");
+    }
+}
+
 #[test]
 fn both_readings_have_to_find_the_same_and_by_another_command() {
     let law = "<act><art><p>Dry.</p></art></act>";
