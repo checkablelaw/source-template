@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "THIRD-PARTY-LICENSES.txt"
 NOTICES = HERE / "notices"
+TAKEN = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS", "PATENTS", "UNLICENSE")
 RUST = "1.88.0"
 COMMIT = "6b00bc3880198600130e1cf62b8f8a93494488cc"
 TARGETS = ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl")
@@ -54,12 +55,31 @@ def header(file):
     return first if re.search(r"Copyright|\N{COPYRIGHT SIGN}", first) else None
 
 
+def unseen(folder):
+    """A licence file or a copyright line of a crate that this script wouldn't take along."""
+    named = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|AUTHORS|PATENTS|UNLICENSE)", re.I)
+    for file in sorted(folder.rglob("*")):
+        inside = file.relative_to(folder)
+        if file.is_dir() or inside.parts[0] in ("tests", "benches", "examples"):
+            continue
+        if named.search(inside.parts[0]) and not (len(inside.parts) == 1 and file.name.upper().startswith(TAKEN)):
+            yield inside
+        elif file.suffix == ".rs":
+            rest = file.read_text(encoding="utf-8").replace(header(file) or "", "", 1)
+            if re.search(r"Copyright\b|\N{COPYRIGHT SIGN}", rest):
+                yield inside
+
+
 def upstream(part_of, linked):
     """What the repositories of these crates have and the crates leave out. Every crate has to be in the record."""
     record = [own for own in json.loads((NOTICES / "upstream.json").read_text(encoding="utf-8")) if own["part_of"] == part_of]
     checked = {(own["crate"], own["version"]) for own in record}
     if checked != linked:
         sys.exit(f"notices/upstream.json and {part_of} differ in {sorted(checked ^ linked)}: check the repository of each")
+    for own in record:
+        whole = own["repository"].startswith("https://") and re.fullmatch("[0-9a-f]{40}", own["commit"])
+        if not whole or not own["files"] or not all(re.fullmatch("[0-9a-f]{64}", sha256) for sha256 in own["files"].values()):
+            sys.exit(f"notices/upstream.json lacks the repository, commit or licence files of {own['crate']}")
     return [(f"{own['crate']} {own['version']}, a text that its licence files leave out, sha256 {added['sha256']}\n"
              f"{added['from']} from {own['repository']} at {own['commit']}", notice(added["file"], added["sha256"]))
             for own in record for added in own["added"]]
@@ -78,10 +98,12 @@ def crates():
     for own in found:
         folder = Path(own["manifest_path"]).parent
         files = [file for file in sorted(folder.iterdir())
-                 if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))]
+                 if file.is_file() and file.name.upper().startswith(TAKEN)]
         files = [file for file in files if file.read_text(encoding="utf-8").strip()]
         if not files:
             sys.exit(f"{own['name']} {own['version']} has no licence text")
+        if missed := next(unseen(folder), None):
+            sys.exit(f"{own['name']} {own['version']} names a holder or licence in {missed}, which this script doesn't take along")
         for file in files:
             text = file.read_text(encoding="utf-8").strip("\n")
             texts.setdefault(text, []).append(f"{own['name']} {own['version']} ({own['license']}), {file.name}")
