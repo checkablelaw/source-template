@@ -448,6 +448,7 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
     };
     let mut elements: Vec<Place> = elements(data).unwrap_or_default().into_iter().collect();
     elements.sort_unstable();
+    let whole = |by: &&Place| elements.binary_search(by).is_ok();
     for article in units.iter().filter(|unit| unit.paragraph.is_none()) {
         let inner = units.iter().filter(|unit| {
             unit.paragraph.is_some() && article.start <= unit.start && unit.end <= article.end
@@ -461,24 +462,23 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
         covered.extend(beside.iter().filter(within));
         // Among the tags between two words, nobody would see an element without any. So only a part
         // that is a whole element says that such a one, or one around it, holds no law.
-        let whole = |by: &&Place| elements.binary_search(by).is_ok();
         let whole: Vec<Place> = covered.iter().filter(whole).copied().collect();
         // Calling a number no law says nothing about the element around it, which can be a paragraph
         // with its text in an attribute.
-        let inside = |by: &Place, own: &Place| own.0 <= by.0 && by.1 <= own.1 && by != own;
         let worded: HashSet<Place> = whole.iter().filter(|by| words(by)).copied().collect();
+        let counted = covered.iter().filter(|by| !worded.contains(by));
+        let counted: Vec<Place> = counted.copied().collect();
         let first = elements.partition_point(|place| place.0 <= article.start);
         let after = elements[first..].iter();
         let mut other = after
             .take_while(|place| place.0 < article.end)
             .filter(|own| {
-                let pieces = || {
-                    let counts = |by: &&Place| !(worded.contains(by) && inside(by, own));
-                    let counted: Vec<Place> = covered.iter().filter(counts).copied().collect();
-                    uncovered(data, own.0, own.1, &counted).is_empty()
-                };
+                let pieces = || uncovered(data, own.0, own.1, &counted).is_empty();
                 let read = whole.iter().any(|by| by.0 <= own.0 && own.1 <= by.1);
-                let around = inner.iter().any(|by| own.0 <= by.0 && by.1 <= own.1);
+                // One around the paragraphs can still be a paragraph itself, with its text or image
+                // in an attribute.
+                let around = inner.iter().any(|by| own.0 <= by.0 && by.1 <= own.1)
+                    && only_names_itself(data, own.0);
                 !read && !around && !bare(own) && !(words(own) && pieces())
             });
         let own = uncovered(data, article.start, article.end, &covered);
@@ -489,7 +489,60 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
             ));
         }
     }
+    // An instruction can bring in an article or paragraph, and a comment can hold one. Inside a
+    // paragraph, a text or an element without law, it brings nothing that someone could ask for.
+    let divided: HashSet<&str> = units
+        .iter()
+        .filter(|unit| unit.paragraph.is_some())
+        .map(|unit| unit.article.as_str())
+        .collect();
+    let leaves = units
+        .iter()
+        .filter(|unit| unit.paragraph.is_some() || !divided.contains(unit.article.as_str()))
+        .map(|unit| (unit.start, unit.end));
+    let known = beside.iter().filter(whole).chain(texts).copied();
+    let known: Vec<Place> = leaves.chain(known).collect();
+    let (start, end) = elements.first().copied().unwrap_or_default();
+    for (from, to) in uncovered(data, start, end, &known) {
+        let mut at = from;
+        while let Some(Some((start, end))) = markup_at(&data[..to], at) {
+            at = end;
+            let own = &data[start..end];
+            let says = || String::from_utf8_lossy(own).contains(char::is_alphanumeric);
+            if own.starts_with(b"<?") || own.starts_with(b"<!--") && says() {
+                return Some(format!(
+                    "bytes {start} to {end} are an instruction or comment that can bring in or hold an article or paragraph"
+                ));
+            }
+        }
+    }
     None
+}
+
+/// Whether the tag at `start` has only attributes that name or style an element or say its language.
+/// Any other can hold the text of a paragraph, or the address of an image with it.
+fn only_names_itself(data: &[u8], start: usize) -> bool {
+    const NAMES: [&[u8]; 7] = [b"id", b"eid", b"wid", b"guid", b"class", b"style", b"lang"];
+    let Some(Some((_, end))) = markup_at(data, start) else {
+        return false;
+    };
+    let tag = &data[start..end - 1];
+    let mut rest = tag[1 + name_in(&data[start..end]).len()..].trim_ascii_start();
+    while let Some(equals) = rest.iter().position(|b| *b == b'=') {
+        let name = rest[..equals].trim_ascii_end();
+        let own = name.rsplit(|b| *b == b':').next().unwrap_or(name);
+        let space = name == b"xmlns" || name.starts_with(b"xmlns:");
+        if !space && !NAMES.iter().any(|known| own.eq_ignore_ascii_case(known)) {
+            return false;
+        }
+        let value = rest[equals + 1..].trim_ascii_start();
+        let quote = value.first();
+        let Some(length) = value.iter().skip(1).position(|b| Some(b) == quote) else {
+            return false;
+        };
+        rest = value[length + 2..].trim_ascii_start();
+    }
+    true
 }
 
 /// Whether a complete index without this label shows that it's absent. The label has to be written

@@ -1,0 +1,125 @@
+{
+  "about": "Each `add` goes at the end of an invented act with articles 1 and 2. `complete` is what the index says and `outcome` what a lookup of the article or paragraph gives. Before source-core 0.18.0-trial.10, the first ten gave absent_in_edition",
+  "cases": [
+    {
+      "name": "a paragraph in an attribute, around another paragraph",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item n='2' text='Gone.'><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "one word without a mark in that attribute",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item text='Gone'><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "a paragraph that is an image, around another paragraph",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item src='formula.png'><title>2</title><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "the attribute one element further out",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item text='Gone.'><item><para number='3'>Low.</para></item></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "an instruction beside a paragraph",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><?include p2.xml?></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "a comment beside a paragraph",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><!-- 2. Gone. --></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "an instruction in an element around the paragraphs",
+      "add": "<article number='3' status='valid'><paras><para number='1'>Ebb.</para><?include p2.xml?></paras></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "an instruction outside the articles",
+      "add": "<section><title>Article 7</title><?include a7.xml?></section>",
+      "article": "7",
+      "paragraph": null,
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "a comment outside the articles",
+      "add": "<section><title>Article 7</title><!-- Gone. --></section>",
+      "article": "7",
+      "paragraph": null,
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "an instruction between two articles",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para></article><?include a7.xml?><article number='4' status='valid'><para number='1'>Ebb.</para></article>",
+      "article": "7",
+      "paragraph": null,
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "paragraphs in an element without attributes",
+      "add": "<article number='3' status='valid'><paras><para number='1'>Ebb.</para></paras></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "paragraphs in an element with an id, a class and a language",
+      "add": "<article number='3' status='valid'><paras id='p' class='list plain' xml:lang='en'><para number='1'>Ebb.</para></paras></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an instruction and a comment inside a paragraph",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb<?page 4?> and<!-- a note --> flow.</para></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an instruction inside a title that both readings know",
+      "add": "<title>Seals<?break?></title>",
+      "article": "7",
+      "paragraph": null,
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an empty comment",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><!-- --></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    }
+  ]
+}
