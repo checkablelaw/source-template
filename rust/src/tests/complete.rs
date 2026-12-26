@@ -1,7 +1,7 @@
 //! When an index says that it lists every article and paragraph.
 
 use super::*;
-use crate::absence::{Evidence, incomplete, ordered};
+use crate::absence::{Evidence, incomplete, ordered, shows_absence};
 use crate::scan::Part;
 use crate::{OtherText, Unit};
 
@@ -147,52 +147,245 @@ fn what_both_readings_miss_keeps_an_index_from_being_complete() {
     let alone = [(ONE, "2", None), (P1, "1", Some("1"))];
     let said = with(&alone, title, &[title, P2]).unwrap();
     assert_eq!(said, "1(1) has no article around it");
-    let said = with(&all[..1], title, &[title]).unwrap();
-    assert!(
-        said.starts_with("neither reading found a paragraph"),
-        "{said}"
-    );
+    for more in [
+        "<Art n='2'>Gone.</Art>",
+        "<x:art xmlns:x='urn:x' n='2'>Gone.</x:art>",
+    ] {
+        let annex = format!("<annex>{more}</annex>");
+        let said = with(&all, &annex, &[&annex]).expect(more);
+        assert!(said.contains("the name of an article"), "{said}");
+    }
+}
+
+/// What `incomplete` says when article 1 has a paragraph and `second` is another article.
+fn beside_one(
+    second: &str,
+    label: &str,
+    inner: &[(&str, &str)],
+    no_law: &[&str],
+) -> Option<String> {
+    let one = "<art><p>Dry.</p></art>";
+    let law = format!("<act>{one}{second}</act>");
+    let mut units = vec![
+        (one, "1", None),
+        ("<p>Dry.</p>", "1", Some("1")),
+        (second, label, None),
+    ];
+    units.extend(inner.iter().map(|&(text, own)| (text, label, Some(own))));
+    why(&law, &units, &[&["<act>", "</act>"], no_law].concat())
 }
 
 #[test]
-fn a_paragraph_under_another_name_or_a_label_for_more_than_one_leaves_doubt() {
-    let one = "<art><p>Dry.</p></art>";
-    let said = |second: &str, label: &str, no_law: &[&str]| {
-        let law = format!("<act>{one}{second}</act>");
-        let units = [
-            (one, "1", None),
-            ("<p>Dry.</p>", "1", Some("1")),
-            (second, label, None),
-        ];
-        why(&law, &units, &[&["<act>", "</act>"], no_law].concat())
+fn a_label_that_isnt_written_as_a_question_would_write_it_leaves_doubt() {
+    let article = |label| beside_one("<art>Ebb.</art>", label, &[], &[]);
+    for label in ["2", "8a", "2bis"] {
+        assert_eq!(article(label), None, "{label}");
+    }
+    for label in ["2-4", "(2)", "2.", "8A", "8 a", "77ff"] {
+        let wanted = format!("{label} can stand for more than one, or has another spelling");
+        assert_eq!(article(label), Some(wanted));
+    }
+    assert_eq!(article("01").as_deref(), Some("01 is there twice"));
+    let second = "<art><p>Ebb.</p></art>";
+    let paragraph = |label| beside_one(second, "2", &[("<p>Ebb.</p>", label)], &[]);
+    for label in ["1", "12", "2a", "2bis"] {
+        assert_eq!(paragraph(label), None, "{label}");
+    }
+    for label in [
+        "(1)", "2.", "03", "1(a)", "ii", "1o", "3rd", "1.2", "2A", "1-3", "1 bis", "a",
+    ] {
+        let wanted = format!("2({label}) can stand for more than one, or has another spelling");
+        assert_eq!(paragraph(label), Some(wanted));
+    }
+    let raised = beside_one("<art>Article 2<sup>1</sup> Ebb.</art>", "2", &[], &[]).unwrap();
+    assert!(raised.contains("raised number"), "{raised}");
+}
+
+/// Beside its paragraphs, any words of an article can be one more paragraph, or another article.
+#[test]
+fn words_beside_the_paragraphs_of_an_article_leave_doubt() {
+    let own = ("<p>Ebb.</p>", "1");
+    let said = |more: &str, no_law: &[&str]| {
+        beside_one(
+            &format!("<art><p>Ebb.</p>{more}</art>"),
+            "2",
+            &[own],
+            no_law,
+        )
     };
-    for text in ["A tide of 1953.", "Read: <li>1. ebb</li><li>2. flood</li>"] {
+    let title = "<h>Article 2</h>";
+    for (more, no_law) in [("", &[][..]), (title, &[title]), ("<br/> &#8212; ", &[])] {
+        assert_eq!(said(more, no_law), None, "{more}");
+    }
+    let number = "<num>2</num>";
+    for (more, no_law) in [
+        ("<alinea><num>2</num>Gone.</alinea>", &[number][..]),
+        ("<alinea n='2'>Gone.</alinea>", &[]),
+        ("<alinea>a) Gone.</alinea>", &[]),
+        ("<x><![CDATA[2. Gone.]]></x>", &[]),
+        ("<h>Article 2</h><q>Gone.</q>", &[title]),
+        ("&#71;one.", &[]),
+        ("&#50;", &[]),
+    ] {
+        let why = said(more, no_law).expect(more);
+        assert!(why.contains("beside its paragraphs"), "{why}");
+    }
+}
+
+#[test]
+fn both_readings_have_to_find_the_same_and_by_another_command() {
+    let law = "<act><art><p>Dry.</p></art></act>";
+    let part = |text: &str, article: Option<&str>, paragraph: Option<&str>| {
+        let start = law.find(text).unwrap();
+        Part {
+            start,
+            end: start + text.len(),
+            article: article.map(str::to_string),
+            paragraph: paragraph.map(str::to_string),
+            no_law: article.is_none(),
+            status: Status::Current,
+        }
+    };
+    let parts = vec![
+        part("<act>", None, None),
+        part("<art><p>Dry.</p></art>", Some("1"), None),
+        part("<p>Dry.</p>", Some("1"), Some("1")),
+        part("</act>", None, None),
+    ];
+    let unit = |part: &Part| Unit {
+        article: part.article.clone().unwrap(),
+        paragraph: part.paragraph.clone(),
+        path: format!("/{}", part.start),
+        parents: Vec::new(),
+        start: part.start,
+        end: part.end,
+        status: part.status,
+        more: Vec::new(),
+    };
+    let units = [unit(&parts[1]), unit(&parts[2])];
+    let said = |units: &[Unit]| {
+        let evidence = Evidence {
+            data: law.as_bytes(),
+            units,
+            parts: Some(&parts),
+            shapes: &["9a".into()],
+            loose: &[],
+        };
+        incomplete(&evidence, &[])
+    };
+    assert_eq!(said(&units), None);
+    let fewer = said(&units[..1]).unwrap();
+    assert!(fewer.starts_with("only the second reading has"), "{fewer}");
+
+    let program = |second: &str| {
+        let conf = format!("{CONF}\nedition.program = a b\n{second}\n");
+        Readers::new(Settings::new(&conf).unwrap(), true)
+    };
+    assert!(program("parts.program = a b").one_program);
+    assert!(!program("parts.program = a c").one_program);
+    let conf = format!("{CONF}\nunit = sibling_elements\n");
+    assert!(Readers::new(Settings::new(&conf).unwrap(), true).runs);
+
+    let said = |change: fn(&mut Readers)| {
+        one_day(&[], |_, readers| {
+            change(readers);
+            reread(readers, |reading| {
+                reading.texts = Some(Vec::new());
+                for unit in &mut reading.units {
+                    unit.more = days();
+                }
+            });
+        })
+        .unwrap()
+    };
+    let whole = said(|_| {});
+    assert!(whole.contains("\ncomplete\t"), "{whole}");
+    let changes: [fn(&mut Readers); 2] = [
+        |readers| readers.one_program = true,
+        |readers| readers.runs = true,
+    ];
+    for change in changes {
+        let said = said(change);
+        assert!(said.contains("\nnot complete\t"), "{said}");
+    }
+}
+
+/// A complete index answers only a question written the way its own labels are. The Engine has to
+/// follow the same rule.
+#[test]
+fn a_question_in_another_spelling_isnt_answered_with_an_absence() {
+    let label = |article: &str, paragraph: Option<&str>| {
+        (article.to_string(), paragraph.map(str::to_string))
+    };
+    let listed = [
+        label("1", None),
+        label("1", Some("1")),
+        label("1", Some("2")),
+        label("2", None),
+        label("8a", None),
+        // With this one, 8A is written as another label is, and still is 8a.
+        label("12A", None),
+        label("L. 1-2", None),
+        label("R. 1-2", None),
+    ];
+    let units = listed.map(|(article, paragraph)| Unit {
+        article,
+        paragraph,
+        path: "/".into(),
+        parents: Vec::new(),
+        start: 0,
+        end: 1,
+        status: Status::Current,
+        more: Vec::new(),
+    });
+    for (article, paragraph, proven) in [
+        ("3", None, true),
+        ("8b", None, true),
+        ("230ob", None, true),
+        ("L. 1-3", None, true),
+        ("3", Some("(1)"), true),
+        ("1", Some("3"), true),
+        ("1", Some("2a"), true),
+        ("01", None, false),
+        ("1.", None, false),
+        ("(1)", None, false),
+        ("8A", None, false),
+        ("8 a", None, false),
+        ("L.1-2", None, false),
+        ("l. 1-2", None, false),
+        ("Article 1", None, false),
+        ("II", None, false),
+        ("", None, false),
+        ("1", Some("(2)"), false),
+        ("1", Some("02"), false),
+        ("1", Some("2e"), false),
+        ("1", Some("2nd"), false),
+        ("1", Some("ii"), false),
+        ("1", Some("a"), false),
+        // Article 2 has no paragraph with a number of its own, so it can have some without.
+        ("2", Some("1"), false),
+        ("2", Some("a"), false),
+    ] {
         assert_eq!(
-            said(&format!("<art>{text}</art>"), "2", &[]),
-            None,
-            "{text}"
+            shows_absence(&units, article, paragraph),
+            proven,
+            "{article} {paragraph:?}"
         );
     }
-    for text in [
-        "1. Ebb.",
-        "<li>(1) Ebb.</li>",
-        "&#167; 1 Ebb.",
-        "<b/>\n <i>1</i> Ebb.",
-    ] {
-        let why = said(&format!("<art>{text}</art>"), "2", &[]).expect(text);
-        assert!(why.contains("start with a number"), "{why}");
+    let two = [
+        ("2", None, "found"),
+        ("2", Some("1"), "not_indexed"),
+        ("02", None, "not_indexed"),
+    ];
+    for (article, paragraph, outcome) in two {
+        let tide = Tide {
+            absent: (article, paragraph),
+            ..Tide::default()
+        };
+        let built = build(tide, None, &[]);
+        assert_eq!(complete(&built), Some(true));
+        assert_eq!(built.outcome, outcome, "{article} {paragraph:?}");
     }
-    let title = "<h>Article 2</h>";
-    let titled = said(&format!("<art>{title}1. Ebb.</art>"), "2", &[title]).unwrap();
-    assert!(titled.contains("start with a number"), "{titled}");
-    for (label, wanted) in [
-        ("2-4", "2-4 can stand for more than one"),
-        ("(1)", "(1) is there twice"),
-    ] {
-        assert_eq!(said("<art>Ebb.</art>", label, &[]).as_deref(), Some(wanted));
-    }
-    let raised = said("<art>Article 2<sup>1</sup> Ebb.</art>", "2", &[]).unwrap();
-    assert!(raised.contains("raised number"), "{raised}");
 }
 
 /// A day left out isn't a day that the file doesn't give.

@@ -249,17 +249,30 @@ In a large law, `absence not proven` can name thousands of places in one line.
 
 ### When an index is complete
 
-An index says `complete: true` when it lists every article and paragraph of the edition. The Engine then answers `absent_in_edition` for any other one, without an entry in `outline.json`. You can't set it: the core works it out for each edition, and only for an index with the [days, headings and texts](#days-references-and-other-texts) that your own reader states. In doubt it's `false`. All of these have to hold:
+An index says `complete: true` when it lists every article of the edition, and every numbered paragraph of each article that has any. `lookup` can then answer `absent_in_edition` without an entry in `outline.json`. You can't set it: the core works it out for each edition, and only for an index with the [days, headings and texts](#days-references-and-other-texts) that your own reader states. In doubt it's `false`. All of these have to hold:
 
 - Both readings found the same articles and paragraphs, and two different commands made them.
 - Every other piece of the file is a text your reader states, or a part that the second reading calls `no_law`. No recorded file is outside every edition.
-- Each label stands for one article or paragraph, and none is there twice.
-- No other element has the name that an article or paragraph has in this file. When both readings skip an article, or call it `no_law`, its name still shows it.
-- There is a paragraph somewhere, and no article has words of its own, before or after its paragraphs, that start with a number. Those can be a paragraph under another name.
+- Each label stands for one article or paragraph, and none is there twice. An article's label looks exactly like `article.looks_like`. A paragraph's label is a number, with or without small letters behind it: `2` or `2a`, and not `(2)`, `2.`, `02`, `2(a)`, `2o` or `ii`.
+- No other element has the name that an article or paragraph has in this file, whatever its capitals or prefix. When both readings skip an article, or call it `no_law`, its name still shows it.
+- An article with paragraphs has no words beside them, except in parts with `no_law`. Those words can be a paragraph under another name.
 
 `check-inputs` prints `complete` or `not complete` for each edition, with the first reason and its place. An amendment that quotes an article in the publisher's own notes also keeps an edition from being complete. State what's absent in `outline.json` then.
 
-The core can't see everything. It misses an article under a name that no article or paragraph has, when both readings call it `no_law`. It also can't see that two commands run the same code. A heading that only mentions an article doesn't count against an index, and neither does a text outside the articles, such as an annex with numbers of its own. The Engine tells readers about those texts in `unserved_texts`.
+A complete index only answers a question that is written the way its own labels are. These give `not_indexed`:
+
+- another spelling, such as article `01`, `8A` or `Article 8`, or paragraph `(2)`, `2e` or `2nd`
+- a paragraph of an article for which the index lists none, because that article can have paragraphs without a number, or under another name
+
+The Engine has to follow the same rule, because the index can't enforce it.
+
+The core can't see everything. It misses these:
+
+- an article under a name that no article or paragraph has, when both readings call it `no_law` or your reader calls it a text
+- an article or paragraph written inside the element of another one, such as a heading `Article 2` in the middle of article 1. When article 1 has paragraphs, words beside those do count
+- two commands that run the same code
+
+A heading that only mentions an article doesn't count against an index, and neither does a text outside the articles, such as an annex with numbers of its own. The Engine tells readers about those texts in `unserved_texts`.
 
 ## Limits
 

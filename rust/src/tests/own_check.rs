@@ -158,3 +158,14 @@ fn a_source_without_its_own_check_is_named() {
         assert!(with.contains("own check, not reviewed\t'sh "), "{with}");
     }
 }
+
+#[test]
+fn a_check_written_in_rust_is_named_as_well() {
+    let said = one_day(&[], |_, readers| {
+        readers.inputs = Some(Box::new(|_| Ok(())));
+    })
+    .unwrap();
+    assert!(!said.contains("no check of its own"), "{said}");
+    let line = "own check, not reviewed\t`readers.inputs` in main.rs accepted the files";
+    assert!(said.contains(line), "{said}");
+}

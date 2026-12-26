@@ -333,22 +333,30 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
             "bytes {start} to {end} are outside the articles and the texts your reader states"
         ));
     }
-    if !units.iter().any(|unit| unit.paragraph.is_some()) {
-        return Some(
-            "neither reading found a paragraph, so nothing shows that there is none".into(),
-        );
-    }
     // One label can stand for more than one, as in 5-9, and one that lost its raised number for
-    // another.
-    let vague = |unit: &&Unit| {
-        !is_article(&unit.article, shapes)
-            || unit
-                .paragraph
-                .as_deref()
-                .is_some_and(|own| single(own).is_none())
+    // another. A lookup compares letter by letter, so nobody who asks for 8a finds 8A.
+    let counted = counted(parts);
+    let vague = |unit: &&Unit| match unit.paragraph.as_deref() {
+        Some(own) => {
+            let digits = own.trim_end_matches(|c: char| c.is_ascii_lowercase());
+            let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+            !plain
+                || digits.starts_with('0')
+                || own != digits && can_hold(own, digits)
+                || !open_ranges(own, None).is_empty()
+        }
+        None => {
+            let own = unit.article.as_str();
+            let open = !open_ranges(own, None).is_empty();
+            !shapes.iter().any(|shape| looks_like(own, shape))
+                || open && !counted.contains(&((unit.start, unit.end), own))
+        }
     };
     if let Some(unit) = units.iter().find(vague) {
-        return Some(format!("{} can stand for more than one", named(unit)));
+        return Some(format!(
+            "{} can stand for more than one, or has another spelling",
+            named(unit)
+        ));
     }
     if let Some(unit) = after_raised(data, units).first() {
         let own = named(unit);
@@ -371,8 +379,10 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
     }
     // What both readings pass over in the same way still has the name of an article or paragraph.
     let name = |start: usize| {
-        let tag = markup_at(data, start).flatten();
-        tag.map(|(start, end)| name_in(&data[start..end]))
+        let (start, end) = markup_at(data, start).flatten()?;
+        let name = name_in(&data[start..end]);
+        let local = name.rsplit(|b| *b == b':').next().unwrap_or(name);
+        Some(local.to_ascii_lowercase())
     };
     let names: HashSet<_> = places.iter().map(|place| name(place.0)).collect();
     let starts: BTreeSet<usize> = places.iter().map(|place| place.0).collect();
@@ -383,30 +393,88 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
             "bytes {start} to {end} have the name of an article or paragraph, and neither reading has it"
         ));
     }
-    // A paragraph under another name is a text in its article, before or after the paragraphs, that
-    // starts with a number. A number further on is one of a list.
+    // Beside its paragraphs, an article's own words can be one more under another name. For an
+    // article without any, `shows_absence` leaves every question about a paragraph open.
     let beside = parts.iter().filter(|part| part.no_law);
     let beside: Vec<Place> = beside.map(|part| (part.start, part.end)).collect();
-    let inner = units.iter().filter(|unit| unit.paragraph.is_some());
-    let inner: Vec<Place> = inner.map(|unit| (unit.start, unit.end)).collect();
     let words = |&(start, end): &Place| {
-        let words = untagged(&String::from_utf8_lossy(&data[start..end]), None);
-        let words = referred(&words);
-        let words = words.trim_start_matches(|c: char| !c.is_alphanumeric());
-        words.chars().next()
+        let text = String::from_utf8_lossy(&data[start..end]);
+        let text = referred(&untagged(&text, None));
+        // The text of a CDATA section stands between a `<` and a `>`.
+        data[start..end].windows(9).any(|w| w == b"<![CDATA[")
+            || text.contains(char::is_alphanumeric)
     };
     for article in units.iter().filter(|unit| unit.paragraph.is_none()) {
-        for (start, end) in uncovered(data, article.start, article.end, &inner) {
-            let first = uncovered(data, start, end, &beside);
-            if first.iter().find_map(words).is_some_and(char::is_numeric) {
-                return Some(format!(
-                    "the words of {} at bytes {start} to {end} start with a number, as a paragraph does",
-                    named(article)
-                ));
-            }
+        let inner = units.iter().filter(|unit| {
+            unit.paragraph.is_some() && article.start <= unit.start && unit.end <= article.end
+        });
+        let mut covered: Vec<Place> = inner.map(|unit| (unit.start, unit.end)).collect();
+        if covered.is_empty() {
+            continue;
+        }
+        covered.extend(&beside);
+        let own = uncovered(data, article.start, article.end, &covered);
+        if let Some((start, end)) = own.into_iter().find(words) {
+            return Some(format!(
+                "{} has words beside its paragraphs, at bytes {start} to {end}",
+                named(article)
+            ));
         }
     }
     None
+}
+
+/// Whether a complete index without this label shows that it's absent. The label has to be written
+/// the way those beside it are, or the index can have it in another spelling. Beside means the other
+/// articles, or the paragraphs of the article itself. The Engine has to follow the same rule.
+pub fn shows_absence(units: &[Unit], article: &str, paragraph: Option<&str>) -> bool {
+    let is_there = units.iter().any(|unit| unit.article == article);
+    let within = paragraph.filter(|_| is_there);
+    let beside = units.iter().filter_map(|unit| match within {
+        Some(_) => unit
+            .paragraph
+            .as_deref()
+            .filter(|_| unit.article == article),
+        None => unit.paragraph.is_none().then_some(unit.article.as_str()),
+    });
+    let beside: Vec<&str> = beside.collect();
+    let asked = within.unwrap_or(article);
+    // The second paragraph is also asked for as 2e or 2nd.
+    let bare = asked.trim_end_matches(char::is_alphabetic);
+    let ordinal = within.is_some() && ORDINALS.contains(&&asked[bare.len()..]);
+    beside.iter().any(|own| form(own) == form(asked))
+        && !beside
+            .iter()
+            .any(|own| letters(own) == letters(asked) || ordinal && *own == bare)
+}
+
+/// How a label is written: `9` for a number with the letters behind it, and `09` when it starts
+/// with a zero. Anything else is itself, so 8a and 12 are both `9`, and `(8)` is `(9)`.
+fn form(label: &str) -> String {
+    let mut out = String::new();
+    let mut rest = label;
+    while let Some(c) = rest.chars().next() {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() == rest.len() {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        out += if c == '0' { "09" } else { "9" };
+        rest = after.trim_start_matches(|c: char| c.is_ascii_lowercase());
+    }
+    out
+}
+
+/// The letters and digits of a label, whatever its capitals, marks and leading zeros.
+fn letters(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.to_lowercase().chars().filter(|c| c.is_alphanumeric()) {
+        if c != '0' || out.ends_with(|c: char| c.is_ascii_digit()) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The text with references such as `&#160;` and `&#x2013;` as the character they stand for.

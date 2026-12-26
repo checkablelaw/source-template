@@ -1,7 +1,8 @@
 //! The rules: what the records may say, what a lookup answers and what goes into a package.
 
 use crate::absence::{
-    Evidence, after_raised, compare, incomplete, ordered, other_words, silent_words, unproven,
+    Evidence, after_raised, compare, incomplete, ordered, other_words, shows_absence, silent_words,
+    unproven,
 };
 use crate::answer::{text_json, unit_json, unreadable_json};
 use crate::date::{
@@ -1911,15 +1912,19 @@ impl Source {
     /// current, or why the edition can't be read.
     pub fn statuses(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
-        lines.push(match &self.readers.own_check {
+        let own_check = match (&self.readers.own_check, &self.readers.inputs) {
+            (_, None) => None,
+            (Some(command), _) => Some(format!("'{}'", one_line(command))),
+            (None, Some(_)) => Some("`readers.inputs` in main.rs".into()),
+        };
+        lines.push(match own_check {
             None => "no check of its own\tonly facts.json says which language the files are in, when the list was \
                      made, when each edition was shown and what an edition without an end means. Compare those with \
                      the publisher"
                 .into(),
-            Some(command) => format!(
-                "own check, not reviewed\t'{}' accepted the files. Whoever wrote it has to be right, so compare \
-                 facts.json with the publisher too",
-                one_line(command)
+            Some(check) => format!(
+                "own check, not reviewed\t{check} accepted the files. Whoever wrote it has to be right, so compare \
+                 facts.json with the publisher too"
             ),
         });
         for (work, edition, file) in self.held() {
@@ -1956,8 +1961,8 @@ impl Source {
                 ));
                 lines.push(match self.incomplete(&held)? {
                     None => format!(
-                        "complete\t{name}\tboth readings account for the whole file, so a lookup says that any other \
-                         article or paragraph is absent"
+                        "complete\t{name}\tboth readings account for the whole file, so a lookup says that another \
+                         article is absent, or another paragraph beside numbered ones"
                     ),
                     Some(why) => format!("not complete\t{name}\t{why}"),
                 });
@@ -2263,8 +2268,9 @@ impl Source {
                 return Ok(answer);
             }
             // Only the newer index can say that it's complete, and the Engine answers from that.
-            let complete =
-                states_more(reading, file.data.len())? && self.incomplete(&file)?.is_none();
+            let complete = states_more(reading, file.data.len())?
+                && shows_absence(&reading.units, article, paragraph)
+                && self.incomplete(&file)?.is_none();
             let missing = in_edition(match complete {
                 true => "absent_in_edition",
                 false => "not_indexed",
@@ -2869,10 +2875,12 @@ fn check_edition(
 
 /// Every entry whose status says less than that of its whole, with both. The Engine refuses a
 /// package that has one: repealed and not yet in force hold for everything inside, and a paragraph
-/// is only current when its article is. Bytes and paths both say what is inside.
+/// is only current when its article is. Bytes, paths and `parents` each say what is inside.
 fn milder(reading: &Reading) -> Vec<(&str, Status, Status)> {
     struct Entry<'a> {
         path: &'a str,
+        /// Its `parents` as a path that ends in a slash.
+        parents: String,
         place: (usize, usize),
         status: Status,
         article: Option<&'a str>,
@@ -2886,6 +2894,7 @@ fn milder(reading: &Reading) -> Vec<(&str, Status, Status)> {
     };
     let units = reading.units.iter().map(|unit| Entry {
         path: &unit.path,
+        parents: format!("/{}/", unit.parents.join("/")),
         place: (unit.start, unit.end),
         status: unit.status,
         article: Some(&unit.article),
@@ -2893,6 +2902,7 @@ fn milder(reading: &Reading) -> Vec<(&str, Status, Status)> {
     });
     let texts = reading.texts.iter().flatten().map(|text| Entry {
         path: &text.path,
+        parents: String::new(),
         place: (text.start, text.end),
         status: text.status,
         article: None,
@@ -2901,12 +2911,14 @@ fn milder(reading: &Reading) -> Vec<(&str, Status, Status)> {
     let entries: Vec<Entry> = units.chain(texts).collect();
     let around = |own: &Entry| {
         let holds = |other: &&Entry| {
-            let under = own.path.strip_prefix(other.path);
+            let under = |path: &str| {
+                let rest = path.strip_prefix(other.path);
+                rest.is_some_and(|rest| rest.starts_with('/'))
+            };
             let within = other.place.0 <= own.place.0 && own.place.1 <= other.place.1;
             let its_article = own.paragraph && !other.paragraph && own.article == other.article;
             let holds_inside = matches!(other.status, Status::Repealed | Status::NotYetInForce);
-            (within || under.is_some_and(|rest| rest.starts_with('/')))
-                && (holds_inside || its_article)
+            (within || under(own.path) || under(&own.parents)) && (holds_inside || its_article)
         };
         let around = entries
             .iter()

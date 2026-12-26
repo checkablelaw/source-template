@@ -325,10 +325,61 @@ fn a_text_is_never_milder_than_what_is_around_it() {
             "{problem}"
         );
     }
-    // Article 2 is repealed, and this path says that the part is in it.
-    let problem = tide(Current, "{2}/Part", Current);
-    assert!(
-        problem.starts_with("status_milder_than_around_it\t"),
-        "{problem}"
-    );
+    // Article 2 is repealed, and this path says that the part is in it. In the second case only the
+    // bytes say what the part is in.
+    for problem in [
+        tide(Current, "{2}/Part", Current),
+        tide(Repealed, "/Part", Current),
+    ] {
+        assert!(
+            problem.starts_with("status_milder_than_around_it\t"),
+            "{problem}"
+        );
+    }
+}
+
+/// The Engine looks at `parents` as well as at the path and the bytes.
+#[test]
+fn a_unit_is_never_milder_than_a_parent_its_reader_names() {
+    let said = |parents: fn(&str) -> Vec<String>| {
+        let change: Change = Box::new(move |reading| {
+            let repealed = reading.units.iter().find(|unit| unit.article == "2");
+            let repealed = repealed.unwrap().path[1..].to_string();
+            for unit in &mut reading.units {
+                if unit.article == "1" && unit.paragraph.is_none() {
+                    unit.parents = parents(&repealed);
+                }
+            }
+        });
+        Tide::default().build_with(Some(change)).problem
+    };
+    assert_eq!(said(|_| Vec::new()), "");
+    assert_eq!(said(|repealed| vec![format!("{repealed}0")]), "");
+    let inside: [fn(&str) -> Vec<String>; 2] = [
+        |repealed| vec![repealed.into()],
+        |repealed| vec![repealed.into(), "Part1".into()],
+    ];
+    for parents in inside {
+        let problem = said(parents);
+        assert!(
+            problem.starts_with("status_milder_than_around_it\t"),
+            "{problem}"
+        );
+    }
+}
+
+/// An unknown status holds for nothing inside, except that a paragraph can't be current then.
+#[test]
+fn a_paragraph_is_never_milder_than_its_own_article() {
+    let said = |own: Status| {
+        let change: Change = Box::new(move |reading| {
+            let article = reading
+                .units
+                .iter_mut()
+                .find(|unit| unit.paragraph.is_none());
+            article.unwrap().status = own;
+        });
+        Tide::default().build_with(Some(change)).problem
+    };
+    assert!(said(Status::Unknown).contains("status_milder_than_around_it\t"));
 }
