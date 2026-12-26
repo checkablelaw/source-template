@@ -1,1 +1,2 @@
 inputs/** -text
+profiles/*/inputs/** -text

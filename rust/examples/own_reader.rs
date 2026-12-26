@@ -2,7 +2,7 @@
 //! `reader.conf` can't describe your format, for instance because an article's number has to be
 //! worked out.
 
-use checkable_source::{Listed, Reading, Unit, Unreadable, run, sha512, unreadable, xml};
+use checkable_source::{Listed, Reading, Status, Unit, Unreadable, run, sha512, unreadable, xml};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -18,7 +18,11 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
     }
     let elements = xml::parse(data)?;
     let mut units: Vec<Unit> = Vec::new();
+    let mut statuses: Vec<Status> = Vec::new();
     for element in &elements {
+        let around = element.parent.map(|parent| statuses[parent]);
+        let status = status(element, around)?;
+        statuses.push(status);
         let refusal = unreadable("unsupported_structure", element.start);
         let parent = element.parent.map(|parent| &elements[parent]);
         let number = element.attribute("number").unwrap_or_default().trim();
@@ -36,7 +40,6 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
         // The last unit without a paragraph is the article around this one.
         let article = units.iter().rfind(|unit| unit.paragraph.is_none());
         let article = article.filter(|_| element.name == "para");
-        let own = element.attribute("repealed") == Some("yes");
         let unit = Unit {
             article: article.map_or(number, |article| &article.article).into(),
             paragraph: article.map(|_| number.into()),
@@ -47,7 +50,7 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
             parents: article.iter().map(|a| a.path[1..].into()).collect(),
             start: element.start,
             end: element.end,
-            repealed: Some(own || article.is_some_and(|a| a.repealed == Some(true))),
+            status,
         };
         if units.iter().any(|other| other.path == unit.path) {
             return Err(refusal);
@@ -68,6 +71,24 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
             units,
         }),
     }
+}
+
+/// What the file marks this element as, with the status of the element around it.
+fn status(element: &xml::Element, around: Option<Status>) -> Result<Status, Unreadable> {
+    let around = around.unwrap_or(Status::Unknown);
+    let own = element.attribute("status");
+    Ok(match (own, around, element.name) {
+        // Never guess what a new mark means.
+        (Some(mark), ..) if !["valid", "planned", "gone"].contains(&mark) => {
+            return Err(unreadable("unsupported_status", element.start));
+        }
+        (Some("gone"), ..) | (_, Status::Repealed, _) => Status::Repealed,
+        (Some("planned"), ..) | (_, Status::NotYetInForce, _) => Status::NotYetInForce,
+        // Only the article's own mark says that it's in force, and its paragraphs follow it.
+        (Some("valid"), _, "article") => Status::Current,
+        (_, around, "para") => around,
+        _ => Status::Unknown,
+    })
 }
 
 fn read_publisher_list(data: &[u8]) -> Result<Vec<Listed>, Unreadable> {
@@ -92,6 +113,7 @@ fn read_publisher_list(data: &[u8]) -> Result<Vec<Listed>, Unreadable> {
             from: needed("in-force")?,
             until: row.attribute("until").map(String::from),
             file: row.attribute("file").map(String::from),
+            address: None,
             sha512: digest.map(|d| sha512(d, row.start)).transpose()?,
         })
     };

@@ -1,0 +1,6 @@
+<list>
+  <row id="kst-90001-7" kind="paper" language="en" file="kst-90001-7.xml" sha256="fc209fedfca3c0602c984d3f21ffed6396552ab6ad80db96d9ac9da9afc327c1"/>
+  <row id="blg-700001" kind="annex" language="en" file="blg-700001.xml" sha256="7aed94013658547565eba36f24d3fb8b5dd0479180d5c84e67c6af732c05e2c9"/>
+  <row id="AT.90077" kind="decision" language="en" file="AT.90077.en.xml" sha256="8c059671c2e75887622f1d398fbc870e69bfac2d9f925710c93de719e5bae0f9"/>
+  <row id="AT.90077" kind="decision" language="pt" file="AT.90077.pt.xml" sha256="96b1e1f823bef511c136efe07af15c27b39e15b641183aa8c775cac768009c20"/>
+</list>

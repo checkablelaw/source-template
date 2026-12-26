@@ -3,6 +3,8 @@
 //! It walks over the tags without building a tree, takes its labels from the `second.` lines in
 //! `reader.conf`, and says what every byte of the file is.
 
+use crate::Status;
+use crate::conf::Marks;
 use std::collections::HashSet;
 
 /// A part of a file as the second reading sees it.
@@ -15,6 +17,8 @@ pub struct Part {
     /// True only when nobody could ask for anything in it, such as markup or a title. Never for an
     /// annex.
     pub no_law: bool,
+    /// Of an article or paragraph, worked out again from the file. `Unknown` for any other part.
+    pub status: Status,
 }
 
 #[derive(Debug)]
@@ -23,6 +27,7 @@ pub struct Scan {
     /// `@number`, or the name of the first element inside that holds the number.
     pub article_number: Vec<String>,
     pub paragraph: Option<(String, Vec<String>)>,
+    pub marks: Option<Marks>,
     pub no_law: Vec<String>,
     /// Elements whose articles belong to another text.
     pub skip: Vec<String>,
@@ -31,6 +36,34 @@ pub struct Scan {
 /// Where every element of a file starts and ends, or `None` when its tags don't pair up. It checks
 /// the places of a reader that nobody read again.
 pub fn elements(data: &[u8]) -> Option<HashSet<(usize, usize)>> {
+    paired(data, &[])
+}
+
+/// As `elements`, for a page in HTML that isn't XML too: `<br>` and the other elements that HTML
+/// never closes stand alone. Every other tag still has to pair up.
+pub fn html_elements(data: &[u8]) -> Option<HashSet<(usize, usize)>> {
+    const NEVER_CLOSED: [&str; 13] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    ];
+    let mut at = 0;
+    while let Some((start, end)) = markup_at(data, at)? {
+        let tag = &data[start..end];
+        if !tag.starts_with(b"<!") && !tag.starts_with(b"<?") {
+            let html = name_in(tag).eq_ignore_ascii_case(b"html");
+            return html.then(|| paired(data, &NEVER_CLOSED)).flatten();
+        }
+        at = end;
+    }
+    None
+}
+
+fn paired(data: &[u8], alone: &[&str]) -> Option<HashSet<(usize, usize)>> {
+    let stands_alone = |name: &[u8]| {
+        alone
+            .iter()
+            .any(|a| name.eq_ignore_ascii_case(a.as_bytes()))
+    };
     let mut found = HashSet::new();
     let mut open: Vec<(&[u8], usize)> = Vec::new();
     let mut at = 0;
@@ -44,7 +77,7 @@ pub fn elements(data: &[u8]) -> Option<HashSet<(usize, usize)>> {
         if rest.starts_with(b"</") {
             let (_, start) = open.pop().filter(|(own, _)| *own == name)?;
             found.insert((start, end));
-        } else if rest.ends_with(b"/>") {
+        } else if rest.ends_with(b"/>") || stands_alone(name) {
             found.insert((start, end));
         } else {
             open.push((name, start));
@@ -67,7 +100,7 @@ pub fn occurs(data: &[u8], name: &str) -> bool {
 
 /// The next markup from `at`, as `Some(None)` at the end of the file and `None` when it's unclosed.
 #[allow(clippy::option_option)]
-fn markup_at(data: &[u8], at: usize) -> Option<Option<(usize, usize)>> {
+pub fn markup_at(data: &[u8], at: usize) -> Option<Option<(usize, usize)>> {
     let Some(start) = position(data, at, b"<") else {
         return Some(None);
     };
@@ -80,7 +113,7 @@ fn markup_at(data: &[u8], at: usize) -> Option<Option<(usize, usize)>> {
     Some(Some((start, end)))
 }
 
-fn name_in(tag: &[u8]) -> &[u8] {
+pub fn name_in(tag: &[u8]) -> &[u8] {
     let name = &tag[1 + usize::from(tag.starts_with(b"</"))..tag.len() - 1];
     let length = name.iter().take_while(|b| !b" \t\r\n/".contains(b)).count();
     &name[..length]
@@ -91,6 +124,8 @@ struct Open<'a> {
     start: usize,
     inside: usize,
     number: Option<String>,
+    /// The publisher's mark in its opening tag.
+    mark: Option<&'a [u8]>,
     /// Something in it is a part of its own.
     divided: bool,
     holds_units: bool,
@@ -144,6 +179,10 @@ impl Scan {
                     start,
                     inside: end,
                     number: None,
+                    mark: self
+                        .marks
+                        .as_ref()
+                        .and_then(|marks| in_tag(rest, &marks.attribute)),
                     divided: false,
                     holds_units: false,
                     words: Vec::new(),
@@ -180,7 +219,7 @@ impl Scan {
                     Some(around) if depth > around => {}
                     _ => {
                         closed_off = None;
-                        self.close(&open, this, tag, end, &mut parts);
+                        self.close(&open, this, tag, end, &mut parts)?;
                     }
                 }
             }
@@ -196,23 +235,66 @@ impl Scan {
         paragraph.is_some_and(|(element, _)| element.as_bytes() == name)
     }
 
-    fn close(&self, around: &[Open], this: Open, tag: usize, end: usize, parts: &mut Vec<Part>) {
-        let whole = |article: Option<String>, paragraph| Part {
+    /// Goes down from the outermost element to the unit. A mark that takes text out of force holds
+    /// for everything below it, and one that says current only for the article that has it.
+    fn status(&self, around: &[Open], this: &Open) -> Result<Status, String> {
+        let Some(marks) = &self.marks else {
+            return Ok(Status::Unknown);
+        };
+        let (mut repealed, mut later, mut current) = (false, false, false);
+        for open in around.iter().chain([this]) {
+            let is_article = open.name == self.article.as_bytes();
+            current &= !is_article;
+            let Some(mark) = open.mark else { continue };
+            match marks.status(mark) {
+                Some(Status::Repealed) => repealed = true,
+                Some(Status::NotYetInForce) => later = true,
+                Some(_) => current |= is_article,
+                None => {
+                    let at = open.start;
+                    return Err(format!("a status reader.conf doesn't have at byte {at}"));
+                }
+            }
+        }
+        Ok(match (repealed, later, current) {
+            (true, ..) => Status::Repealed,
+            (_, true, _) => Status::NotYetInForce,
+            (.., true) => Status::Current,
+            _ => Status::Unknown,
+        })
+    }
+
+    fn close(
+        &self,
+        around: &[Open],
+        this: Open,
+        tag: usize,
+        end: usize,
+        parts: &mut Vec<Part>,
+    ) -> Result<(), String> {
+        let whole = |article: Option<String>, paragraph, status| Part {
             start: this.start,
             end,
             article,
             paragraph,
             no_law: false,
+            status,
         };
         if self.no_law.iter().any(|name| name.as_bytes() == this.name) {
-            return parts.push(markup(this.start, end));
+            parts.push(markup(this.start, end));
+            return Ok(());
         }
         if self.is_paragraph(this.name) {
             let article = around.iter().rfind(|o| o.name == self.article.as_bytes());
             let article = article.and_then(|article| article.number.clone());
             let labels = article.zip(this.number.clone());
+            let status = match labels {
+                Some(_) => self.status(around, &this)?,
+                None => Status::Unknown,
+            };
             let (article, paragraph) = labels.unzip();
-            return parts.push(whole(article, paragraph));
+            parts.push(whole(article, paragraph, status));
+            return Ok(());
         }
         if this.divided && !self.skip.iter().any(|name| name.as_bytes() == this.name) {
             parts.push(markup(this.start, this.inside));
@@ -229,10 +311,15 @@ impl Scan {
             }
         }
         if this.name == self.article.as_bytes() {
-            parts.push(whole(this.number.clone(), None));
+            let status = match this.number {
+                Some(_) => self.status(around, &this)?,
+                None => Status::Unknown,
+            };
+            parts.push(whole(this.number.clone(), None, status));
         } else if !around.is_empty() {
-            parts.push(whole(None, None));
+            parts.push(whole(None, None, Status::Unknown));
         }
+        Ok(())
     }
 }
 
@@ -243,10 +330,11 @@ fn markup(start: usize, end: usize) -> Part {
         article: None,
         paragraph: None,
         no_law: true,
+        status: Status::Unknown,
     }
 }
 
-fn position(data: &[u8], from: usize, wanted: &[u8]) -> Option<usize> {
+pub fn position(data: &[u8], from: usize, wanted: &[u8]) -> Option<usize> {
     let found = data[from..].windows(wanted.len()).position(|w| w == wanted);
     found.map(|at| from + at)
 }
@@ -266,6 +354,22 @@ fn tag_end(data: &[u8], start: usize) -> Option<usize> {
     None
 }
 
+/// The value of this attribute as it stands in the tag.
+fn in_tag<'a>(tag: &'a [u8], attribute: &str) -> Option<&'a [u8]> {
+    let mut from = 0;
+    loop {
+        let at = position(tag, from, attribute.as_bytes())?;
+        let after = tag[at + attribute.len()..].trim_ascii_start();
+        let quotes = tag[..at].iter().filter(|b| **b == b'"').count();
+        if tag[at - 1].is_ascii_whitespace() && after.starts_with(b"=") && quotes % 2 == 0 {
+            let value = after[1..].trim_ascii_start();
+            let length = value[1..].iter().position(|b| *b == value[0])?;
+            return Some(&value[1..=length]);
+        }
+        from = at + 1;
+    }
+}
+
 /// The number of the unit whose opening tag is `data[start..end]`.
 fn label(
     data: &[u8],
@@ -275,21 +379,7 @@ fn label(
     paragraph: &Option<(String, Vec<String>)>,
 ) -> Option<String> {
     let raw = match number.strip_prefix('@') {
-        Some(attribute) => {
-            let tag = &data[start..end];
-            let mut from = 0;
-            loop {
-                let at = position(tag, from, attribute.as_bytes())?;
-                let after = tag[at + attribute.len()..].trim_ascii_start();
-                let quotes = tag[..at].iter().filter(|b| **b == b'"').count();
-                if tag[at - 1].is_ascii_whitespace() && after.starts_with(b"=") && quotes % 2 == 0 {
-                    let value = after[1..].trim_ascii_start();
-                    let length = value[1..].iter().position(|b| *b == value[0])?;
-                    break &value[1..=length];
-                }
-                from = at + 1;
-            }
-        }
+        Some(attribute) => in_tag(&data[start..end], attribute)?,
         None => {
             let opening = |name: &str| {
                 let mut from = end;
@@ -339,6 +429,7 @@ mod tests {
             article: "article".into(),
             article_number: vec!["@number".into()],
             paragraph: Some(("para".into(), vec!["@number".into()])),
+            marks: None,
             no_law: vec!["title".into()],
             skip: Vec::new(),
         };

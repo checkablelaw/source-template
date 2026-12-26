@@ -99,7 +99,7 @@ pub fn instant(text: &str) -> Option<Instant> {
 }
 
 /// The clock the Engine's days run on, in seconds ahead of UTC.
-fn amsterdam_offset(second: i64) -> i64 {
+pub fn amsterdam_offset(second: i64) -> i64 {
     let year = written(second.div_euclid(DAY))[..4].parse().unwrap_or(1970);
     let last_sunday = |month| {
         let last = days_before(year, month, 31);

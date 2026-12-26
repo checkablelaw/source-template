@@ -1,0 +1,32 @@
+{
+  "package": {
+    "name": "examplia-links",
+    "version": "0.1.0"
+  },
+  "profile": "relation",
+  "jurisdiction": "xx",
+  "register": "EXAMPLIA-LINKS",
+  "rights": {
+    "retain": "permitted",
+    "redistribute": "permitted",
+    "attribution": "permitted",
+    "evidence": [
+      {
+        "statement": "Every text here was invented for this template and is under CC BY 4.0.",
+        "source": "NOTICE",
+        "checked_on": "2026-12-24"
+      }
+    ]
+  },
+  "link_sets": [
+    {
+      "id": "harbour-links",
+      "kind": "service answer",
+      "snapshots": [
+        [
+          "inputs/answer.json"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 //! JSON, read strictly and written the way the packages have it.
 
+use crate::{Unreadable, unreadable};
 use std::fmt::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,76 @@ pub enum Value {
     Object(Vec<(String, Value)>),
 }
 
+/// A value in a publisher's JSON file, with the bytes it stands in. For a text those include its
+/// quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Json {
+    pub kind: JsonKind,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonKind {
+    Null,
+    Bool(bool),
+    /// As it was written.
+    Number(String),
+    Text(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    /// A name that an object gives twice makes the whole file unreadable.
+    pub fn parse(data: &[u8]) -> Result<Json, Unreadable> {
+        let text = std::str::from_utf8(data);
+        let text = text.map_err(|error| unreadable("malformed_json", error.valid_up_to()))?;
+        let mut parser = Parser { text, at: 0 };
+        let whole = parser.whole();
+        whole.map_err(|_| unreadable("malformed_json", parser.at))
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Json> {
+        let JsonKind::Object(members) = &self.kind else {
+            return None;
+        };
+        let own = members.iter().find(|(own, _)| own == name);
+        own.map(|(_, value)| value)
+    }
+
+    /// The values in a list, and nothing for any other value.
+    pub fn items(&self) -> &[Json] {
+        match &self.kind {
+            JsonKind::Array(items) => items,
+            _ => &[],
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match &self.kind {
+            JsonKind::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+impl From<Json> for Value {
+    fn from(json: Json) -> Value {
+        match json.kind {
+            JsonKind::Null => Value::Null,
+            JsonKind::Bool(value) => Value::Bool(value),
+            JsonKind::Number(number) => Value::Number(number),
+            JsonKind::Text(text) => Value::String(text),
+            JsonKind::Array(items) => Value::Array(items.into_iter().map(Value::from).collect()),
+            JsonKind::Object(members) => {
+                let members = members.into_iter();
+                Value::Object(members.map(|(name, own)| (name, own.into())).collect())
+            }
+        }
+    }
+}
+
 /// Deeper than any record, and far from the end of the stack.
 const DEEPEST: usize = 64;
 
@@ -21,13 +92,7 @@ impl Value {
     pub fn parse(bytes: &[u8]) -> Result<Value, String> {
         let text = std::str::from_utf8(bytes)
             .map_err(|error| format!("isn't UTF-8 at byte {}", error.valid_up_to()))?;
-        let mut parser = Parser { text, at: 0 };
-        let value = parser.value(0)?;
-        parser.space();
-        match parser.at == text.len() {
-            true => Ok(value),
-            false => Err(parser.wrong("the end of the file")),
-        }
+        Parser { text, at: 0 }.whole().map(Value::from)
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -219,13 +284,29 @@ impl Parser<'_> {
         found
     }
 
-    fn value(&mut self, depth: usize) -> Result<Value, String> {
+    fn whole(&mut self) -> Result<Json, String> {
+        let value = self.value(0)?;
         self.space();
+        match self.at == self.text.len() {
+            true => Ok(value),
+            false => Err(self.wrong("the end of the file")),
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        self.space();
+        let start = self.at;
+        let kind = self.kind(depth)?;
+        let end = self.at;
+        Ok(Json { kind, start, end })
+    }
+
+    fn kind(&mut self, depth: usize) -> Result<JsonKind, String> {
         if depth > DEEPEST {
             return Err(self.wrong("fewer levels"));
         }
         if self.eat("{") {
-            let mut members: Vec<(String, Value)> = Vec::new();
+            let mut members: Vec<(String, Json)> = Vec::new();
             self.space();
             while !self.eat("}") {
                 if !members.is_empty() && !self.eat(",") {
@@ -243,7 +324,7 @@ impl Parser<'_> {
                 members.push((key, self.value(depth + 1)?));
                 self.space();
             }
-            return Ok(Value::Object(members));
+            return Ok(JsonKind::Object(members));
         }
         if self.eat("[") {
             let mut items = Vec::new();
@@ -255,19 +336,19 @@ impl Parser<'_> {
                 items.push(self.value(depth + 1)?);
                 self.space();
             }
-            return Ok(Value::Array(items));
+            return Ok(JsonKind::Array(items));
         }
         for (word, value) in [
-            ("null", Value::Null),
-            ("true", Value::Bool(true)),
-            ("false", Value::Bool(false)),
+            ("null", JsonKind::Null),
+            ("true", JsonKind::Bool(true)),
+            ("false", JsonKind::Bool(false)),
         ] {
             if self.eat(word) {
                 return Ok(value);
             }
         }
         match self.text[self.at..].starts_with('"') {
-            true => self.string().map(Value::String),
+            true => self.string().map(JsonKind::Text),
             false => self.number(),
         }
     }
@@ -279,7 +360,7 @@ impl Parser<'_> {
         length
     }
 
-    fn number(&mut self) -> Result<Value, String> {
+    fn number(&mut self) -> Result<JsonKind, String> {
         let start = self.at;
         self.eat("-");
         let zero = self.text[self.at..].starts_with('0');
@@ -296,7 +377,7 @@ impl Parser<'_> {
             self.at = start;
             return Err(self.wrong("a value"));
         }
-        Ok(Value::Number(self.text[start..self.at].into()))
+        Ok(JsonKind::Number(self.text[start..self.at].into()))
     }
 
     fn string(&mut self) -> Result<String, String> {

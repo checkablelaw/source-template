@@ -1,16 +1,27 @@
 //! An invented Source made on the spot, so these tests hold whatever this repository's own Source is.
 
 use crate::Part;
-use crate::absence::silent_words;
 use crate::command::{Failure, command};
 use crate::conf::Settings;
-use crate::digest::sha256;
+use crate::digest::{sha256, sha512};
+use crate::inputs::Inputs;
 use crate::json::Value;
 use crate::source::Source;
-use crate::{Listed, Readers, Reading};
+use crate::{Basis, Extent, Json, Link, MadeBy, Passage, Place, Record, Region, Stated, Text};
+use crate::{Digest, Listed, Readers, Reading, Status};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod cited_address;
+mod edition_address;
+mod law_format;
+mod own_check;
+mod raised_number;
+mod status;
 
 const CONF: &str = "
     format = tide_xml
@@ -21,7 +32,10 @@ const CONF: &str = "
     article.number = @number
     paragraph = para in article
     paragraph.number = @number
-    repealed = @repealed yes
+    status = @status
+    status.current = valid
+    status.not_yet_in_force = planned
+    status.repealed = gone
     other = title in act, annex in act, p in annex article para, i in p
     list.row = edition in editions
     list.work = @work
@@ -29,14 +43,19 @@ const CONF: &str = "
     list.from = @from
     list.until = @until
     list.file = @file
+    list.address = @address
     second.article = article
     second.article.number = @number
     second.paragraph = para
     second.paragraph.number = @number
+    second.status = @status
+    second.status.current = valid
+    second.status.not_yet_in_force = planned
+    second.status.repealed = gone
     second.no_law = title
     article.looks_like = 9a";
-const ARTICLES: &str = "<article number='1'><para number='1'>Dry.</para><para number='2'>Wet.</para></article>\n\
-                        <article number='2' repealed='yes'><p>An <i>old</i> tide.</p></article>";
+const ARTICLES: &str = "<article number='1' status='valid'><para number='1'>Dry.</para><para number='2'>Wet.</para></article>\n\
+                        <article number='2' status='gone'><p>An <i>old</i> tide.</p></article>";
 const LIST: &str = "<editions work='TIDE'><edition label='A' from='2024-01-01' until='2024-12-31' file='A.xml'/></editions>";
 
 type Change = Box<dyn FnOnce(&mut Reading)>;
@@ -122,7 +141,7 @@ impl Tide {
         }
         let (register, shown) = (self.register, self.shown);
         let facts = format!(
-            r#"{{"package": {{"name": "tide", "version": "1"}}, "register": "{register}", "works": [{{
+            r#"{{"package": {{"name": "tide", "version": "1.0.0"}}, "jurisdiction": "xx", "language": "en", "register": "{register}", "rights": {{"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"}}, "works": [{{
             "work": "TIDE", "publisher_manifest": {{"path": "inputs/list.xml", "generated_at": "2025-01-01T00:00:00+00:00"}},
             "coverage": {{"from": "2024-01-01", "until": "2024-12-31"}}, "editions": [{{"edition": "A",
             "in_force": {{"from": "2024-01-01", "until": "2024-12-31"}}, "shown": {shown},
@@ -133,14 +152,14 @@ impl Tide {
         let text = "<para number='1'>Dry.</para>";
         let start = self.law.find(text).unwrap();
         let end = start + text.len();
-        let status = if self.conf.contains("repealed =") {
-            "false"
-        } else {
-            "null"
+        let marked = self.law.contains("<article number='1' status='valid'>");
+        let status = match marked && self.conf.contains("\n    status =") {
+            true => "current",
+            false => "unknown",
         };
         let case = format!(
             r#"[{{"title": "dry", "work": "TIDE", "article": "1", "paragraph": "1", "as_of": "2024-05-01", "outcome": "found",
-            "edition": "A", "text": "{text}", "start": {start}, "end": {end}, "repealed": {status}}}]"#
+            "edition": "A", "text": "{text}", "start": {start}, "end": {end}, "status": "{status}"}}]"#
         );
         fs::write(root.join("cases.json"), case).unwrap();
         fs::write(root.join("outline.json"), "{}").unwrap();
@@ -148,7 +167,12 @@ impl Tide {
         let source = || {
             let mut settings = Settings::new(&self.conf).unwrap();
             let shapes = std::mem::take(&mut settings.numbers);
-            Source::load(&root, Readers::new(settings, true), shapes).unwrap()
+            Source::load(
+                &Inputs::settings(&root).unwrap(),
+                Readers::new(settings, true),
+                shapes,
+            )
+            .unwrap()
         };
         // The outline comes from the reader, so nothing but the second reading can show a mistake.
         let (article, paragraph) = self.absent;
@@ -177,7 +201,12 @@ impl Tide {
             change(&mut reading);
             let mut readers = Readers::new(Settings::new(&self.conf).unwrap(), true);
             readers.edition = Box::new(move |_| Ok(Ok(reading.clone())));
-            source = Source::load(&root, readers, vec!["9a".into()]).unwrap();
+            source = Source::load(
+                &Inputs::settings(&root).unwrap(),
+                readers,
+                vec!["9a".into()],
+            )
+            .unwrap();
         }
         let out = root.join("package");
         let problem = source.build_package(&out).err().unwrap_or_default();
@@ -355,25 +384,6 @@ fn every_place_an_absence_rests_on_is_named_however_many_there_are() {
         assert!(!rests.contains(&place), "{rests}");
     }
 
-    // In plain text a `<` starts no tag.
-    for annex in [
-        "< Article seven: seals sleep here.",
-        "<<Article seven: seals sleep here>>",
-        "<Article seven: seals sleep here>",
-    ] {
-        let text = format!("Article 1. Dry.\n{annex}\n");
-        let part = |start, end| Part {
-            start,
-            end,
-            article: None,
-            paragraph: None,
-            no_law: true,
-        };
-        let parts = [part(15, 16), part(16, 16 + annex.len())];
-        let named = silent_words(text.as_bytes(), &parts);
-        assert_eq!(named, [(16, 16 + annex.len())], "{annex}");
-    }
-
     let annexes: String = (1..=6)
         .map(|n| format!("<annex>Seal {n}0.</annex>"))
         .collect();
@@ -451,40 +461,6 @@ fn a_package_needs_a_second_reading_that_agrees_on_every_place() {
 }
 
 #[test]
-fn an_unknown_status_stays_unknown_and_the_bwb_has_none() {
-    let conf = || CONF.replace("repealed = @repealed yes", "");
-    let units = |built: Built| -> Vec<Value> {
-        let index = built.index.expect(&built.problem);
-        let units = index.get("units").unwrap().array().unwrap();
-        units
-            .iter()
-            .map(|unit| unit.get("repealed").unwrap().clone())
-            .collect()
-    };
-    let open = units(
-        Tide {
-            conf: conf(),
-            ..Tide::default()
-        }
-        .build(),
-    );
-    assert_eq!(open, vec![Value::Null; 4]);
-    let known = units(Tide::default().build());
-    assert_eq!(known, [false, false, false, true].map(Value::Bool));
-    let bwb = Tide {
-        conf: conf(),
-        register: "BWB",
-        ..Tide::default()
-    }
-    .build();
-    assert!(
-        bwb.problem.starts_with("repealed_unknown_in_bwb"),
-        "{}",
-        bwb.problem
-    );
-}
-
-#[test]
 fn a_comma_between_names_that_take_a_space_is_refused() {
     for (right, wrong) in [
         ("second.no_law = title", "second.no_law = title, note"),
@@ -501,8 +477,11 @@ fn a_comma_between_names_that_take_a_space_is_refused() {
 #[test]
 fn a_comma_in_any_other_name_is_refused() {
     for (right, wrong) in [
-        ("repealed = @repealed yes", "repealed = @repealed, yes"),
-        ("repealed = @repealed yes", "repealed = @repealed , yes"),
+        ("    status = @status", "    status = @status, @state"),
+        (
+            "second.status = @status",
+            "second.status = @status , @state",
+        ),
         ("root = act", "root = act,"),
         ("root = act", "root = act\npath = @path,"),
         ("\n    work = @id", "\n    work = @id,"),
@@ -521,7 +500,7 @@ fn a_comma_in_any_other_name_is_refused() {
         assert!(problem.contains("comma"), "{wrong}: {problem}");
     }
     for (right, other) in [
-        ("@repealed yes", "@repealed gone, in part"),
+        ("status.repealed = gone", "status.repealed = gone, in part"),
         ("looks_like = 9a", "looks_like = 9,9"),
     ] {
         assert!(CONF.contains(right), "{right}");
@@ -533,7 +512,7 @@ fn a_comma_in_any_other_name_is_refused() {
 #[test]
 fn a_comment_behind_a_line_is_refused() {
     for line in [
-        "repealed = @repealed yes",
+        "status.repealed = gone",
         "second.no_law = title",
         "other = title in act, annex in act",
         "list.until = @until",
@@ -569,8 +548,15 @@ fn text_that_cannot_be_a_name_is_refused() {
         ("title in act,", "title in act; note in act,"),
         ("list.until = @until", "list.until = @until;"),
         ("article.number = @number", "article.number = @number;"),
-        ("@repealed yes", "@repealed: yes"),
-        ("@repealed yes", "@repealed yes# gone law"),
+        (" status = @status", " status = @status:"),
+        (" status = @status", " status = @status gone"),
+        (" status = @status", " status = status"),
+        (" status = @status", " status = head/@status"),
+        ("status.repealed = gone", "status.repealed = gone# law"),
+        ("status.repealed = gone", "status.repealed = gone |"),
+        ("status.repealed = gone", "status.repealed = gone | valid"),
+        ("status.repealed = gone", "status.unknown = gone"),
+        ("status.repealed = gone", "repealed = @status gone"),
     ] {
         assert!(CONF.contains(right), "{right}");
         let conf = CONF.replacen(right, wrong, 1);
@@ -587,7 +573,11 @@ fn text_that_cannot_be_a_name_is_refused() {
             "article.number = kop/nr | kop/@dc:label|@n",
         ),
         ("list.until = @until", "list.until = metadata/eind_datum"),
-        ("@repealed yes", "@dc:status gone-2024"),
+        (" status = @status", " status = @dc:status"),
+        (
+            "status.repealed = gone",
+            "status.repealed = gone-2024 | no longer in force",
+        ),
     ] {
         assert!(CONF.contains(right), "{right}");
         let conf = CONF.replacen(right, other, 1);
@@ -623,77 +613,45 @@ fn loose_words_behind_a_name_never_make_an_article_absent() {
 }
 
 #[test]
-fn loose_text_behind_a_repealed_value_never_makes_repealed_law_valid() {
+fn a_mistake_in_a_mark_never_makes_repealed_law_current() {
     let with = |rule: &str, status: &str| {
         let law = Tide::default().law;
         Tide {
-            law: law.replace("repealed='yes'", &format!("repealed='{status}'")),
-            conf: CONF.replace("@repealed yes", rule),
+            law: law.replace("status='gone'", &format!("status='{status}'")),
+            conf: CONF.replace(
+                "status.repealed = gone",
+                &format!("status.repealed = {rule}"),
+            ),
             ..Tide::default()
         }
         .build()
     };
     for rule in [
-        "@repealed yes // gone law",
-        "@repealed yes gone law",
-        "@repealed yes;",
-        "@repealed = yes",
-        "@repealed \"yes\"",
-        "@repealed yes | gone",
+        "gone // lapsed law",
+        "gone lapsed",
+        "gone;",
+        "= gone",
+        "\"gone\"",
+        "Gone",
     ] {
-        let built = with(rule, "yes");
-        let code = built.problem.split('\t').next();
-        assert_eq!(code, Some("repealed_value_in_no_file"), "{rule}");
+        let built = with(rule, "gone");
+        assert_eq!(built.outcome, "unsupported_format", "{rule}");
         assert!(built.index.is_none(), "{rule}");
     }
-    for value in ["yes", "gone, in part", "no longer in force"] {
-        let built = with(&format!("@repealed {value}"), value);
+    for value in ["gone", "gone, in part", "no longer in force"] {
+        let built = with(&format!("lapsed | {value}"), value);
         assert_eq!(built.problem, "", "{value}");
-        let index = built.index.unwrap();
-        let last = index.get("units").unwrap().array().unwrap().last().unwrap();
-        assert_eq!(last.get("repealed"), Some(&Value::Bool(true)), "{value}");
+        let line = "status\tTIDE A\t3 current; 0 not_yet_in_force; 1 repealed: 2; 0 unknown";
+        assert!(built.lines.contains(line), "{}", built.lines);
+        assert!(built.printed.contains(line), "{}", built.printed);
     }
-    let own_reader = Tide {
-        conf: CONF.replace("@repealed yes", "@repealed yes gone law"),
-        ..Tide::default()
-    }
-    .build_with(Some(Box::new(|_| {})));
-    assert_eq!(own_reader.problem, "");
-
-    // A Source of which no file can be read has no article that could pass for valid.
-    let unread = Tide {
-        conf: CONF
-            .replace("@repealed yes", "@repealed gone, in part")
-            .replace("root = act", "root = law"),
+    let misspelt = Tide {
+        conf: CONF.replace("@status", "@staus"),
         ..Tide::default()
     }
     .build();
-    assert!(
-        !unread.problem.contains("repealed_value_in_no_file"),
-        "{}",
-        unread.problem
-    );
-}
-
-#[test]
-fn a_source_where_nothing_is_repealed_says_so() {
-    let says = |conf: String| {
-        let built = Tide {
-            conf,
-            ..Tide::default()
-        }
-        .build();
-        assert_eq!(built.problem, "");
-        let line = "nothing is marked as repealed";
-        let printed = built.printed.contains(line);
-        assert_eq!(built.lines.contains(line), printed, "{}", built.printed);
-        printed
-    };
-    assert!(!says(CONF.into()));
-    for wrong in ["@repeald yes", "@repealed Yes"] {
-        assert!(says(CONF.replace("@repealed yes", wrong)), "{wrong}");
-    }
-    assert!(!says(CONF.replace("repealed = @repealed yes", "")));
+    let line = "status\tTIDE A\t0 current; 0 not_yet_in_force; 0 repealed; all 4 unknown";
+    assert!(misspelt.lines.contains(line), "{}", misspelt.lines);
 }
 
 #[test]
@@ -705,6 +663,28 @@ fn a_damaged_file_is_named_and_never_read() {
     .build();
     assert_eq!(built.problem, "own_digest_mismatch\tinputs/A.xml");
     assert_eq!(built.outcome, "refused");
+}
+
+/// A reader that drops the raised 1 of article 3¹ finds article 3 twice.
+#[test]
+fn an_article_found_twice_can_be_the_longer_number_that_is_asked_for() {
+    let one = "<article number='3'><para number='1'>Low.</para></article>";
+    let two = format!("{one}<article number='03'><para number='1'>High.</para></article>");
+    for (add, asked, outcome) in [
+        (one, "3a", "absent_in_edition"),
+        (&two, "3a", "not_indexed"),
+        (&two, "31", "not_indexed"),
+        (&two, "7", "absent_in_edition"),
+        (&two, "13", "absent_in_edition"),
+    ] {
+        let (dry, _) = ARTICLES.split_once('\n').unwrap();
+        let tide = Tide {
+            law: format!("<act id='TIDE' edition='A'><title>Tides</title>{dry}{add}</act>"),
+            absent: (asked, None),
+            ..Tide::default()
+        };
+        assert_eq!(tide.build().outcome, outcome, "{asked} beside {add}");
+    }
 }
 
 #[test]
@@ -984,10 +964,23 @@ const STATED: &str = r#""open_end": {"statement": "The register states the end o
 impl Dated {
     /// The problem that stops the package, or what `check-inputs` says about its days.
     fn build(&self) -> Result<String, String> {
+        self.build_with(&[])
+    }
+
+    /// The same, after each (from, to) in `facts.json`.
+    fn build_with(&self, swaps: &[(&str, &str)]) -> Result<String, String> {
         let root = self.write("");
+        for (from, to) in swaps {
+            swap(&root, "facts.json", from, to);
+        }
         let mut settings = Settings::new(CONF).unwrap();
         let shapes = std::mem::take(&mut settings.numbers);
-        let built = Source::load(&root, Readers::new(settings, true), shapes).and_then(|source| {
+        let built = Source::load(
+            &Inputs::settings(&root).unwrap(),
+            Readers::new(settings, true),
+            shapes,
+        )
+        .and_then(|source| {
             source.build_package(&root.join("package"))?;
             Ok(source.days()?.join("\n"))
         });
@@ -1024,7 +1017,7 @@ impl Dated {
             let more = more.replace("EDITION", label);
             files.push((
                 format!("inputs/{label}.xml"),
-                format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1'>{paragraph}</article>{more}</act>"),
+                format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1' status='valid'>{paragraph}</article>{more}</act>"),
             ));
             editions.push(format!(
                 r#"{{"edition": "{label}", "in_force": {{"from": "{from}"{until}}}, "shown": {shown},
@@ -1040,8 +1033,8 @@ impl Dated {
         fs::write(root.join("inputs/RETRIEVAL.tsv"), record).unwrap();
         let ((from, until), open_end) = (self.coverage, self.open_end);
         let facts = format!(
-            r#"{{"package": {{"name": "tide", "version": "1"}}, "register": "TIDES", "works": [{{"work": "TIDE", {open_end}
-            "publisher_manifest": {{"path": "inputs/list.xml", "generated_at": "2025-01-01T12:00:00+00:00"}},
+            r#"{{"package": {{"name": "tide", "version": "1.0.0"}}, "jurisdiction": "xx", "language": "en", "register": "TIDES", "rights": {{"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"}}, "works": [{{"work": "TIDE", {open_end}
+            "publisher_manifest": {{"path": "inputs/list.xml", "generated_at": "2025-01-01T12:00:00+01:00"}},
             "coverage": {{"from": "{from}", "until": "{until}"}}, "editions": [{}]}}]}}"#,
             editions.join(", ")
         );
@@ -1053,7 +1046,7 @@ impl Dated {
             let known = end(*as_known_on, r#""as_known_on": ""#, "\",");
             format!(
                 r#"{{"title": "{as_of} {as_known_on:?}", "work": "TIDE", "article": "1", "paragraph": "1", "as_of": "{as_of}",
-                {known} "outcome": "found", "edition": "{label}", "text": "{text}", "start": {start}, "end": {}, "repealed": false}}"#,
+                {known} "outcome": "found", "edition": "{label}", "text": "{text}", "start": {start}, "end": {}, "status": "current"}}"#,
                 start + text.len()
             )
             .replace("Some(\"", "")
@@ -1067,7 +1060,11 @@ impl Dated {
     }
 
     fn code(&self) -> String {
-        match self.build() {
+        self.code_with(&[])
+    }
+
+    fn code_with(&self, swaps: &[(&str, &str)]) -> String {
+        match self.build_with(swaps) {
             Ok(_) => "built".into(),
             Err(problem) => problem.split('\t').next().unwrap().into(),
         }
@@ -1092,7 +1089,50 @@ fn a_case_is_asked_as_known_on_its_own_day() {
             ("2024-05-01", Some("2024-03-01"), "A"),
         ],
     };
-    assert_eq!(law.build(), Ok(String::new()));
+    let zone = |zone, more| {
+        let own = format!("2025-01-01T12:00:00{zone}\"{more}");
+        law.build_with(&[("2025-01-01T12:00:00+01:00\"", &own)])
+    };
+    assert_eq!(zone("+01:00", ""), Ok(String::new()));
+    // On the days the clock changes, the hour of the list decides and not midnight.
+    for (time, fits) in [
+        ("2025-03-30T01:30:00+01:00", true),
+        ("2025-03-30T12:00:00+02:00", true),
+        ("2025-03-30T12:00:00+01:00", false),
+        ("2025-10-26T01:30:00+02:00", true),
+        ("2025-10-26T12:00:00+01:00", true),
+        ("2025-10-26T12:00:00+02:00", false),
+    ] {
+        let made = law.build_with(&[("2025-01-01T12:00:00+01:00", time)]);
+        let expected = if fits {
+            ""
+        } else {
+            "shown_clock_not_stated\tTIDE\t"
+        };
+        let (Ok(answer) | Err(answer)) = &made;
+        assert!(
+            made.is_ok() == fits && answer.starts_with(expected),
+            "{time}: {made:?}"
+        );
+    }
+    let converted = r#", "shown_in": "Europe/Amsterdam""#;
+    for (other, more, says) in [
+        ("+09:00", "", "shown_clock_not_stated\tTIDE\t"),
+        ("+00:00", "", "shown_clock_not_stated\tTIDE\t"),
+        (
+            "+09:00",
+            r#", "shown_in": "Asia/Tokyo""#,
+            "facts.json, TIDE: 'shown_in'",
+        ),
+        (
+            "+09:00",
+            converted,
+            "shown days rest on your conversion\tTIDE\t",
+        ),
+    ] {
+        let (Ok(answer) | Err(answer)) = zone(other, more);
+        assert!(answer.starts_with(says), "{other}{more}: {answer}");
+    }
     let swapped = Dated {
         cases: vec![
             ("2024-05-01", Some("2024-06-30"), "B"),
@@ -1105,29 +1145,30 @@ fn a_case_is_asked_as_known_on_its_own_day() {
 }
 
 #[test]
-fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
+fn each_edition_says_what_is_not_current_in_it() {
     let law = Dated {
         list: vec![
-            ("yes", "2024-01-01", Some("2024-06-30")),
-            ("lapsed", "2024-07-01", Some("2024-12-31")),
+            ("gone", "2024-01-01", Some("2024-06-30")),
+            ("planned", "2024-07-01", Some("2024-12-31")),
         ],
-        editions: vec![("yes", SINCE), ("lapsed", SINCE)],
+        editions: vec![("gone", SINCE), ("planned", SINCE)],
         coverage: ("2024-01-01", "2024-12-31"),
         open_end: "",
-        cases: vec![("2024-05-01", None, "yes"), ("2024-08-01", None, "lapsed")],
+        cases: vec![
+            ("2024-05-01", None, "gone"),
+            ("2024-08-01", None, "planned"),
+        ],
     };
     let says = |status: &str| {
         let root = law.write(&format!(
-            "<article number='2' repealed='{status}'><para number='1'>Old.</para></article>"
+            "<article number='2' status='{status}'><para number='1'>Old.</para></article>"
         ));
         let package = root.join("package");
         let run = |arguments: &[&str]| {
             let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
             let answer = command(&root, &arguments, |_| {});
             let answer = answer.unwrap_or_else(|_| panic!("{arguments:?} refused"));
-            let lines = answer.lines().filter(|line| line.contains("as repealed"));
-            let lines = lines.map(|line| line.split("\tcheck").next().unwrap());
-            let lines = lines.map(|line| line.split(". Check").next().unwrap());
+            let lines = answer.lines().filter(|line| line.starts_with("status\t"));
             lines
                 .map(|line| line.replace('\t', " "))
                 .collect::<Vec<_>>()
@@ -1137,23 +1178,29 @@ fn a_repeal_in_one_edition_never_hides_another_mark_in_the_next() {
         fs::remove_dir_all(&root).unwrap();
         checked
     };
-    let nothing = |label| format!("nothing is marked as repealed TIDE {label}");
-    let some =
-        |label| format!("marked as repealed TIDE {label} 2 of 4 articles and paragraphs: 2, 2(1)");
-    assert_eq!(says("EDITION"), [some("yes"), nothing("lapsed")]);
-    assert_eq!(says("yes"), [some("yes"), some("lapsed")]);
-    assert_eq!(says("no"), [nothing("yes"), nothing("lapsed")]);
+    let gone = "2 current; 0 not_yet_in_force; 2 repealed: 2, 2(1); 0 unknown";
+    let planned = "2 current; 2 not_yet_in_force: 2, 2(1); 0 repealed; 0 unknown";
+    let valid = "4 current; 0 not_yet_in_force; 0 repealed; 0 unknown";
+    for (status, first, second) in [
+        ("EDITION", gone, planned),
+        ("gone", gone, gone),
+        ("valid", valid, valid),
+    ] {
+        let expected = [
+            format!("status TIDE gone {first}"),
+            format!("status TIDE planned {second}"),
+        ];
+        assert_eq!(says(status), expected);
+    }
 }
 
 #[test]
 fn a_repealed_number_never_starts_a_line_of_its_own() {
     let with = |number: &str| {
-        let own = format!("<article repealed='yes'><nr>{number}</nr>");
+        let own = format!("<article status='gone'><nr>{number}</nr>");
         let tide = Tide::default();
         Tide {
-            law: tide
-                .law
-                .replace("<article number='2' repealed='yes'>", &own),
+            law: tide.law.replace("<article number='2' status='gone'>", &own),
             conf: CONF.replace("article.number = @number", "article.number = @number | nr"),
             ..tide
         }
@@ -1170,7 +1217,7 @@ fn a_repealed_number_never_starts_a_line_of_its_own() {
     ] {
         let built = with(number);
         assert_eq!(built.problem, "", "{number}");
-        let line = format!("\t1 of 4 articles and paragraphs: {shown}. Check in the file");
+        let line = format!("; 1 repealed: {shown}; 0 unknown");
         for text in [&built.lines, &built.printed] {
             assert!(text.contains(&line), "{text}");
             assert!(!text.contains("\nok\tinputs/B.xml"), "{text}");
@@ -1184,7 +1231,7 @@ fn a_repealed_number_never_starts_a_line_of_its_own() {
 
 #[test]
 fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_it() {
-    let (a, b, c) = ("2011-11-22", "2018-07-01", "2022-05-28");
+    let (a, b, c) = ("2011-11-23", "2018-07-01", "2022-05-29");
     let all = vec![("A", a, None), ("B", b, None), ("C", c, None)];
     let one = |list: &[_], label: &'static str, day, until, open_end| Dated {
         list: list.to_vec(),
@@ -1202,7 +1249,7 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
         ),
         (
             "short list, the day after",
-            one(&all[..1], "A", a, "2011-11-23", ""),
+            one(&all[..1], "A", a, "2011-11-24", ""),
             "end_not_stated",
         ),
         (
@@ -1307,15 +1354,10 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
         (
             "a day before the first edition",
             Dated {
-                coverage: ("2011-11-21", a),
+                coverage: ("2011-11-22", a),
                 ..one(&all[..1], "A", a, a, "")
             },
             "day_without_edition",
-        ),
-        (
-            "an end of 9999-12-31 the publisher states",
-            one(&[("A", a, Some("9999-12-31"))], "A", a, "2026-12-31", ""),
-            "built",
         ),
         (
             "another edition from the same day",
@@ -1340,7 +1382,7 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
     let replaced = Dated {
         list: vec![("A", a, None), ("B", b, None)],
         editions: vec![
-            ("A", r#"{"from": "2011-11-22", "until": "2023-12-31"}"#),
+            ("A", r#"{"from": "2011-11-23", "until": "2023-12-31"}"#),
             ("B", r#"{"from": "2024-01-01"}"#),
         ],
         coverage: (b, today),
@@ -1351,7 +1393,7 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
 
     let lines = one(&all, "B", b, b, "").build().unwrap();
     assert!(
-        lines.contains("TIDE A\tlisted from 2011-11-22 without an end"),
+        lines.contains("TIDE A\tlisted from 2011-11-23 without an end"),
         "{lines}"
     );
     let lines = one(&all[..1], "A", a, today, STATED).build().unwrap();
@@ -1359,6 +1401,714 @@ fn an_edition_without_an_end_covers_its_first_day_unless_the_publisher_explains_
         lines.contains("The register states the end of every edition"),
         "{lines}"
     );
+}
+
+/// The list was made on 2025-01-01.
+#[test]
+fn an_end_after_the_list_was_made_needs_the_next_edition_or_the_publishers_word() {
+    let (a, b) = ("2024-01-01", "2025-07-01");
+    let (made, end) = ("2025-01-01", "2025-06-30");
+    let one = |list: &[_], until, stated| Dated {
+        list: list.to_vec(),
+        editions: vec![("A", SINCE)],
+        coverage: (a, until),
+        open_end: stated,
+        cases: vec![(a, None, "A")],
+    };
+    let both = |last, until| Dated {
+        editions: vec![("A", SINCE), ("B", SINCE)],
+        cases: vec![(a, None, "A"), (b, None, "B")],
+        ..one(&[("A", a, Some(end)), ("B", b, last)], until, "")
+    };
+    let expires = r#""stated_end": {"day": "2025-06-30", "statement": "This act expires on 30 June 2025.",
+        "source": "article 9", "checked_on": "2025-01-01"},"#;
+    let until = |end| [("A", a, Some(end))];
+    let (nines, other) = (until("9999-12-31"), until("2999-12-31"));
+    for (name, law, code) in [
+        ("9999, history", one(&nines, made, ""), "built"),
+        ("another marker, history", one(&other, made, ""), "built"),
+        ("9999", one(&nines, "2025-01-02", ""), "end_not_proven"),
+        (
+            "another marker",
+            one(&other, "2025-01-02", ""),
+            "end_not_proven",
+        ),
+        (
+            "9999, with what it says about a missing end",
+            one(&nines, "2025-01-02", STATED),
+            "end_not_proven",
+        ),
+        (
+            "9999, with its word about another day",
+            one(&nines, "2025-01-02", expires),
+            "end_not_proven",
+        ),
+        ("a real end", one(&until(end), end, ""), "end_not_proven"),
+        (
+            "a real end, explained",
+            one(&until(end), end, expires),
+            "built",
+        ),
+        (
+            "the next one is listed, and facts.json leaves it out",
+            one(&[("A", a, Some(end)), ("B", b, None)], end, ""),
+            "end_not_proven",
+        ),
+        (
+            "the next one's first day",
+            both(Some("9999-12-31"), b),
+            "built",
+        ),
+        ("its first day, no end", both(None, b), "built"),
+        (
+            "the next one's second day",
+            both(Some("9999-12-31"), "2025-07-02"),
+            "end_not_proven",
+        ),
+    ] {
+        assert_eq!(law.code(), code, "{name}: {:?}", law.build());
+    }
+    let lines = one(&until(end), end, expires).build().unwrap();
+    let word = "days rest on your statement\tTIDE A\tin force after 2025-01-01: This act expires";
+    assert!(lines.starts_with(word), "{lines}");
+    assert_eq!(one(&nines, made, "").build(), Ok(String::new()));
+    let no_day = expires.replace("2025-06-30", "soon");
+    let problem = one(&until(end), end, no_day.leak()).build().unwrap_err();
+    assert!(
+        problem.starts_with("facts.json, TIDE: 'stated_end'"),
+        "{problem}"
+    );
+}
+
+/// The list was made on 2025-01-01.
+#[test]
+fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
+    let next = |from, shown| Dated {
+        list: vec![("A", "2024-01-01", Some("2025-06-30")), ("B", from, None)],
+        editions: vec![("A", SINCE), ("B", shown)],
+        coverage: ("2024-01-01", "2025-06-30"),
+        open_end: "",
+        cases: vec![("2024-01-01", None, "A")],
+    };
+    let follows = |shown| next("2025-07-01", shown);
+    let held = r#""held": true,
+                "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
+    let known = (held, r#""held": false"#);
+    let gone =
+        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+    let registered = (
+        r#""2011-01-02"},
+                "registered_at": "2011-01-01T00:00:00+00:00""#,
+        r#""2011-01-02"}, "registered_at": "2025-01-01T12:00:01+00:00""#,
+    );
+    let silent = (
+        r#"{"from": "2011-01-02"},
+                "registered_at": "2011-01-01T00:00:00+00:00""#,
+        r#"null, "registered_at": null"#,
+    );
+    let not = "end_not_proven";
+    for (name, law, swaps, code) in [
+        ("shown", follows(SINCE), vec![known], "built"),
+        (
+            "shown from that day",
+            follows(r#"{"from": "2025-01-01"}"#),
+            vec![known],
+            "built",
+        ),
+        (
+            "shown from the next day",
+            follows(r#"{"from": "2025-01-02"}"#),
+            vec![known],
+            not,
+        ),
+        (
+            "shown until the day before",
+            follows(r#"{"from": "2024-12-01", "until": "2024-12-31"}"#),
+            vec![known],
+            not,
+        ),
+        (
+            "registered later",
+            follows(r#"{"from": "2011-01-02"}"#),
+            vec![known, registered],
+            not,
+        ),
+        (
+            "in the list, and the publisher doesn't say since when",
+            follows(r#"{"from": "2011-01-02"}"#),
+            vec![known, silent],
+            "built",
+        ),
+        ("withdrawn", follows(SINCE), vec![(held, gone)], not),
+        (
+            "the first end was replaced before the list was made",
+            Dated {
+                list: vec![
+                    ("A", "2024-01-01", Some("9999-12-31")),
+                    ("C", "2024-01-01", Some("2025-06-30")),
+                    ("B", "2025-07-01", None),
+                ],
+                editions: vec![
+                    ("A", r#"{"from": "2011-01-01", "until": "2024-11-30"}"#),
+                    ("C", r#"{"from": "2024-12-01"}"#),
+                    ("B", SINCE),
+                ],
+                coverage: ("2024-01-01", "2025-06-30"),
+                open_end: "",
+                cases: vec![
+                    ("2024-01-01", Some("2024-06-01"), "A"),
+                    ("2025-06-30", None, "C"),
+                ],
+            },
+            vec![known],
+            "built",
+        ),
+        (
+            "withdrawn, without the days it was shown, which the Engine refuses",
+            follows(r#"{"from": "2011-01-02"}"#),
+            vec![(held, gone), silent],
+            "facts.json, TIDE: B is withdrawn, so 'shown' and 'registered_at' can't be null, because the Engine \
+             refuses that",
+        ),
+        ("a day's gap", next("2025-07-02", SINCE), vec![known], not),
+    ] {
+        assert_eq!(
+            law.code_with(&swaps),
+            code,
+            "{name}: {:?}",
+            law.build_with(&swaps)
+        );
+    }
+}
+
+/// B replaces A, and the Source doesn't hold B. A question about the first day of B may get no text,
+/// and never the text of A.
+#[test]
+fn a_new_edition_that_is_not_held_never_leaves_the_old_text() {
+    let held = r#""held": true,
+                "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
+    let (winter, spring, summer) = ("2025-01-02", "2025-03-30", "2025-07-02");
+    // The first day of B, the last day the publisher showed A and the first day it showed B.
+    for (first, last_a, first_b, time, same_day) in [
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T05:00:00+09:00",
+            false,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T07:59:59+09:00",
+            false,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T08:00:00+09:00",
+            true,
+        ),
+        (
+            summer,
+            "2025-07-01",
+            summer,
+            "2025-07-02T06:59:59+09:00",
+            false,
+        ),
+        (
+            summer,
+            "2025-07-01",
+            summer,
+            "2025-07-02T07:00:00+09:00",
+            true,
+        ),
+        // Amsterdam is an hour closer to Tokyo from this day on.
+        (
+            spring,
+            "2025-03-29",
+            spring,
+            "2025-03-30T07:59:59+09:00",
+            false,
+        ),
+        (
+            spring,
+            "2025-03-29",
+            spring,
+            "2025-03-30T08:00:00+09:00",
+            true,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T00:59:59+02:00",
+            false,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T01:00:00+02:00",
+            true,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T17:59:59-05:00",
+            true,
+        ),
+        (
+            winter,
+            winter,
+            "2025-01-03",
+            "2025-01-02T18:00:00-05:00",
+            false,
+        ),
+        (
+            summer,
+            summer,
+            "2025-07-03",
+            "2025-07-02T18:00:00-04:00",
+            false,
+        ),
+        (
+            winter,
+            "2025-01-01",
+            winter,
+            "2025-01-02T00:00:00+01:00",
+            true,
+        ),
+    ] {
+        for (end, stated) in [(None, STATED), (Some("9999-12-31"), "")] {
+            let shown_a: &str = format!(r#"{{"from": "2011-01-01", "until": "{last_a}"}}"#).leak();
+            let shown_b: &str = format!(r#"{{"from": "{first_b}"}}"#).leak();
+            let law = Dated {
+                list: vec![("A", "2024-01-01", end), ("B", first, None)],
+                editions: vec![("A", shown_a), ("B", shown_b)],
+                coverage: ("2024-01-01", first),
+                open_end: stated,
+                cases: vec![("2024-01-01", Some("2024-06-01"), "A")],
+            };
+            let root = law.write("");
+            let made = format!(r#"{time}", "shown_in": "Europe/Amsterdam""#);
+            swap(&root, "facts.json", "2025-01-01T12:00:00+01:00\"", &made);
+            swap(&root, "facts.json", held, r#""held": false"#);
+            let ask = ["lookup", "TIDE", "1", first, "--paragraph", "1"].map(String::from);
+            let says = match command(&root, &ask, |_| {}) {
+                Ok(answer) => answer,
+                Err(Failure::Source(problem) | Failure::Usage(problem)) => problem,
+            };
+            let expected = match same_day {
+                true => "\"edition_not_held\"",
+                false => "shown_depends_on_the_clock\tTIDE B\t",
+            };
+            assert!(says.contains(expected), "{time} {end:?}: {says}");
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_list_counts_until_the_day_on_the_publishers_own_clock() {
+    let day = "2025-01-02";
+    for (end, stated) in [(Some("9999-12-31"), ""), (None, STATED)] {
+        for (time, built, utc) in [
+            // In Amsterdam this is 2025-01-02 already.
+            ("2025-01-01T18:30:00-05:00", false, false),
+            ("2025-01-01T23:30:00+00:00", false, false),
+            ("2025-01-01T23:30:00+01:00", false, false),
+            // And here it's still 2025-01-01.
+            ("2025-01-02T00:30:00+11:00", true, false),
+            ("2025-01-02T00:30:00-05:00", true, false),
+            ("2025-01-02T11:59:59+00:00", true, true),
+            ("2025-01-02T12:00:00+00:00", true, false),
+        ] {
+            let law = Dated {
+                list: vec![("A", "2024-01-01", end)],
+                editions: vec![("A", SINCE)],
+                coverage: ("2024-01-01", day),
+                open_end: stated,
+                cases: vec![("2024-01-01", None, "A")],
+            };
+            let says = law.build_with(&[("2025-01-01T12:00:00+01:00", time)]);
+            assert_eq!(says.is_ok(), built, "{time} {end:?}: {says:?}");
+            let line = "list time in UTC\tTIDE\t";
+            assert_eq!(says.is_ok_and(|says| says.contains(line)), utc, "{time}");
+        }
+    }
+}
+
+#[test]
+fn an_edition_a_lookup_passes_over_is_named_or_refused() {
+    let law = Dated {
+        list: vec![
+            ("P", "2020-01-01", Some("2023-12-31")),
+            ("A", "2024-01-01", Some("2024-12-31")),
+            ("B", "2024-07-01", Some("2024-12-31")),
+        ],
+        editions: vec![
+            ("P", r#"{"from": "2011-01-01", "until": "2021-01-01"}"#),
+            // Some publishers write a far day for an edition they still show.
+            ("A", r#"{"from": "2011-01-01", "until": "2999-12-31"}"#),
+            ("B", r#"{"from": "2024-07-01"}"#),
+        ],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-01-01", None, "A")],
+    };
+    let file = |label| {
+        let held = r#""held": true,
+                "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
+        held.replace("B.xml", label)
+    };
+    let (p, b) = (file("P.xml"), file("B.xml"));
+    let not_held = r#""held": false"#;
+    let gone =
+        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+    let since = r#""shown": {"from": "2024-07-01"}"#;
+    let later = r#""shown": {"from": "2025-01-02"}"#;
+    let far = r#""shown": {"from": "2011-01-01", "until": "2024-06-30"}"#;
+    let list_day = r#""shown": {"from": "2024-07-01", "until": "2025-01-01"}"#;
+    let day_before = r#""shown": {"from": "2024-07-01", "until": "2024-12-31"}"#;
+    let odd = gone.replace("item_deleted", "maybe");
+    let live = gone.replace("null", "\"2025-01-01T12:00:00+01:00\"");
+    let seen = gone.replace("null", "\"2025-01-01T11:59:59+01:00\"");
+    let (here, tokyo) = ("+01:00\"}", "+09:00\"}");
+    for (name, edition, shown, zone, expected) in [
+        (
+            "both shown",
+            not_held,
+            since,
+            here,
+            "editions_shown_on_the_same_days\tTIDE A B\tthe day of the change",
+        ),
+        (
+            "withdrawn",
+            gone,
+            since,
+            here,
+            "withdrawn edition\tTIDE B\t",
+        ),
+        (
+            "withdrawn, shown until the list's day",
+            gone,
+            list_day,
+            here,
+            "withdrawn edition\tTIDE B\t",
+        ),
+        (
+            "withdrawn, shown until the day before",
+            gone,
+            day_before,
+            here,
+            "edition_passed_over\tTIDE B\t",
+        ),
+        (
+            "withdrawn, last seen before the list",
+            &seen,
+            since,
+            here,
+            "withdrawn edition\tTIDE B\t",
+        ),
+        (
+            "withdrawn, last seen in this list",
+            &live,
+            since,
+            here,
+            "withdrawn_edition_still_shown\tTIDE B\t",
+        ),
+        (
+            "withdrawn in an unknown way",
+            &odd,
+            since,
+            here,
+            "facts.json, TIDE: 'how' in 'withdrawn' of B",
+        ),
+        (
+            "withdrawn, on another clock",
+            gone,
+            since,
+            tokyo,
+            "shown_clock_not_stated\tTIDE\t",
+        ),
+        (
+            "shown after the list was made",
+            not_held,
+            later,
+            here,
+            "edition_passed_over\tTIDE B\t",
+        ),
+        (
+            "replaced on another clock",
+            not_held,
+            far,
+            tokyo,
+            "shown_clock_not_stated\tTIDE\t",
+        ),
+    ] {
+        let swaps = [
+            (&*p, not_held),
+            (&*b, edition),
+            (since, shown),
+            (here, zone),
+        ];
+        let built = law.build_with(&swaps);
+        let (Ok(says) | Err(says)) = &built;
+        assert_eq!(
+            built.is_ok(),
+            expected.starts_with("withdrawn edition"),
+            "{name}: {says}"
+        );
+        assert!(says.starts_with(expected), "{name}: {says}");
+    }
+}
+
+#[test]
+fn a_withdrawn_edition_gives_way_to_the_one_that_replaced_it() {
+    let law = Dated {
+        list: vec![
+            ("A", "2024-01-01", Some("2024-12-31")),
+            ("B", "2024-01-01", Some("2024-12-31")),
+        ],
+        editions: vec![
+            ("A", r#"{"from": "2011-01-01", "until": "2024-06-30"}"#),
+            ("B", r#"{"from": "2024-07-01"}"#),
+        ],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-01-01", None, "B")],
+    };
+    let held = r#""held": true,
+                "file": {"path": "inputs/A.xml", "publisher_sha512": null}"#;
+    let gone =
+        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+    assert_eq!(law.build_with(&[(held, gone)]), Ok(String::new()));
+}
+
+#[test]
+fn a_withdrawn_edition_is_named_on_every_day_an_older_one_answers() {
+    const GONE: &str =
+        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+    let year = |label| (label, "2024-01-01", Some("2024-12-31"));
+    let half = |label| (label, "2024-07-01", Some("2024-12-31"));
+    let held = r#""held": true,
+                "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
+    let short = r#"{"from": "2024-08-01", "until": "2024-08-15"}"#;
+    let whole = r#"{"from": "2024-08-01", "until": "2024-08-31"}"#;
+    let first = r#"{"from": "2011-01-01", "until": "2024-08-31"}"#;
+    let then = r#"{"from": "2024-09-01"}"#;
+    let known = vec![
+        ("2024-01-01", Some("2024-07-15"), "A"),
+        ("2024-01-01", None, "C"),
+    ];
+    for (name, list, editions, cases, expected) in [
+        (
+            "published later for an earlier start",
+            vec![half("A"), year("B")],
+            vec![("A", SINCE), ("B", short)],
+            vec![("2024-07-01", None, "A")],
+            "edition_passed_over\tTIDE B\t",
+        ),
+        (
+            "published later for an earlier start, still shown",
+            vec![half("A"), year("B")],
+            vec![("A", SINCE), ("B", r#"{"from": "2024-08-01"}"#)],
+            vec![("2024-07-01", Some("2024-07-15"), "A")],
+            "withdrawn edition\tTIDE B\t",
+        ),
+        (
+            "passed over on an earlier day",
+            vec![year("A"), year("B"), year("C")],
+            vec![("A", first), ("B", short), ("C", then)],
+            known.clone(),
+            "edition_passed_over\tTIDE B\t",
+        ),
+        (
+            "named until the older one was replaced",
+            vec![year("A"), year("B"), year("C")],
+            vec![("A", first), ("B", whole), ("C", then)],
+            known,
+            "withdrawn edition\tTIDE B\t",
+        ),
+        (
+            "a duplicate shown from the same day",
+            vec![half("A"), half("B")],
+            vec![
+                ("A", SINCE),
+                ("B", r#"{"from": "2011-01-01", "until": "2024-06-30"}"#),
+            ],
+            vec![("2024-07-01", None, "A")],
+            "withdrawn edition\tTIDE B\t",
+        ),
+    ] {
+        let law = Dated {
+            list,
+            editions,
+            coverage: (cases[0].0, "2024-12-31"),
+            open_end: "",
+            cases,
+        };
+        let built = law.build_with(&[(held, GONE)]);
+        let (Ok(says) | Err(says)) = &built;
+        assert_eq!(
+            built.is_ok(),
+            expected.starts_with("withdrawn edition"),
+            "{name}: {says}"
+        );
+        assert!(says.starts_with(expected), "{name}: {says}");
+    }
+}
+
+#[test]
+fn an_edition_replaced_outside_coverage_needs_no_conversion() {
+    let before = |label| (label, "2020-01-01", Some("2023-12-31"));
+    let law = Dated {
+        list: vec![
+            before("P"),
+            before("Q"),
+            ("A", "2024-01-01", Some("2024-12-31")),
+        ],
+        editions: vec![
+            ("P", r#"{"from": "2020-01-01", "until": "2021-01-01"}"#),
+            ("Q", r#"{"from": "2021-01-02"}"#),
+            ("A", SINCE),
+        ],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-01-01", None, "A")],
+    };
+    let not_held = r#""held": false"#;
+    let held = |label: &str| {
+        format!(
+            r#""held": true,
+                "file": {{"path": "inputs/{label}.xml", "publisher_sha512": null}}"#
+        )
+    };
+    let built = law.build_with(&[
+        (&held("P"), not_held),
+        (&held("Q"), not_held),
+        ("+01:00\"}", "+09:00\"}"),
+    ]);
+    assert_eq!(built, Ok(String::new()));
+}
+
+/// `until` in `shown` is a replacement when that day had passed or was the list's own, on either clock.
+#[test]
+fn a_far_last_day_is_an_edition_still_shown() {
+    for (until, time, fits) in [
+        ("2999-12-31", "2025-01-01T12:00:00+09:00", true),
+        ("2025-01-02", "2025-01-01T12:00:00+09:00", true),
+        ("2025-01-01", "2025-01-01T12:00:00+09:00", false),
+        ("2024-12-31", "2025-01-01T12:00:00+09:00", false),
+        ("2025-01-01", "2025-01-01T12:00:00+01:00", true),
+        // 2025-01-01 in Amsterdam, and the next day in Tokyo.
+        ("2025-01-03", "2025-01-02T07:00:00+09:00", true),
+        ("2025-01-02", "2025-01-02T07:00:00+09:00", false),
+        // 2025-01-02 in Amsterdam, and the day before in New York.
+        ("2025-01-03", "2025-01-01T20:00:00-05:00", true),
+        ("2025-01-02", "2025-01-01T20:00:00-05:00", false),
+    ] {
+        let shown: &str = format!(r#"{{"from": "2011-01-01", "until": "{until}"}}"#).leak();
+        let law = Dated {
+            list: vec![("A", "2024-01-01", Some("2024-12-31"))],
+            editions: vec![("A", shown)],
+            coverage: ("2024-01-01", "2024-12-31"),
+            open_end: "",
+            cases: vec![("2024-01-01", None, "A")],
+        };
+        let built = law.build_with(&[("2025-01-01T12:00:00+01:00", time)]);
+        let clock = matches!(&built, Err(why) if why.starts_with("shown_clock_not_stated"));
+        assert_eq!(
+            (built.is_ok(), clock),
+            (fits, !fits),
+            "{until} {time}: {built:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_header_stops_before_anything_is_written_and_a_missing_ground_only_warns() {
+    let law = Dated {
+        list: vec![("A", "2024-01-01", Some("2024-12-31"))],
+        editions: vec![("A", SINCE)],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-01-01", None, "A")],
+    };
+    let ground = |more: &str| {
+        format!(
+            r#""attribution": "unknown", "evidence": [{{"statement": "Reuse is free.", "source": "the terms",
+            "checked_on": "2024-12-31"}}{more}]"#
+        )
+    };
+    let evidence = |list: &str| format!(r#""attribution": "unknown", "evidence": {list}"#);
+    let warning = "no ground for the rights\t";
+    let (name, version) = (r#""name": "tide""#, r#""version": "1.0.0""#);
+    let (country, unknown) = (r#""jurisdiction": "xx""#, r#""attribution": "unknown""#);
+    let long = |count| format!(r#""name": "{}""#, "a".repeat(count));
+    let own = String::from;
+    for (from, to, wrong) in [
+        (name, own(r#""name": "wettelijke-rente""#), ""),
+        (name, long(57), ""),
+        (name, long(58), "package.name is"),
+        (name, own(r#""name": "source-tide""#), "package.name has no"),
+        (name, own(r#""name": "xx-tide""#), "package.name has no"),
+        (name, own(r#""name": "tide--act""#), "package.name is"),
+        (name, own(r#""name": "Tide""#), "package.name is"),
+        (country, own(r#""jurisdiction": "XX""#), "'jurisdiction'"),
+        (country, own(r#""jurisdiction": "nld""#), "'jurisdiction'"),
+        (country, own(r#""jurisdiction": null"#), "'jurisdiction'"),
+        (
+            country,
+            own(r#""jurisdiction": "xx", "contract": "other/9""#),
+            "leave out 'contract'",
+        ),
+        (version, own(r#""version": "0.2.0-beta.1""#), ""),
+        (version, own(r#""version": "1.0""#), "package.version"),
+        (version, own(r#""version": "v1.0.0""#), "package.version"),
+        (version, own(r#""version": "1.0.0-""#), "package.version"),
+        (
+            unknown,
+            own(r#""attribution": "yes""#),
+            "rights.attribution",
+        ),
+        (unknown, own(r#""naming": "unknown""#), "rights.attribution"),
+        (unknown, own(r#""attribution": "forbidden""#), warning),
+        (unknown, evidence("[]"), warning),
+        (unknown, evidence(r#""the terms""#), warning),
+        (unknown, ground(", {}"), warning),
+        (unknown, ground("").replace("Reuse is free.", " "), warning),
+        (unknown, ground("").replace("12-31", "12-32"), warning),
+        (unknown, ground(""), "no warning"),
+    ] {
+        let root = law.write("");
+        swap(&root, "facts.json", from, &to);
+        let package = root.join("package");
+        let build = ["build-package".into(), package.display().to_string()];
+        for arguments in [&["check-inputs".into()][..], &build] {
+            match command(&root, arguments, |_| {}) {
+                Ok(answer) => {
+                    let warns = answer.lines().any(|line| line.starts_with(warning));
+                    assert!(["", warning, "no warning"].contains(&wrong), "{to}");
+                    assert_eq!(warns, wrong != "no warning", "{to}: {answer}");
+                }
+                Err(Failure::Source(problem)) => {
+                    let start = format!("facts.json: {wrong}");
+                    assert!(
+                        !wrong.is_empty() && problem.starts_with(&start),
+                        "{to}: {problem}"
+                    );
+                    assert!(!package.exists(), "{to}");
+                }
+                Err(Failure::Usage(problem)) => panic!("{to}: {problem}"),
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 #[test]
@@ -1520,6 +2270,14 @@ fn open(root: &Path, readers: &mut Readers) {
     });
 }
 
+/// Moves the end of edition A and of the coverage past the day the list was made.
+fn end_later(root: &Path, readers: &mut Readers) {
+    let facts = fs::read_to_string(root.join("facts.json")).unwrap();
+    let later = facts.replace(r#""until": "2024-12-31""#, r#""until": "2025-01-31""#);
+    fs::write(root.join("facts.json"), later).unwrap();
+    relist(readers, |rows| rows[1].until = Some("2025-01-31".into()));
+}
+
 fn explain(root: &Path, statement: &str) {
     let text = quoted(statement);
     let stated = format!(
@@ -1535,6 +2293,7 @@ fn listed(edition: &str, from: &str, until: Option<&str>) -> Listed {
         from: from.into(),
         until: until.map(str::to_string),
         file: Some("other.xml".into()),
+        address: None,
         sha512: None,
     }
 }
@@ -1566,14 +2325,18 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
         ("in no edition", &both, |root, value, _| {
             add_loose(root, value)
         }),
-        ("nothing is marked as repealed", &both, rename),
-        ("marked as repealed", &both, |root, value, readers| {
-            rename(root, value, readers);
-            reread(readers, |reading| {
-                let second = reading.units.iter_mut().filter(|unit| unit.article == "2");
-                second.for_each(|unit| unit.repealed = Some(true));
-            });
-        }),
+        ("status", &both, rename),
+        (
+            "status_differs_from_second_reading",
+            &both,
+            |root, value, readers| {
+                move_law(root, value, readers);
+                reread(readers, |reading| {
+                    let second = reading.units.iter_mut().filter(|unit| unit.article == "2");
+                    second.for_each(|unit| unit.status = Status::Repealed);
+                });
+            },
+        ),
         ("absence not proven", &both, |root, value, readers| {
             state_absent(root, value, value, "");
             rename(root, value, readers);
@@ -1683,6 +2446,23 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             relist(readers, |rows| rows.push(listed("C", "2024-09-01", None)));
             rename(root, value, readers);
         }),
+        ("end_not_proven", &both, |root, value, readers| {
+            end_later(root, readers);
+            rename(root, value, readers);
+        }),
+        (
+            "days rest on your statement",
+            &both,
+            |root, value, readers| {
+                end_later(root, readers);
+                let text = quoted(value);
+                let stated = format!(
+                    r#""stated_end": {{"day": "2025-01-31", "statement": "{text}", "source": "{text}", "checked_on": "2025-01-01"}}, "publisher_manifest""#
+                );
+                swap(root, "facts.json", r#""publisher_manifest""#, &stated);
+                rename(root, value, readers);
+            },
+        ),
         (
             "editions_shown_on_the_same_days",
             &both,
@@ -1739,7 +2519,7 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
                 readers.edition = Box::new(|_| Ok(Err(crate::unreadable("unknown", 0))));
             },
         ),
-        ("repealed_unknown_in_bwb", &both, |root, value, readers| {
+        ("status_unknown_in_bwb", &both, |root, value, readers| {
             swap(
                 root,
                 "facts.json",
@@ -1751,7 +2531,7 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
                 reading
                     .units
                     .iter_mut()
-                    .for_each(|unit| unit.repealed = None);
+                    .for_each(|unit| unit.status = Status::Unknown);
             });
         }),
         ("no_second_reading", &one, |root, value, readers| {
@@ -1799,7 +2579,7 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             swap(
                 root,
                 "facts.json",
-                r#""generated_at": "2025-01-01T12:00:00+00:00""#,
+                r#""generated_at": "2025-01-01T12:00:00+01:00""#,
                 &time,
             );
         }),
@@ -1865,21 +2645,17 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
         ("absence not proven", &both, |root, value, _| {
             state_absent(root, "TIDE", value, "");
         }),
-        ("built", &both, |root, value, _| {
-            let own = format!(r#""name": "{0}", "version": "{0}""#, quoted(value));
-            swap(
-                root,
-                "facts.json",
-                r#""name": "tide", "version": "1""#,
-                &own,
-            );
-        }),
         ("unlisted_file", &both, |root, value, _| {
             let name = value.replace('/', "-");
             fs::write(root.join("inputs").join(name), "").unwrap();
         }),
         ("not_in_retrieval_record", &both, |root, value, _| {
             swap(root, "facts.json", "inputs/A.xml", &quoted(value));
+        }),
+        ("edition not read", &both, |_, value, readers| {
+            let (reason, at) = (value.to_string().into(), 0);
+            let error = crate::Unreadable { reason, at };
+            readers.edition = Box::new(move |_| Ok(Err(error.clone())));
         }),
         ("publisher_list_unreadable", &both, |_, value, readers| {
             let (reason, at) = (value.to_string().into(), 0);
@@ -1990,8 +2766,8 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
         }),
         ("outline_differs", &both, |root, value, _| {
             state_absent(root, "TIDE", "7", "");
-            let row = format!(r#"["{}", null, false"#, quoted(value));
-            swap(root, "outline.json", r#"["2", null, false"#, &row);
+            let row = format!(r#"["{}", null, "unknown""#, quoted(value));
+            swap(root, "outline.json", r#"["2", null, "unknown""#, &row);
         }),
         ("the edition stopped", &both, |_, value, readers| {
             let problem = format!("the edition stopped at {value}");
@@ -2047,8 +2823,8 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             swap(root, "cases.json", r#""outcome": "found""#, &outcome);
         }),
         ("answer_differs_from_case", &both, |root, value, _| {
-            let status = format!(r#""repealed": ["{}"]"#, quoted(value));
-            swap(root, "cases.json", r#""repealed": false"#, &status);
+            let status = format!(r#""status": ["{}"]"#, quoted(value));
+            swap(root, "cases.json", r#""status": "current""#, &status);
         }),
     ];
     let says = |law: &Dated, name: &str, value: &str, scene: Scene| {
@@ -2058,7 +2834,13 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             "check-inputs" => vec![name.into()],
             _ => vec![name.into(), package],
         };
-        let answer = command(&root, &arguments, |readers| scene(&root, value, readers));
+        let conf = fs::read_to_string(root.join("reader.conf")).unwrap();
+        let mut settings = Settings::new(&conf).unwrap();
+        settings.numbers.clear();
+        // The files have to change before the core reads them.
+        let mut unused = Readers::new(settings, true);
+        scene(&root, value, &mut unused);
+        let answer = command(&root, &arguments, |readers| *readers = unused);
         let (clean, text) = match answer {
             Ok(text) => (true, text),
             Err(Failure::Source(text)) => (false, text),
@@ -2098,8 +2880,13 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             let expected = plain
                 .replace(&format!("\"{PLAIN}\""), &format!("\"{in_json}\""))
                 .replace(PLAIN, &shown);
+            // The value is in the package too, so its pin differs.
+            let pin = |line: &str| match line.strip_prefix("pin\tsha256:") {
+                Some(digest) if digest.len() == 64 => "pin".into(),
+                _ => line.to_string(),
+            };
             let sorted = |text: &str| {
-                let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+                let mut lines: Vec<String> = text.split('\n').map(pin).collect();
                 lines.sort();
                 lines
             };
@@ -2149,7 +2936,12 @@ fn a_name_in_reader_conf_never_starts_a_line_of_its_own() {
             breaks,
             "'article NAME' isn't written as",
         ),
-        ("repealed yes", "repealed NAME", breaks, "has 'NAME'"),
+        (
+            "status = @status",
+            "status = @NAME",
+            breaks,
+            "'NAME' isn't a name",
+        ),
         (
             "list.row",
             "edition.program = NAME\nlist.row",
@@ -2169,4 +2961,1972 @@ fn a_name_in_reader_conf_never_starts_a_line_of_its_own() {
         );
         assert_eq!(problem.lines().count(), 1, "{problem:?}");
     }
+}
+
+/// Builds one passage on a page of an invented PDF, with this in its case and this extent from the
+/// reader. Gives the package's `records.json`.
+fn on_a_page(stated: &str, extent: Extent) -> Result<String, String> {
+    let index = |root: &Path| fs::read_to_string(root.join("out/records.json")).unwrap();
+    on_a_page_then(stated, extent, |_, _| {}, index)
+}
+
+fn on_a_page_then<T>(
+    stated: &str,
+    extent: Extent,
+    set: impl FnOnce(&Path, &mut Readers),
+    then: impl FnOnce(&Path) -> T,
+) -> Result<T, String> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("checkable-pages-{}-{number}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir_all(root.join("inputs")).unwrap();
+    let pdf = b"%PDF-1.4 an invented page";
+    let row = format!("{}\t{}", pdf.len(), sha256(pdf));
+    for (file, text) in [
+        ("inputs/kite.pdf", String::from_utf8_lossy(pdf).into_owned()),
+        (
+            "inputs/RETRIEVAL.tsv",
+            format!("path\turl\tretrieved_at\tbytes\tsha256\ninputs/kite.pdf\tunknown\tunknown\t{row}\n"),
+        ),
+        (
+            "facts.json",
+            r#"{"package": {"name": "kites", "version": "0.1.0"}, "profile": "document",
+                "jurisdiction": "xx", "register": "KITES", "rights": {"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"},
+                "documents": [{"id": "kite", "id_given_by": "this_source", "kind": "code",
+                    "versions": [{"language": "en", "rendition": "pdf", "snapshots": [["inputs/kite.pdf"]]}]}]}"#
+                .into(),
+        ),
+        (
+            "cases.json",
+            r#"[{"title": "a", "id": "kite", "outcome": "record", "status": "published", "dates": []},
+                {"title": "b", "id": "kite", "numbers": ["1"], "outcome": "OUTCOME", "file": "inputs/kite.pdf",
+                 "on_page": [{"page": 2, "box": [105, 200, 1803, 215]}], STATED "text": "A kite has a tail."}]"#
+                .replace("STATED", stated)
+                .replace(
+                    "OUTCOME",
+                    match extent {
+                        Extent::OpeningOnly => "end_not_certain",
+                        _ => "found",
+                    },
+                ),
+        ),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let words = "A kite has a tail.";
+    let read = move |_: &[u8]| {
+        let regions = vec![Region::points(2, [10.5, 20.0, 180.3, 21.5])];
+        let passage = Passage {
+            labels: vec!["1".into()],
+            at: Stated::on_page(words, regions).at,
+            basis: Basis::Marked,
+            extent,
+            language: None,
+            reasons: Vec::new(),
+        };
+        let text = Text {
+            inside: None,
+            passages: vec![passage],
+            paragraphs: Vec::new(),
+            commencement: Vec::new(),
+        };
+        let text = Some(text);
+        Ok(Ok(vec![Record {
+            text,
+            ..Record::default()
+        }]))
+    };
+    let out = root.join("out");
+    let build = ["build-package".to_string(), out.display().to_string()];
+    let mut unused = Readers::new(Settings::new("").unwrap(), false);
+    unused.records = Box::new(read);
+    unused.page = Some(Box::new(move |_, _| Ok(words.into())));
+    set(&root, &mut unused);
+    let built = command(&root, &build, |readers| *readers = unused);
+    let built = built.map(|_| then(&root));
+    fs::remove_dir_all(&root).unwrap();
+    built.map_err(|failure| match failure {
+        Failure::Usage(problem) | Failure::Source(problem) => problem,
+    })
+}
+
+/// The Engine reads whole numbers only.
+#[test]
+fn a_place_on_a_page_is_packed_in_whole_tenths_of_a_point() {
+    let index = on_a_page(r#""extent": "whole","#, Extent::Whole).unwrap();
+    let index: String = index.split_whitespace().collect();
+    assert!(index.contains(r#""box":[105,200,1803,215]"#), "{index}");
+}
+
+#[test]
+fn a_case_settles_how_much_of_a_passage_its_place_covers() {
+    const WHOLE: &str = r#""extent": "whole","#;
+    const OPENING: &str = r#""extent": "opening_only","#;
+    const OTHERS: &str = r#""extent": "holds_other_numbers","#;
+    for (stated, reader, fits) in [
+        (WHOLE, Extent::Whole, true),
+        (OPENING, Extent::OpeningOnly, true),
+        (OTHERS, Extent::HoldsOthers, true),
+        // The reader calls an opening whole, or the other way around.
+        (OPENING, Extent::Whole, false),
+        (OPENING, Extent::HoldsOthers, false),
+        (WHOLE, Extent::OpeningOnly, false),
+        // The case leaves it out, whatever the reader says.
+        ("", Extent::OpeningOnly, false),
+        ("", Extent::Whole, false),
+        (r#""extent": null,"#, Extent::OpeningOnly, false),
+        (r#""extent": "opening","#, Extent::OpeningOnly, false),
+    ] {
+        match on_a_page(stated, reader) {
+            Ok(_) => assert!(fits, "{stated} {reader:?}"),
+            Err(problem) => assert!(
+                !fits && problem.starts_with("answer_differs_from_case\tb\textent"),
+                "{stated} {reader:?}: {problem}"
+            ),
+        }
+    }
+}
+
+/// A law of one edition that covers its first day only, as every CELLAR consolidation does, with
+/// one change. Gives the output of `build-package`, or of `ask` when that isn't empty.
+fn one_day(ask: &[&str], change: impl Fn(&Path, &mut Readers)) -> Result<String, String> {
+    one_day_then(ask, change, |_, said| said)
+}
+
+/// The same, with a look at the folder before it's gone.
+fn one_day_then<T>(
+    ask: &[&str],
+    change: impl Fn(&Path, &mut Readers),
+    then: impl FnOnce(&Path, String) -> T,
+) -> Result<T, String> {
+    let day = "2018-07-01";
+    let law = Dated {
+        list: vec![("A", day, None)],
+        editions: vec![("A", SINCE)],
+        coverage: (day, day),
+        open_end: "",
+        cases: vec![(day, None, "A")],
+    };
+    let root = law.write("");
+    let own = |readers: &mut Readers| change(&root, readers);
+    let out = root.join("package");
+    let build = ["build-package", out.to_str().unwrap()];
+    let words = if ask.is_empty() { &build[..] } else { ask };
+    let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+    let mut settings = Settings::new(CONF).unwrap();
+    settings.numbers.clear();
+    let mut unused = Readers::new(settings, true);
+    // The files have to change before the core reads them, and `command` calls `own` first.
+    own(&mut unused);
+    let done = command(&root, &words, |readers| {
+        *readers = unused;
+    });
+    let done = done.map(|said| then(&root, said));
+    fs::remove_dir_all(&root).unwrap();
+    done.map_err(|failure| match failure {
+        Failure::Usage(problem) | Failure::Source(problem) => problem,
+    })
+}
+
+/// Changes the publisher's list and its row in the record.
+fn restate(root: &Path, from: &str, to: &str) {
+    let fact = |data: &[u8]| format!("{}\t{}", data.len(), sha256(data));
+    let old = fact(&fs::read(root.join("inputs/list.xml")).unwrap());
+    swap(root, "inputs/list.xml", from, to);
+    let new = fact(&fs::read(root.join("inputs/list.xml")).unwrap());
+    swap(root, "inputs/RETRIEVAL.tsv", &old, &new);
+}
+
+const ADDRESS: &str = "https://tides.example.invalid/A.xml";
+
+fn unknown_shown(root: &Path) {
+    let stated = format!(" file='A.xml' address='{ADDRESS}'");
+    restate(root, " file='A.xml'", &stated);
+    swap(root, "facts.json", SINCE, "null");
+    let registered = r#""registered_at": "2011-01-01T00:00:00+00:00""#;
+    swap(root, "facts.json", registered, r#""registered_at": null"#);
+    http_date(root);
+    downloaded(root, ADDRESS, "2026-01-02T10:00:00Z");
+}
+
+/// Records this address and time for every file.
+fn downloaded(root: &Path, url: &str, time: &str) {
+    let record = root.join("inputs/RETRIEVAL.tsv");
+    let rows = fs::read_to_string(&record).unwrap();
+    let row = |line: &str| match line.starts_with("path\t") {
+        true => format!("{line}\turl\tretrieved_at\n"),
+        false => format!("{line}\t{url}\t{time}\n"),
+    };
+    fs::write(&record, rows.lines().map(row).collect::<String>()).unwrap();
+}
+
+fn http_date(root: &Path) {
+    let basis = r#""generated_at_basis": "http_date", "generated_at""#;
+    swap(root, "facts.json", r#""generated_at""#, basis);
+}
+
+#[test]
+fn rights_the_engine_does_not_know_are_refused() {
+    let own = r#""attribution": "unknown""#;
+    for (value, fits) in [
+        (r#""attribution": "permitted""#, true),
+        (r#""attribution": "forbidden""#, true),
+        (r#""attribution": "required""#, false),
+        (r#""attribution": null"#, false),
+        (r#""attributed": "unknown""#, false),
+    ] {
+        let built = one_day(&[], |root, _| swap(root, "facts.json", own, value));
+        match built {
+            Ok(_) => assert!(fits, "{value}"),
+            Err(problem) => {
+                assert!(
+                    !fits && problem.contains("rights.attribution"),
+                    "{value}: {problem}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_consolidation_builds_on_its_first_day() {
+    let built = one_day(&[], |_, _| {});
+    assert!(built.is_ok(), "{built:?}");
+}
+
+#[test]
+fn an_edition_whose_publisher_states_no_shown_builds() {
+    let built = one_day(&[], |root, _| unknown_shown(root));
+    assert!(built.is_ok(), "{built:?}");
+}
+
+#[test]
+fn an_unknown_shown_is_not_confirmed_on_an_earlier_day() {
+    let ask = [
+        "lookup",
+        "TIDE",
+        "1",
+        "2018-07-01",
+        "--as-known-on",
+        "2024-06-01",
+    ];
+    let answer = one_day(&ask, |root, _| unknown_shown(root));
+    let found = answer
+        .as_ref()
+        .is_ok_and(|answer| answer.contains(r#""not_confirmed""#));
+    assert!(found, "{answer:?}");
+}
+
+/// Builds the law with an unknown `shown` and gives what the package says about its edition.
+fn seen(change: impl Fn(&Path, &mut Readers)) -> Result<Value, String> {
+    let unknown = |root: &Path, readers: &mut Readers| {
+        unknown_shown(root);
+        change(root, readers);
+    };
+    one_day_then(&[], unknown, |root, _| {
+        let manifest = fs::read(root.join("package/source.json")).unwrap();
+        let works = Value::parse(&manifest)
+            .unwrap()
+            .get("works")
+            .unwrap()
+            .clone();
+        works.array().unwrap()[0]
+            .get("editions")
+            .unwrap()
+            .array()
+            .unwrap()[0]
+            .clone()
+    })
+}
+
+#[test]
+fn an_edition_with_an_unknown_shown_says_when_and_where_its_file_was_downloaded() {
+    let edition = seen(|_, _| {}).unwrap();
+    let [one] = edition.get("observations").unwrap().array().unwrap() else {
+        panic!("{}", edition.line());
+    };
+    let text = |key| one.get(key).and_then(Value::text);
+    assert_eq!(text("observed_at"), Some("2026-01-02T10:00:00+00:00"));
+    assert_eq!(text("origin"), Some("publisher"));
+    assert_eq!(text("url"), Some("https://tides.example.invalid/A.xml"));
+    assert_eq!(text("catalogue_item"), text("url"));
+    assert_eq!(one.get("verified"), Some(&false.into()));
+    assert_eq!(text("reading"), Some("indexed"));
+    assert_eq!(one.get("index"), edition.get("index"));
+    let file = one.get("file").unwrap();
+    assert_eq!(file.get("path"), edition.get("file").unwrap().get("path"));
+    assert_eq!(file.get("size"), edition.get("file").unwrap().get("size"));
+
+    // One the author wrote stays as it is, when it's the one download of the held bytes.
+    let own = |root: &Path, every: &[(&str, &str, &str)]| {
+        let one = |(origin, item, file): &(&str, &str, &str)| {
+            let sha = sha256(&fs::read(root.join(file)).unwrap());
+            format!(
+                r#"{{"observed_at": "2025-01-01T00:00:00+00:00", "origin": "{origin}", "url": "{ADDRESS}", {item} "verified": false,
+                "file": {{"path": "{file}", "sha256": "{sha}"}}, "reading": "indexed"}}"#
+            )
+        };
+        let every = every.iter().map(one).collect::<Vec<_>>().join(", ");
+        let every = format!(r#""observations": [{every}], "held""#);
+        swap(root, "facts.json", r#""held""#, &every);
+    };
+    const ITEM: &str = r#""catalogue_item": "https://tides.example.invalid/A.xml","#;
+    let held = ("publisher", ITEM, "inputs/A.xml");
+    let copy = ("third_party", "", "inputs/A.xml");
+    let edition = seen(|root, _| own(root, &[held, copy])).unwrap();
+    let kept = edition.get("observations").unwrap().line();
+    assert!(
+        kept.contains("2025-01-01") && !kept.contains("2026-01-02"),
+        "{kept}"
+    );
+    let other = ("publisher", ITEM, "inputs/list.xml");
+    for (every, wanted) in [
+        (&[copy][..], "no_single_download"),
+        (&[held, held], "no_single_download"),
+        // The publisher gave other bytes for the same edition, so nobody knows which are right.
+        (&[held, other], "no_single_download"),
+        (&[other], "no_single_download"),
+        (&[("publisher", "", "inputs/A.xml")], "no_catalogue_item"),
+        (
+            &[("publisher", r#""catalogue_item": null,"#, "inputs/A.xml")],
+            "no_catalogue_item",
+        ),
+    ] {
+        let built = seen(|root, _| own(root, every)).map(|edition| edition.line());
+        let problem = built.expect_err(&format!("{every:?}"));
+        assert!(problem.starts_with(wanted), "{every:?}: {problem}");
+    }
+}
+
+#[test]
+fn a_file_from_an_archive_names_the_archive_as_the_catalogue_item() {
+    const ZIP: &str = "https://tides.example.invalid/item/DOC_1";
+    const FILE: &str = "https://tides.example.invalid/A.xml";
+    for (zip, own, wanted) in [
+        (Some(ZIP), FILE, Some(ZIP)),
+        (Some(ZIP), ZIP, Some(ZIP)),
+        (Some("unknown"), FILE, None),
+        // Without the ZIP, only a file from the address in the list is that item itself.
+        (None, ZIP, Some(ZIP)),
+        (None, FILE, None),
+    ] {
+        let edition = seen(|root, readers| {
+            fs::create_dir(root.join("inputs/DOC_1")).unwrap();
+            fs::rename(root.join("inputs/A.xml"), root.join("inputs/DOC_1/A.xml")).unwrap();
+            for file in ["facts.json", "inputs/RETRIEVAL.tsv"] {
+                swap(root, file, "inputs/A.xml", "inputs/DOC_1/A.xml");
+            }
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let mut rows = fs::read_to_string(&record).unwrap().replace(FILE, own);
+            if let Some(url) = zip {
+                let law = fs::read(root.join("inputs/DOC_1/A.xml")).unwrap();
+                let data = archive("A.xml", &law);
+                fs::create_dir(root.join("inputs/zip")).unwrap();
+                fs::write(root.join("inputs/zip/DOC_1"), &data).unwrap();
+                let (size, sha) = (data.len(), sha256(&data));
+                rows += &format!("inputs/zip/DOC_1\t{size}\t{sha}\t{url}\t2026-01-02T10:00:00Z\n");
+            }
+            fs::write(&record, rows).unwrap();
+            restate(root, ADDRESS, ZIP);
+            relist(readers, |rows| rows[0].file = Some("DOC_1".into()));
+        });
+        match (edition, wanted) {
+            (Ok(edition), Some(wanted)) => {
+                let one = &edition.get("observations").unwrap().array().unwrap()[0];
+                let text = |key| one.get(key).and_then(Value::text);
+                assert_eq!(text("catalogue_item"), Some(wanted), "{zip:?} {own}");
+                assert_eq!(text("url"), Some(own));
+            }
+            (Err(problem), None) => {
+                assert!(problem.starts_with("no_catalogue_item"), "{problem}");
+            }
+            (edition, _) => panic!("{zip:?} {own}: {:?}", edition.map(|e| e.line())),
+        }
+    }
+}
+
+#[test]
+fn a_catalogue_item_is_the_address_as_the_list_writes_it() {
+    const HTTP: &str = "http://tides.example.invalid/A.xml";
+    const MOVED: &str = "https://old.example.invalid/tide/A.xml";
+    for (stated, from, wanted) in [
+        (HTTP, "", Ok(HTTP)),
+        (MOVED, MOVED, Ok(MOVED)),
+        (
+            "http://old.example.invalid/tide/A.xml",
+            MOVED,
+            Ok("http://old.example.invalid/tide/A.xml"),
+        ),
+        (MOVED, "", Err("catalogue_item_of_another_download")),
+        (MOVED, HTTP, Err("catalogue_item_of_another_download")),
+        (
+            "https://TIDES.example.invalid/A.xml",
+            "",
+            Err("catalogue_item_of_another_download"),
+        ),
+        (
+            "https://tides.example.invalid/a.xml",
+            "",
+            Err("catalogue_item_of_another_download"),
+        ),
+        (
+            "ftp://tides.example.invalid/A.xml",
+            "",
+            Err("catalogue_item_of_another_download"),
+        ),
+        ("", "", Err("no_catalogue_item")),
+        ("A.xml", "", Err("no_catalogue_item")),
+    ] {
+        let edition = seen(|root, _| {
+            restate(root, ADDRESS, stated);
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let rows = fs::read_to_string(&record).unwrap();
+            let row = |line: &str| match line.split('\t').next() {
+                Some("path") => format!("{line}\tredirected_from\n"),
+                Some("inputs/A.xml") => format!("{line}\t{from}\n"),
+                _ => format!("{line}\t\n"),
+            };
+            fs::write(&record, rows.lines().map(row).collect::<String>()).unwrap();
+        });
+        match (edition, wanted) {
+            (Ok(edition), Ok(wanted)) => {
+                let one = &edition.get("observations").unwrap().array().unwrap()[0];
+                let text = |key| one.get(key).and_then(Value::text);
+                assert_eq!(text("catalogue_item"), Some(wanted), "{stated} {from}");
+                assert_eq!(text("url"), Some(ADDRESS), "{stated} {from}");
+                assert_eq!(one.get("derived_address"), None);
+            }
+            (Err(problem), Err(wanted)) => {
+                assert!(problem.starts_with(wanted), "{stated} {from}: {problem}");
+            }
+            (edition, _) => panic!("{stated} {from}: {:?}", edition.map(|e| e.line())),
+        }
+    }
+}
+
+#[test]
+fn an_address_the_list_does_not_hold_is_no_catalogue_item() {
+    let without = |root: &Path| restate(root, &format!(" address='{ADDRESS}'"), "");
+    let problem = seen(|root, readers| {
+        without(root);
+        relist(readers, |rows| rows[0].address = Some(ADDRESS.into()));
+    });
+    let problem = problem.map(|edition| edition.line()).unwrap_err();
+    assert!(
+        problem.starts_with("catalogue_item_not_in_list"),
+        "{problem}"
+    );
+
+    let query = "https://tides.example.invalid/get?law=A&as=A.xml";
+    let edition = seen(|root, _| {
+        restate(root, ADDRESS, &query.replace('&', "&amp;"));
+        swap(root, "inputs/RETRIEVAL.tsv", ADDRESS, query);
+    });
+    let edition = edition.unwrap().line();
+    assert!(
+        edition.contains(&format!(r#""catalogue_item": "{query}""#)),
+        "{edition}"
+    );
+}
+
+#[test]
+fn a_program_can_leave_the_address_out_of_a_row() {
+    let parse = |more: &str| {
+        let row = format!(
+            r#"{{"rows": [{{"work": "TIDE", "edition": "A", "in_force": {{"from": "2024-01-01"}}, "file": null, "sha512": null{more}}}]}}"#
+        );
+        let rows = crate::answer::list(&Value::parse(row.as_bytes()).unwrap())?;
+        assert_eq!(crate::answer::list_json(&rows).line(), row);
+        Ok::<_, String>(rows.unwrap()[0].address.clone())
+    };
+    assert_eq!(parse(""), Ok(None));
+    let stated = format!(r#", "address": "{ADDRESS}""#);
+    assert_eq!(parse(&stated), Ok(Some(ADDRESS.into())));
+    assert!(parse(r#", "adress": "x""#).is_err());
+    assert!(parse(r#", "address": 1"#).is_err());
+}
+
+const PATTERN: &str = "https://tides.example.invalid/{identifier}/{date}/{date}/A.xml";
+const DERIVED: &str = "https://tides.example.invalid/TIDE/2018-07-01/2018-07-01/A.xml";
+
+/// The list states no address, and `facts.json` has a pattern for it.
+fn derived(root: &Path, pattern: &str) {
+    restate(root, &format!(" address='{ADDRESS}'"), "");
+    swap(root, "inputs/RETRIEVAL.tsv", ADDRESS, DERIVED);
+    let stated = format!(r#""address_pattern": "{pattern}", "publisher_manifest""#);
+    swap(root, "facts.json", r#""publisher_manifest""#, &stated);
+}
+
+#[test]
+fn an_address_the_catalogue_does_not_state_is_marked_as_derived() {
+    let edition = seen(|root, _| derived(root, PATTERN)).unwrap();
+    let one = &edition.get("observations").unwrap().array().unwrap()[0];
+    assert_eq!(one.get("catalogue_item"), None);
+    assert_eq!(one.get("verified"), Some(&false.into()));
+    let wanted = format!(
+        r#"{{"address": "{DERIVED}", "pattern": "{PATTERN}", "identifier": "TIDE", "date": "2018-07-01", "listed_in": "inputs/list.xml"}}"#
+    );
+    assert_eq!(one.get("derived_address").unwrap().line(), wanted);
+
+    let other = |to: &'static str| {
+        move |root: &Path, _: &mut Readers| {
+            derived(root, PATTERN);
+            swap(root, "inputs/RETRIEVAL.tsv", DERIVED, to);
+        }
+    };
+    let listed = |root: &Path, _: &mut Readers| {
+        derived(root, PATTERN);
+        let stated = format!(" file='A.xml' address='{DERIVED}'");
+        restate(root, " file='A.xml'", &stated);
+    };
+    let without = |root: &Path, _: &mut Readers| {
+        derived(root, PATTERN);
+        swap(root, "facts.json", "address_pattern", "note");
+    };
+    type Wrong = Box<dyn Fn(&Path, &mut Readers)>;
+    let wrong: [(&str, Wrong); 5] = [
+        (
+            "derived_address_differs",
+            Box::new(other(
+                "https://tides.example.invalid/TIDE/2018-07-02/2018-07-02/A.xml",
+            )),
+        ),
+        (
+            "derived_address_differs",
+            Box::new(other(
+                "https://tides.example.invalid/TIDE/2018-07-01/2018-07-01/B.xml",
+            )),
+        ),
+        // Only an address the catalogue states can differ in http and https.
+        (
+            "derived_address_differs",
+            Box::new(other(
+                "http://tides.example.invalid/TIDE/2018-07-01/2018-07-01/A.xml",
+            )),
+        ),
+        ("address_listed_and_derived", Box::new(listed)),
+        ("no_catalogue_item", Box::new(without)),
+    ];
+    for (code, change) in wrong {
+        let problem = seen(change).map(|edition| edition.line()).unwrap_err();
+        assert!(problem.starts_with(code), "{code}: {problem}");
+    }
+}
+
+#[test]
+fn a_pattern_names_one_edition_and_has_nothing_else_in_braces() {
+    for pattern in [
+        "https://tides.example.invalid/{identifier}/A.xml",
+        "https://tides.example.invalid/{date}/A.xml",
+        "https://tides.example.invalid/{identifier}/{date}/{language}/A.xml",
+        "https://tides.example.invalid/{edition}/{language}/A.xml",
+        "https://tides.example.invalid/{Edition}/A.xml",
+        "https://tides.example.invalid/{edition}/{da{identifier}te}/A.xml",
+        "tides.example.invalid/{edition}/A.xml",
+        "https://tides.example.invalid/{identifier}/{date}/}A.xml",
+        "tides.example.invalid/{identifier}/{date}/A.xml",
+        "",
+    ] {
+        let problem = seen(|root, _| derived(root, pattern));
+        let problem = problem.map(|edition| edition.line()).unwrap_err();
+        assert!(
+            problem.contains("'address_pattern' isn't a full address"),
+            "{pattern}: {problem}"
+        );
+    }
+}
+
+#[test]
+fn a_file_from_an_archive_derives_the_address_of_the_archive() {
+    for (zip, by_hand, builds) in [
+        (DERIVED, false, true),
+        (DERIVED, true, true),
+        ("unknown", true, false),
+        (ADDRESS, false, false),
+    ] {
+        let edition = seen(|root, readers| {
+            derived(root, PATTERN);
+            swap(root, "inputs/RETRIEVAL.tsv", DERIVED, ADDRESS);
+            fs::create_dir(root.join("inputs/DOC_1")).unwrap();
+            fs::rename(root.join("inputs/A.xml"), root.join("inputs/DOC_1/A.xml")).unwrap();
+            for file in ["facts.json", "inputs/RETRIEVAL.tsv"] {
+                swap(root, file, "inputs/A.xml", "inputs/DOC_1/A.xml");
+            }
+            let law = fs::read(root.join("inputs/DOC_1/A.xml")).unwrap();
+            if by_hand {
+                let one = format!(
+                    r#""observations": [{{"observed_at": "2025-01-01T00:00:00+00:00", "origin": "publisher", "url": "{ADDRESS}",
+                    "derived_address": {{"address": "{DERIVED}", "pattern": "{PATTERN}", "identifier": "TIDE", "date": "2018-07-01", "listed_in": "inputs/list.xml"}},
+                    "verified": false, "file": {{"path": "inputs/DOC_1/A.xml", "sha256": "{}"}}, "reading": "indexed"}}], "held""#,
+                    sha256(&law)
+                );
+                swap(root, "facts.json", r#""held""#, &one);
+            }
+            let data = archive("A.xml", &law);
+            fs::create_dir(root.join("inputs/zip")).unwrap();
+            fs::write(root.join("inputs/zip/DOC_1"), &data).unwrap();
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let (size, sha) = (data.len(), sha256(&data));
+            let rows = fs::read_to_string(&record).unwrap()
+                + &format!("inputs/zip/DOC_1\t{size}\t{sha}\t{zip}\t2026-01-02T10:00:00Z\n");
+            fs::write(&record, rows).unwrap();
+            relist(readers, |rows| rows[0].file = Some("DOC_1".into()));
+        });
+        match edition {
+            Ok(edition) => {
+                assert!(builds, "{zip}");
+                let one = &edition.get("observations").unwrap().array().unwrap()[0];
+                assert_eq!(one.get("url").and_then(Value::text), Some(ADDRESS));
+                let own = one.get("derived_address").unwrap().get("address");
+                assert_eq!(own.and_then(Value::text), Some(DERIVED));
+            }
+            Err(problem) => {
+                assert!(
+                    !builds
+                        && problem.starts_with(match zip {
+                            ADDRESS => "derived_address_differs",
+                            _ => "no_catalogue_item",
+                        }),
+                    "{problem}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_observation_by_hand_names_the_same_address_as_the_core_would() {
+    let item = format!(r#""catalogue_item": "{ADDRESS}","#);
+    let object = |address: &str, date: &str, more: &str| {
+        format!(
+            r#""derived_address": {{"address": "{address}", "pattern": "{PATTERN}", "identifier": "TIDE", "date": "{date}", "listed_in": "inputs/list.xml"{more}}},"#
+        )
+    };
+    // The record of a loose file can leave out its address, because the observation has it.
+    let own_with = |url: &str, named: &str, pattern: bool, (from, to): (&str, &str)| {
+        seen(|root, _| {
+            if pattern {
+                derived(root, PATTERN);
+            }
+            if !from.is_empty() {
+                swap(root, "inputs/RETRIEVAL.tsv", from, to);
+            }
+            let sha = sha256(&fs::read(root.join("inputs/A.xml")).unwrap());
+            let one = format!(
+                r#""observations": [{{"observed_at": "2025-01-01T00:00:00+00:00", "origin": "publisher", "url": "{url}", {named} "verified": false,
+                "file": {{"path": "inputs/A.xml", "sha256": "{sha}"}}, "reading": "indexed"}}], "held""#
+            );
+            swap(root, "facts.json", r#""held""#, &one);
+        })
+        .map(|edition| edition.get("observations").unwrap().line())
+    };
+    let own = |url: &str, named: &str, pattern: bool| own_with(url, named, pattern, ("", ""));
+    let day = "2018-07-01";
+    let good = object(DERIVED, day, "");
+    for unknown in [("url", "link"), (ADDRESS, "unknown")] {
+        let kept = own_with(ADDRESS, &item, false, unknown);
+        assert!(kept.unwrap().contains("catalogue_item"), "{unknown:?}");
+    }
+    assert!(
+        own(ADDRESS, &item, false)
+            .unwrap()
+            .contains("catalogue_item")
+    );
+    assert!(
+        own(DERIVED, &good, true)
+            .unwrap()
+            .contains("derived_address")
+    );
+    for (url, named, pattern, code) in [
+        (
+            ADDRESS,
+            item.replace("A.xml", "B.xml"),
+            false,
+            "observation_with_another_address",
+        ),
+        (ADDRESS, String::new(), false, "no_catalogue_item"),
+        (
+            "https://tides.example.invalid/B.xml",
+            item.clone(),
+            false,
+            "catalogue_item_of_another_download",
+        ),
+        (
+            DERIVED,
+            item.replace(ADDRESS, DERIVED),
+            true,
+            "observation_with_another_address",
+        ),
+        (
+            DERIVED,
+            object(DERIVED, "2018-07-02", ""),
+            true,
+            "observation_with_another_address",
+        ),
+        (
+            DERIVED,
+            object(DERIVED, day, r#", "note": "x""#),
+            true,
+            "observation_with_another_address",
+        ),
+        (ADDRESS, good.clone(), true, "derived_address_differs"),
+    ] {
+        let problem = own(url, &named, pattern).unwrap_err();
+        assert!(problem.starts_with(code), "{url} {named}: {problem}");
+    }
+    let both = format!("{item}{good}");
+    let problem = own(DERIVED, &both, true).unwrap_err();
+    assert!(
+        problem.contains("both catalogue_item and derived_address"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn a_download_with_the_publishers_digest_is_verified_by_its_list() {
+    let edition = seen(|root, readers| {
+        let digest = sha512(&fs::read(root.join("inputs/A.xml")).unwrap());
+        let stated = format!(r#""publisher_sha512": "{digest}""#);
+        swap(root, "facts.json", r#""publisher_sha512": null"#, &stated);
+        relist(readers, move |rows| rows[0].sha512 = Some(digest.clone()));
+    });
+    let edition = edition.unwrap();
+    let [one] = edition.get("observations").unwrap().array().unwrap() else {
+        panic!("{}", edition.line());
+    };
+    assert_eq!(one.get("verified"), Some(&true.into()));
+    assert_eq!(
+        one.get("manifest").and_then(Value::text),
+        Some("inputs/list.xml")
+    );
+}
+
+#[test]
+fn a_download_nobody_recorded_is_refused_when_shown_is_unknown() {
+    let time = "2026-01-02T10:00:00Z";
+    let url = "https://tides.example.invalid/A.xml";
+    for (from, to) in [
+        (time, "2026-01-02"),
+        (time, "2026-01-02T10:00:00"),
+        (time, "unknown"),
+        (url, "unknown"),
+        (url, ""),
+        ("retrieved_at", "seen_at"),
+        ("url", "link"),
+    ] {
+        let problem = seen(|root, _| {
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let rows = fs::read_to_string(&record).unwrap();
+            fs::write(&record, rows.replace(from, to)).unwrap();
+        });
+        let problem = problem.map(|edition| edition.line()).unwrap_err();
+        assert!(
+            problem.starts_with("no_single_download"),
+            "{from} {to}: {problem}"
+        );
+    }
+    let stated = one_day(&[], |_, _| {});
+    assert!(stated.is_ok(), "{stated:?}");
+}
+
+#[test]
+fn an_edition_listed_with_a_second_file_builds() {
+    let built = one_day(&[], |_, readers| {
+        relist(readers, |rows| rows.push(listed("A", "2018-07-01", None)));
+    });
+    assert!(built.is_ok(), "{built:?}");
+}
+
+#[test]
+fn a_file_inside_the_listed_archive_builds() {
+    let built = one_day(&[], |root, readers| {
+        fs::create_dir(root.join("inputs/DOC_1")).unwrap();
+        fs::rename(root.join("inputs/A.xml"), root.join("inputs/DOC_1/A.xml")).unwrap();
+        swap(root, "facts.json", "inputs/A.xml", "inputs/DOC_1/A.xml");
+        swap(
+            root,
+            "inputs/RETRIEVAL.tsv",
+            "inputs/A.xml",
+            "inputs/DOC_1/A.xml",
+        );
+        relist(readers, |rows| rows[0].file = Some("DOC_1".into()));
+    });
+    assert!(built.is_ok(), "{built:?}");
+}
+
+#[test]
+fn an_answers_date_beside_a_stated_shown_is_refused() {
+    let built = one_day(&[], |root, _| http_date(root));
+    assert!(built.is_err(), "{built:?}");
+}
+
+#[test]
+fn an_observation_of_other_bytes_is_refused() {
+    let built = one_day(&[], |root, _| {
+        let seen = format!(
+            r#""observations": [{{"origin": "publisher", "verified": false, "file": {{"path": "inputs/A.xml", "sha256": "{}"}}}}], "held""#,
+            sha256(b"other bytes")
+        );
+        swap(root, "facts.json", r#""held""#, &seen);
+    });
+    assert!(built.is_err(), "{built:?}");
+}
+
+#[test]
+fn an_unknown_shown_answers_today_and_stands_beside_an_unknown_registration() {
+    let ask = ["lookup", "TIDE", "1", "2018-07-01"];
+    let answer = one_day(&ask, |root, _| unknown_shown(root)).unwrap();
+    assert!(answer.contains(r#""outcome": "found""#), "{answer}");
+    let half = one_day(&[], |root, _| {
+        swap(root, "facts.json", SINCE, "null");
+        http_date(root);
+    });
+    assert!(half.unwrap_err().contains("both stated or both null"));
+}
+
+#[test]
+fn an_edition_listed_twice_needs_one_row_with_its_file_and_the_same_days() {
+    let row = |from: &str, file: &str| Listed {
+        file: Some(file.into()),
+        ..listed("A", from, None)
+    };
+    for (second, builds) in [
+        (row("2018-07-01", "B.xml"), true),
+        (row("2018-07-01", "A.xml"), false),
+        (row("2018-07-02", "B.xml"), false),
+    ] {
+        let name = format!("{second:?}");
+        let built = one_day(&[], |_, readers| {
+            let second = second.clone();
+            relist(readers, move |rows| rows.push(second.clone()));
+        });
+        match builds {
+            true => assert!(built.is_ok(), "{name}: {built:?}"),
+            false => assert!(built.unwrap_err().contains("edition_twice"), "{name}"),
+        }
+    }
+}
+
+#[test]
+fn a_folder_named_by_another_edition_leaves_a_file_named_by_itself_alone() {
+    for (own, other, fits) in [
+        ("A.xml", "inputs", true),
+        ("A.xml", "A.xml", false),
+        ("inputs", "inputs", false),
+        ("inputs", "A.xml", false),
+    ] {
+        let built = one_day(&[], |_, readers| {
+            relist(readers, move |rows| {
+                rows[0].file = Some(own.into());
+                rows.push(Listed {
+                    file: Some(other.into()),
+                    ..listed("0", "2017-07-01", Some("2018-06-30"))
+                });
+            });
+        });
+        match built {
+            Ok(_) => assert!(fits, "{own} {other}"),
+            Err(problem) => assert!(
+                !fits && problem.contains("file_ambiguous_in_publisher_list"),
+                "{own} {other}: {problem}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn an_official_status_needs_a_recorded_file_that_shows_it() {
+    for (status, shown_in, fits) in [
+        ("authorised", "inputs/list.xml", true),
+        ("derived", "inputs/list.xml", true),
+        ("unknown", "", true),
+        ("", "", true),
+        ("authorised", "", false),
+        ("authorised", "inputs/A.xml", false),
+        ("authorised", "inputs/none.xml", false),
+        ("unknown", "inputs/list.xml", false),
+        ("official", "inputs/list.xml", false),
+    ] {
+        let built = one_day(&[], |root, _| {
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let rows = fs::read_to_string(&record).unwrap();
+            let row = |line: &str| match line.split('\t').next() {
+                Some("path") => format!("{line}\tofficial_status\tofficial_status_in\n"),
+                Some("inputs/A.xml") => format!("{line}\t{status}\t{shown_in}\n"),
+                _ => format!("{line}\t\t\n"),
+            };
+            fs::write(&record, rows.lines().map(row).collect::<String>()).unwrap();
+        });
+        assert_eq!(built.is_ok(), fits, "{status} {shown_in}: {built:?}");
+    }
+}
+
+#[test]
+fn a_digest_can_come_from_a_second_list_of_the_publisher() {
+    let own = |root: &Path| sha512(&fs::read(root.join("inputs/A.xml")).unwrap());
+    let other = || sha512(b"other bytes");
+    // What the second list states, whether facts.json has the right digest, whether the list of
+    // editions gives A.xml to another edition too, and what the core says.
+    type Stated = &'static [(&'static str, bool)];
+    let cases: [(Stated, bool, bool, &str); 9] = [
+        (&[("A.xml", true)], true, false, ""),
+        (
+            &[("2/xml/A.xml", true), ("2/html/A.html", false)],
+            true,
+            false,
+            "",
+        ),
+        (&[("A.xml", true), ("A.xml", true)], true, false, ""),
+        (
+            &[("A.xml", true)],
+            false,
+            false,
+            "publisher_digest_left_out",
+        ),
+        (
+            &[("A.xml", false)],
+            true,
+            false,
+            "publisher_digest_not_in_list",
+        ),
+        (
+            &[("B.xml", true)],
+            true,
+            false,
+            "publisher_digest_not_in_list",
+        ),
+        (
+            &[("BA.xml", true)],
+            true,
+            false,
+            "publisher_digest_not_in_list",
+        ),
+        (
+            &[("A.xml", true), ("A.xml", false)],
+            true,
+            false,
+            "file_ambiguous_in_digest_list",
+        ),
+        (
+            &[("A.xml", true)],
+            true,
+            true,
+            "file_ambiguous_in_publisher_list",
+        ),
+    ];
+    for (stated, held, shared, wanted) in cases {
+        let built = one_day(&["check-inputs"], |root, readers| {
+            let text = "<digests/>";
+            fs::write(root.join("inputs/digests.xml"), text).unwrap();
+            let record = root.join("inputs/RETRIEVAL.tsv");
+            let rows = fs::read_to_string(&record).unwrap();
+            let row = format!(
+                "inputs/digests.xml\t{}\t{}\n",
+                text.len(),
+                sha256(text.as_bytes())
+            );
+            fs::write(&record, rows + &row).unwrap();
+            let list = r#""digest_list": {"path": "inputs/digests.xml"}, "publisher_manifest""#;
+            swap(root, "facts.json", r#""publisher_manifest""#, list);
+            if held {
+                let digest = format!(r#""publisher_sha512": "{}""#, own(root));
+                swap(root, "facts.json", r#""publisher_sha512": null"#, &digest);
+            }
+            let digest = |right| if right { own(root) } else { other() };
+            let digests = stated.iter().map(|(file, right)| Digest {
+                file: file.to_string(),
+                sha512: digest(*right),
+            });
+            let digests = Vec::from_iter(digests);
+            readers.digests = Box::new(move |_| Ok(Ok(digests.clone())));
+            relist(readers, move |rows| {
+                if shared {
+                    rows.push(Listed {
+                        file: Some("A.xml".into()),
+                        ..listed("0", "2017-07-01", Some("2018-06-30"))
+                    });
+                }
+            });
+        });
+        match built {
+            Ok(said) => {
+                assert_eq!(wanted, "", "{stated:?}: {said}");
+                let source = "own and publisher digest, stated in inputs/digests.xml";
+                assert!(said.contains(source), "{said}");
+                assert!(!said.contains("in no edition"), "{said}");
+            }
+            Err(problem) => assert!(
+                !wanted.is_empty() && problem.starts_with(wanted),
+                "{stated:?} {wanted}: {problem}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn an_outline_without_its_edition_does_not_hide_what_the_list_shows() {
+    let built = one_day(&["check-inputs"], |root, readers| {
+        let outline = r#"{"TIDE": {"B": {"absent": [], "lines": []}}}"#;
+        fs::write(root.join("outline.json"), outline).unwrap();
+        relist(readers, |rows| rows[0].from = "2018-06-30".into());
+    });
+    let problem = built.unwrap_err();
+    for code in [
+        "outline_without_held_edition",
+        "in_force_differs_from_publisher_list",
+    ] {
+        assert!(problem.contains(code), "{code}: {problem}");
+    }
+}
+
+#[test]
+fn two_lists_that_state_another_digest_for_a_file_are_refused() {
+    let built = one_day(&[], |root, readers| {
+        let list = r#""digest_list": {"path": "inputs/list.xml"}, "publisher_manifest""#;
+        swap(root, "facts.json", r#""publisher_manifest""#, list);
+        let digest = |data: &[u8]| Digest {
+            file: "A.xml".into(),
+            sha512: sha512(data),
+        };
+        let stated = vec![digest(b"one")];
+        readers.digests = Box::new(move |_| Ok(Ok(stated.clone())));
+        relist(readers, |rows| rows[0].sha512 = Some(sha512(b"two")));
+    });
+    let problem = built.unwrap_err();
+    assert!(
+        problem.starts_with("digests_differ_between_lists"),
+        "{problem}"
+    );
+}
+
+/// A ZIP with one file, not packed.
+fn archive(name: &str, data: &[u8]) -> Vec<u8> {
+    let short = |number: usize| (number as u16).to_le_bytes();
+    let long = |number: usize| (number as u32).to_le_bytes();
+    let sizes = [&long(data.len())[..], &long(data.len()), &short(name.len())].concat();
+    let zeros = |count| vec![0; count];
+    let local = [b"PK\x03\x04", &zeros(14)[..], &sizes, &zeros(2)].concat();
+    let local = [&local, name.as_bytes(), data].concat();
+    let entry = [b"PK\x01\x02", &zeros(16)[..], &sizes, &zeros(16)].concat();
+    let entry = [&entry, name.as_bytes()].concat();
+    let end = [b"PK\x05\x06", &zeros(4)[..], &short(1), &short(1)].concat();
+    let end = [&end[..], &long(entry.len()), &long(local.len()), &zeros(2)].concat();
+    [local, entry, end].concat()
+}
+
+#[test]
+fn a_file_from_an_archive_has_to_be_the_one_in_it() {
+    let law = |root: &Path| fs::read(root.join("inputs/DOC_1/A.xml")).unwrap();
+    type Make = fn(&[u8]) -> Vec<u8>;
+    let cases: [(Option<Make>, bool, &str); 7] = [
+        (None, false, "archive not found\tinputs/DOC_1/A.xml"),
+        (None, true, "archive_with_a_digest_not_found"),
+        (
+            Some(|law| archive("A.xml", law)),
+            true,
+            "same bytes in its archive\tinputs/DOC_1/A.xml\tinputs/zip/DOC_1",
+        ),
+        (
+            Some(|law| archive("A.xml", &[law, b"\n"].concat())),
+            false,
+            "file_not_in_its_archive",
+        ),
+        (
+            Some(|law| archive("B.xml", law)),
+            false,
+            "file_not_in_its_archive",
+        ),
+        (
+            Some(|law| [&archive("A.xml", law)[..], b"more"].concat()),
+            false,
+            "archive_unreadable",
+        ),
+        (
+            Some(|law| {
+                let mut zip = archive("A.xml", law);
+                zip[40] ^= 1;
+                zip
+            }),
+            false,
+            "file_not_in_its_archive",
+        ),
+    ];
+    for (make, digest, wanted) in cases {
+        let built = one_day(&[], |root, readers| {
+            fs::create_dir(root.join("inputs/DOC_1")).unwrap();
+            fs::rename(root.join("inputs/A.xml"), root.join("inputs/DOC_1/A.xml")).unwrap();
+            for file in ["facts.json", "inputs/RETRIEVAL.tsv"] {
+                swap(root, file, "inputs/A.xml", "inputs/DOC_1/A.xml");
+            }
+            let zip = make.map(|make| make(&law(root)));
+            if let Some(zip) = &zip {
+                fs::create_dir(root.join("inputs/zip")).unwrap();
+                fs::write(root.join("inputs/zip/DOC_1"), zip).unwrap();
+                let record = root.join("inputs/RETRIEVAL.tsv");
+                let rows = fs::read_to_string(&record).unwrap();
+                let row = format!("inputs/zip/DOC_1\t{}\t{}\n", zip.len(), sha256(zip));
+                fs::write(&record, rows + &row).unwrap();
+            }
+            let stated = digest.then(|| sha512(&zip.unwrap_or_default()));
+            relist(readers, move |rows| {
+                rows[0].file = Some("DOC_1".into());
+                rows[0].sha512 = stated.clone();
+            });
+        });
+        let said = built.unwrap_or_else(|problem| problem);
+        assert!(said.contains(wanted), "{wanted}: {said}");
+    }
+}
+
+/// Builds one invented law whose sections are elements beside each other, with these bounds for the
+/// first section in both readings.
+fn sections(law: &'static str, first: &str, runs: bool) -> Result<String, String> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("checkable-runs-{}-{number}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    let start = law.find(first).unwrap();
+    let end = start + first.len();
+    fs::create_dir_all(root.join("inputs")).unwrap();
+    let list = "<list/>";
+    let row = |name: &str, text: &str| {
+        fs::write(root.join(name), text).unwrap();
+        format!("{name}\t{}\t{}\n", text.len(), sha256(text.as_bytes()))
+    };
+    let rows = [row("inputs/A.html", law), row("inputs/list.xml", list)].concat();
+    let unit = if runs {
+        "unit = sibling_elements\n"
+    } else {
+        ""
+    };
+    let text = format!("{:?}", first);
+    for (file, text) in [
+        ("inputs/RETRIEVAL.tsv", format!("path\tbytes\tsha256\n{rows}")),
+        ("reader.conf", format!("{unit}article.looks_like = 9")),
+        ("outline.json", "{}".into()),
+        (
+            "facts.json",
+            r#"{"package": {"name": "tea", "version": "1.0.0"}, "jurisdiction": "xx", "language": "en", "register": "TEAS", "rights": {"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"}, "works": [{"work": "TEA",
+                "publisher_manifest": {"path": "inputs/list.xml", "generated_at": "2025-01-01T12:00:00+01:00"},
+                "coverage": {"from": "2024-01-01", "until": "2024-12-31"}, "editions": [{"edition": "A",
+                "in_force": {"from": "2024-01-01", "until": "2024-12-31"}, "shown": {"from": "2024-01-01"},
+                "registered_at": "2024-01-01T00:00:00+00:00", "held": true,
+                "file": {"path": "inputs/A.html", "publisher_sha512": null}}]}]}"#
+                .into(),
+        ),
+        (
+            "cases.json",
+            format!(
+                r#"[{{"title": "one", "work": "TEA", "article": "1", "as_of": "2024-05-01", "outcome": "found",
+                "edition": "A", "text": {text}, "start": {start}, "end": {end}, "status": "unknown"}}]"#
+            ),
+        ),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let out = root.join("out");
+    let words = ["build-package".to_string(), out.display().to_string()];
+    let built = command(&root, &words, |readers| {
+        readers.list = Box::new(|_| {
+            Ok(Ok(vec![Listed {
+                work: "TEA".into(),
+                edition: "A".into(),
+                from: "2024-01-01".into(),
+                until: Some("2024-12-31".into()),
+                file: Some("A.html".into()),
+                address: None,
+                sha512: None,
+            }]))
+        });
+        readers.edition = Box::new(move |_| {
+            let unit = crate::Unit {
+                article: "1".into(),
+                paragraph: None,
+                path: "/1".into(),
+                parents: Vec::new(),
+                start,
+                end,
+                status: Status::Unknown,
+            };
+            Ok(Ok(Reading {
+                work: None,
+                edition: None,
+                units: vec![unit],
+            }))
+        });
+        readers.parts = Box::new(move |data| {
+            let part = |start, end, article: Option<&str>| Part {
+                start,
+                end,
+                article: article.map(str::to_string),
+                paragraph: None,
+                no_law: article.is_none(),
+                status: Status::Unknown,
+            };
+            let parts = [part(0, start, None), part(start, end, Some("1"))];
+            let rest = part(end, data.len(), None);
+            let parts = parts.into_iter().chain([rest]);
+            Ok(Some(parts.filter(|part| part.start < part.end).collect()))
+        });
+    });
+    let index = fs::read_to_string(out.join("editions/TEA/A.index.json"));
+    fs::remove_dir_all(&root).unwrap();
+    match built {
+        Ok(_) => Ok(index.unwrap()),
+        Err(Failure::Usage(problem) | Failure::Source(problem)) => Err(problem),
+    }
+}
+
+#[test]
+fn a_unit_of_several_elements_is_whole_elements_beside_each_other() {
+    const LAW: &str = "<b><h>1</h> <!-- <p> --><p>Tea <i>is</i> hot.</p><d><p>Cups.</p></d>loose<p>Blue.</p><?x?><p>Red.</p></b>";
+    let index = sections(LAW, "<h>1</h> <!-- <p> --><p>Tea <i>is</i> hot.</p>", true).unwrap();
+    assert!(index.contains(r#""format": "checkablelaw.source-index/0.3-trial""#));
+    assert!(index.contains(r#""unit_shape": "sibling_elements""#));
+    for (first, right) in [
+        ("<h>1</h>", true),
+        ("<p>Tea <i>is</i> hot.</p><d><p>Cups.</p></d>", true),
+        (LAW, true),
+        // Cut off, at either end.
+        ("<h>1</h> <!-- <p> --><p>Tea <i>is</i> hot.", false),
+        ("1</h> <!-- <p> --><p>Tea <i>is</i> hot.</p>", false),
+        ("<h>1</h> <!-- <p> -->", false),
+        ("<p> --><p>Tea <i>is</i> hot.</p>", false),
+        // Another parent.
+        ("<p>Tea <i>is</i> hot.</p><d><p>Cups.</p>", false),
+        ("<p>Cups.</p></d>loose<p>Blue.</p>", false),
+        // Something between them.
+        ("<d><p>Cups.</p></d>loose<p>Blue.</p>", false),
+        ("<p>Blue.</p><?x?><p>Red.</p>", false),
+    ] {
+        match sections(LAW, first, true) {
+            Ok(_) => assert!(right, "{first}"),
+            Err(problem) => {
+                assert!(
+                    !right && problem.contains("unit_is_not_whole_siblings"),
+                    "{first}: {problem}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_unit_stays_one_element_unless_reader_conf_says_otherwise() {
+    const LAW: &str = "<b><h>1</h><p>Tea.</p></b>";
+    let index = sections(LAW, "<h>1</h>", false).unwrap();
+    assert!(index.contains(r#""format": "checkablelaw.source-index/0.3-trial""#));
+    assert!(!index.contains("unit_shape"));
+    let run = sections(LAW, "<h>1</h><p>Tea.</p>", false);
+    assert!(run.unwrap_err().contains("unit_is_not_one_element"));
+}
+
+/// Changes every file a build reads, and adds one that's recorded as it should be.
+fn spoil(root: &Path) {
+    let record = root.join("inputs/RETRIEVAL.tsv");
+    let rows = fs::read_to_string(&record).unwrap();
+    let new = b"<act>nobody checked this</act>";
+    let cells = rows.lines().next().unwrap().split('\t');
+    let cells = cells.map(|column| match column {
+        "path" => "inputs/new.xml".into(),
+        "bytes" => new.len().to_string(),
+        "sha256" => sha256(new),
+        _ => "unknown".into(),
+    });
+    let row = cells.collect::<Vec<String>>().join("\t");
+    for entry in fs::read_dir(root.join("inputs")).unwrap() {
+        fs::write(entry.unwrap().path(), "changed after the check").unwrap();
+    }
+    for file in ["facts.json", "cases.json", "outline.json", "reader.conf"] {
+        if root.join(file).exists() {
+            fs::write(root.join(file), "changed after the check").unwrap();
+        }
+    }
+    fs::write(record, format!("{rows}{row}\n")).unwrap();
+    fs::write(root.join("inputs/new.xml"), new).unwrap();
+}
+
+/// Every file of a package.
+fn packed(package: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![package.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(package).unwrap().display().to_string();
+            files.insert(name, fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+/// Builds a small Source of this profile. `set` can change its files and its readers first.
+fn built(
+    profile: &str,
+    set: impl Fn(&Path, &mut Readers),
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let provenance = |root: &Path| fs::write(root.join("inputs/PROVENANCE.md"), "Mine.").unwrap();
+    let set = |root: &Path, readers: &mut Readers| {
+        provenance(root);
+        set(root, readers);
+    };
+    match profile {
+        "law" => one_day_then(&[], set, |root, _| packed(&root.join("package"))),
+        "document" => {
+            let whole = r#""extent": "whole","#;
+            on_a_page_then(whole, Extent::Whole, set, |root| packed(&root.join("out")))
+        }
+        _ => linked(set, |root| packed(&root.join("out"))),
+    }
+}
+
+/// Builds one invented link.
+fn linked<T>(
+    set: impl FnOnce(&Path, &mut Readers),
+    then: impl FnOnce(&Path) -> T,
+) -> Result<T, String> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("checkable-links-{}-{number}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir_all(root.join("inputs")).unwrap();
+    let link = r#"{"from": "kite 1", "kind": "cites", "to": "kite 2"}"#;
+    let row = format!("{}\t{}", link.len(), sha256(link.as_bytes()));
+    for (file, text) in [
+        ("inputs/link.json", link.to_string()),
+        (
+            "inputs/RETRIEVAL.tsv",
+            format!("path\turl\tretrieved_at\tbytes\tsha256\ninputs/link.json\tunknown\tunknown\t{row}\n"),
+        ),
+        (
+            "facts.json",
+            r#"{"package": {"name": "kite-links", "version": "0.1.0"}, "profile": "relation",
+                "jurisdiction": "xx", "register": "KITES", "rights": {"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"},
+                "link_sets": [{"id": "links", "kind": "answer", "snapshots": [["inputs/link.json"]]}]}"#
+                .into(),
+        ),
+        (
+            "cases.json",
+            r#"[{"title": "a", "id": "kite 1", "outcome": "links", "to_here": [], "from_here": [["kite 2", "cites", "not_stated"]]}]"#
+                .into(),
+        ),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let read = |data: &[u8]| {
+        let link = Json::parse(data).unwrap();
+        let stated = |name| Stated::json(link.get(name).unwrap()).unwrap();
+        let link = Link {
+            from: Some(stated("from")),
+            kind: stated("kind"),
+            to: stated("to"),
+            resolved: None,
+            made_by: MadeBy::NotStated,
+            maker: None,
+            details: Vec::new(),
+            at: vec![Place::object(&link)],
+        };
+        Ok(Ok(vec![Record {
+            links: vec![link],
+            ..Record::default()
+        }]))
+    };
+    let mut unused = Readers::new(Settings::new("").unwrap(), false);
+    unused.records = Box::new(read);
+    set(&root, &mut unused);
+    let words = [
+        "build-package".to_string(),
+        root.join("out").display().to_string(),
+    ];
+    let done = command(&root, &words, |readers| *readers = unused);
+    let done = done.map(|_| then(&root));
+    fs::remove_dir_all(&root).unwrap();
+    done.map_err(|failure| match failure {
+        Failure::Usage(problem) | Failure::Source(problem) => problem,
+    })
+}
+
+const PROFILES: [&str; 3] = ["law", "document", "relation"];
+
+#[test]
+fn a_file_that_changes_after_the_check_leaves_the_package_as_it_was() {
+    for profile in PROFILES {
+        let still = built(profile, |_, _| {}).unwrap();
+        let moved = built(profile, |root, readers| {
+            let root = root.to_path_buf();
+            if profile == "law" {
+                let read =
+                    std::mem::replace(&mut readers.edition, Box::new(|_| Err(String::new())));
+                readers.edition = Box::new(move |data| {
+                    spoil(&root);
+                    read(data)
+                });
+            } else {
+                let read =
+                    std::mem::replace(&mut readers.records, Box::new(|_| Err(String::new())));
+                readers.records = Box::new(move |data| {
+                    spoil(&root);
+                    read(data)
+                });
+            }
+        });
+        let moved = moved.unwrap_or_else(|problem| panic!("{profile}: {problem}"));
+        for (path, data) in &moved {
+            let (own, was) = (String::from_utf8_lossy(data), still.get(path));
+            assert_eq!(Some(data), was, "{profile}, {path}: {own}");
+        }
+        assert_eq!(still.len(), moved.len(), "{profile}");
+    }
+}
+
+#[test]
+fn a_sources_own_check_sees_the_bytes_that_are_packed() {
+    for profile in PROFILES {
+        let seen = Rc::new(RefCell::new(BTreeMap::new()));
+        let package = built(profile, |root, readers| {
+            let (root, seen) = (root.to_path_buf(), seen.clone());
+            readers.inputs = Some(Box::new(move |inputs| {
+                for path in inputs.paths() {
+                    let data = inputs.get(path).unwrap().to_vec();
+                    seen.borrow_mut().insert(path.to_string(), data);
+                }
+                spoil(&root);
+                Ok(())
+            }));
+        });
+        let package = package.unwrap_or_else(|problem| panic!("{profile}: {problem}"));
+        let seen = seen.borrow();
+        let inputs = package
+            .iter()
+            .filter(|(path, _)| path.starts_with("inputs/"));
+        let mut count = 0;
+        for (path, data) in inputs {
+            assert_eq!(seen.get(path), Some(data), "{profile}, {path}");
+            count += 1;
+        }
+        assert!(
+            count >= 3 && !seen.contains_key("inputs/new.xml"),
+            "{profile}"
+        );
+        let stated = Value::parse(&seen["facts.json"]).unwrap();
+        let packed = Value::parse(&package["source.json"]).unwrap();
+        assert_eq!(packed.get("package"), stated.get("package"), "{profile}");
+        assert_eq!(packed.get("rights"), stated.get("rights"), "{profile}");
+    }
+}
+
+#[test]
+fn a_sources_own_check_can_refuse_before_anything_is_built() {
+    for profile in PROFILES {
+        let refuse = |_: &Path, readers: &mut Readers| {
+            readers.inputs = Some(Box::new(|_| Err("the catalogue\nlists other bytes".into())));
+        };
+        let problem = built(profile, refuse).unwrap_err();
+        assert_eq!(problem, r"the catalogue\nlists other bytes", "{profile}");
+    }
+}
+
+#[test]
+fn a_file_that_nobody_recorded_is_named_and_not_shown_to_the_sources_own_check() {
+    for profile in PROFILES {
+        let problem = built(profile, |root, readers| {
+            fs::write(root.join("inputs/new.xml"), "<act/>").unwrap();
+            readers.inputs = Some(Box::new(|inputs| {
+                assert!(inputs.get("inputs/new.xml").is_none());
+                Ok(())
+            }));
+        });
+        let problem = problem.unwrap_err();
+        assert!(
+            problem.starts_with("unlisted_file\tinputs/new.xml"),
+            "{profile}: {problem}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_regular_files_of_a_source_are_read() {
+    use std::os::unix::fs::symlink;
+    let link = |path: &Path| {
+        let moved = path.with_extension("moved");
+        fs::rename(path, &moved).unwrap();
+        symlink(&moved, path).unwrap();
+    };
+    let dangling = |path: &Path| {
+        fs::remove_file(path).unwrap();
+        symlink("nothing", path).unwrap();
+    };
+    let pipe = |path: &Path| {
+        fs::remove_file(path).unwrap();
+        pipe_at(path);
+    };
+    for profile in PROFILES {
+        let package = built(profile, |_, _| {}).unwrap();
+        let mut files = package.keys().filter(|path| path.starts_with("inputs/"));
+        let text = files.find(|path| !crate::source::OUR_RECORDS.contains(&path.as_str()));
+        for path in [
+            "inputs/PROVENANCE.md",
+            "inputs/RETRIEVAL.tsv",
+            text.unwrap(),
+            "facts.json",
+            "cases.json",
+        ] {
+            for change in [&link as &dyn Fn(&Path), &dangling, &pipe] {
+                let problem = built(profile, |root, _| change(&root.join(path)));
+                let wanted = format!("not_a_regular_file\t{path}");
+                assert_eq!(problem.unwrap_err(), wanted, "{profile}");
+            }
+        }
+        let problem = built(profile, |root, _| {
+            fs::rename(root.join("inputs"), root.join("moved")).unwrap();
+            symlink("moved", root.join("inputs")).unwrap();
+        });
+        assert_eq!(problem.unwrap_err(), "not_a_regular_file\tinputs");
+        let problem = built(profile, |root, _| {
+            fs::create_dir(root.join("beside")).unwrap();
+            symlink("../beside", root.join("inputs/more")).unwrap();
+        });
+        assert_eq!(problem.unwrap_err(), "not_a_regular_file\tinputs/more");
+        let problem = built(profile, |root, _| {
+            fs::rename(root.join("inputs"), root.join("moved")).unwrap();
+            pipe_at(&root.join("inputs"));
+        });
+        assert_eq!(problem.unwrap_err(), "not_a_regular_file\tinputs");
+    }
+}
+
+#[cfg(unix)]
+fn pipe_at(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_takes_any_path_to_a_regular_file_and_nothing_else() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("checkable-read-{}", std::process::id()));
+    fs::create_dir_all(root.join("source/items")).unwrap();
+    fs::create_dir(root.join("source/folder")).unwrap();
+    let source = root.join("source");
+    fs::write(source.join("items/1"), "<act/>").unwrap();
+    fs::write(root.join("beside"), "<act/>").unwrap();
+    symlink("items/1", source.join("link")).unwrap();
+    symlink("nothing", source.join("dangling")).unwrap();
+    symlink("items", source.join("linked")).unwrap();
+    pipe_at(&source.join("pipe"));
+
+    let read = |words: &[&str], path: &str| {
+        let words: Vec<String> = [&["read"], words, &[path]]
+            .concat()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let done = command(&source, &words, |readers| {
+            readers.edition = Box::new(|_| Ok(Err(crate::unreadable("seen", 0))));
+            readers.list = Box::new(|_| Ok(Ok(Vec::new())));
+            readers.parts = Box::new(|_| Ok(None));
+            readers.digests = Box::new(|_| Ok(Ok(Vec::new())));
+            readers.records = Box::new(|_| Ok(Ok(Vec::new())));
+        });
+        done.map_err(|failure| match failure {
+            Failure::Usage(problem) | Failure::Source(problem) => problem,
+        })
+    };
+    let absolute = |name: &str| source.join(name).display().to_string();
+    for (facts, kinds) in [
+        (
+            "{}",
+            &[&["edition"][..], &["list"], &["parts"], &["digests"]][..],
+        ),
+        (r#"{"profile": "document"}"#, &[&[][..]]),
+        (r#"{"profile": "relation"}"#, &[&[][..]]),
+    ] {
+        fs::write(source.join("facts.json"), facts).unwrap();
+        let _ = fs::remove_file(source.join("reader.conf"));
+        if facts == "{}" {
+            fs::write(source.join("reader.conf"), CONF).unwrap();
+        }
+        for kind in kinds {
+            for path in [
+                "items/1",
+                "./items/1",
+                "../beside",
+                "linked/1",
+                &absolute("items/1"),
+            ] {
+                let done = read(kind, path);
+                assert!(done.is_ok(), "{facts} {kind:?} {path}: {done:?}");
+            }
+            for name in [
+                "link",
+                "dangling",
+                "pipe",
+                "folder",
+                "items/1/",
+                "items/1//",
+                "items/1/.",
+                "items/1/./",
+                "items/1/..",
+                "link/",
+            ] {
+                for path in [name, &format!("{}/{name}", source.display())] {
+                    let wanted = format!("not_a_regular_file\t{path}");
+                    assert_eq!(read(kind, path), Err(wanted), "{facts} {kind:?}");
+                }
+            }
+        }
+    }
+
+    assert_eq!(crate::read_file(&source, "items/1").unwrap(), b"<act/>");
+    for name in [
+        "link",
+        "dangling",
+        "pipe",
+        "folder",
+        "linked/1",
+        "items/1/",
+        "items/1/.",
+    ] {
+        let wanted = format!("not_a_regular_file\t{name}");
+        assert_eq!(crate::read_file(&source, name), Err(wanted));
+    }
+    for name in ["../beside", "items/../items/1", &absolute("items/1")] {
+        let problem = crate::read_file(&source, name).unwrap_err();
+        assert!(problem.starts_with("not_below_the_folder\t"), "{problem}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+const NEXT: &str = "<note><p nr='1'><a>A kite has a tail.</a><b>Of <i>strings</i></b></p><p nr='2'>Hold it.</p></note>";
+
+/// Runs a command on an invented note whose first passage ends with the heading of the second. The
+/// reader cuts before `cut`, and this is how the case states the passage.
+fn heading(command_: &str, cut: &str, stated: &str) -> Result<(String, String), String> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("checkable-heading-{}-{number}", std::process::id());
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir_all(root.join("inputs")).unwrap();
+    let row = format!("{}\t{}", NEXT.len(), sha256(NEXT.as_bytes()));
+    for (file, text) in [
+        ("inputs/note.xml", NEXT.to_string()),
+        (
+            "inputs/RETRIEVAL.tsv",
+            format!("path\turl\tretrieved_at\tbytes\tsha256\ninputs/note.xml\tunknown\tunknown\t{row}\n"),
+        ),
+        (
+            "facts.json",
+            r#"{"package": {"name": "kites", "version": "0.1.0"}, "profile": "document",
+                "jurisdiction": "xx", "register": "KITES", "rights": {"retain": "unknown", "redistribute": "unknown", "attribution": "unknown"},
+                "documents": [{"id": "kite", "id_given_by": "this_source", "kind": "code",
+                    "versions": [{"language": "en", "rendition": "xml", "snapshots": [["inputs/note.xml"]]}]}]}"#
+                .into(),
+        ),
+        (
+            "cases.json",
+            format!(
+                r#"[{{"title": "a", "id": "kite", "outcome": "record", "status": "published", "dates": []}},
+                {{"title": "b", "id": "kite", "numbers": ["1"], "file": "inputs/note.xml", {stated}}}]"#
+            ),
+        ),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let (start, end) = (
+        NEXT.find("<p nr='1'>").unwrap(),
+        NEXT.find("<p nr='2'>").unwrap(),
+    );
+    let cut = NEXT.find(cut).unwrap();
+    let words = match command_ {
+        "build-package" => vec![command_.to_string(), root.join("out").display().to_string()],
+        "lookup" => ["lookup", "kite", "1", "--text"].map(String::from).to_vec(),
+        _ => vec![command_.to_string()],
+    };
+    let done = command(&root, &words, |readers| {
+        readers.records = Box::new(move |_| {
+            let passage = Passage {
+                labels: vec!["1".into()],
+                at: Place::Bytes { start, end: cut },
+                basis: Basis::Marked,
+                extent: Extent::Shortened {
+                    element: (start, end),
+                    left_out: (cut, end),
+                },
+                language: None,
+                reasons: Vec::new(),
+            };
+            let text = Text {
+                inside: None,
+                passages: vec![passage],
+                paragraphs: Vec::new(),
+                commencement: Vec::new(),
+            };
+            Ok(Ok(vec![Record {
+                text: Some(text),
+                ..Record::default()
+            }]))
+        });
+    });
+    let index = fs::read_to_string(root.join("out/records.json")).unwrap_or_default();
+    fs::remove_dir_all(&root).unwrap();
+    match done {
+        Ok(said) => Ok((said, index)),
+        Err(Failure::Usage(problem) | Failure::Source(problem)) => Err(problem),
+    }
+}
+
+/// The case's own words for a passage that ends at `cut`.
+fn cut_case(extent: &str, cut: &str, left_out: &str) -> String {
+    let (start, cut) = (NEXT.find("<p nr='1'>").unwrap(), NEXT.find(cut).unwrap());
+    let text = quoted(&NEXT[start..cut]);
+    format!(r#"{extent} {left_out} "start": {start}, "end": {cut}, "text": "{text}""#)
+}
+
+#[test]
+fn a_shortened_passage_builds_only_when_the_case_states_the_same_cut_and_rest() {
+    const OWN: &str = r#""outcome": "end_not_certain", "extent": "shortened_element","#;
+    let end = NEXT.find("<p nr='2'>").unwrap();
+    let rest = |from: &str| {
+        let start = NEXT.find(from).unwrap();
+        let text = quoted(&NEXT[start..end]);
+        format!(r#""left_out": {{"start": {start}, "end": {end}, "text": "{text}"}},"#)
+    };
+    let right = cut_case(OWN, "<b>", &rest("<b>"));
+    let (said, index) = heading("build-package", "<b>", &right).unwrap();
+    assert!(
+        said.contains("shortened\tinputs/note.xml\t1 passage(s)"),
+        "{said}"
+    );
+    let index = Value::parse(index.as_bytes()).unwrap();
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::text).map(str::to_string);
+    assert_eq!(
+        text(&index, "format").unwrap(),
+        "checkablelaw.document-index/0.3-trial"
+    );
+    let first = |value: &Value, key: &str| value.get(key).unwrap().array().unwrap()[0].clone();
+    let snapshot = first(&first(&index, "records"), "snapshots");
+    let passage = first(&snapshot, "passages");
+    assert_eq!(text(&passage, "extent").unwrap(), "shortened_element");
+    let piece = |key: &str| {
+        let at = passage.get(key).unwrap();
+        let offset = |key| at.get(key).and_then(Value::offset).unwrap();
+        let raw = &NEXT[offset("start")..offset("end")];
+        assert_eq!(text(at, "sha256").unwrap(), sha256(raw.as_bytes()), "{key}");
+        raw
+    };
+    assert_eq!(
+        piece("stated_in").to_string() + piece("left_out"),
+        piece("element")
+    );
+    assert_eq!(piece("left_out"), "<b>Of <i>strings</i></b></p>");
+
+    for (name, cut, case, wanted) in [
+        (
+            "called whole",
+            "<b>",
+            cut_case(
+                r#""outcome": "end_not_certain", "extent": "whole","#,
+                "<b>",
+                "",
+            ),
+            "b\textent",
+        ),
+        (
+            "called found",
+            "<b>",
+            right.replace("end_not_certain", "found"),
+            "b\toutcome",
+        ),
+        (
+            "no extent",
+            "<b>",
+            cut_case(r#""outcome": "end_not_certain","#, "<b>", ""),
+            "b\textent",
+        ),
+        ("no rest", "<b>", cut_case(OWN, "<b>", ""), "b\tleft_out"),
+        (
+            "another rest",
+            "<b>",
+            cut_case(OWN, "<b>", &rest("<i>")),
+            "b\tleft_out",
+        ),
+        // The reader's cut is right in form, and only the case knows the heading starts earlier.
+        ("cut too late", "<i>", right.clone(), "b\tend"),
+    ] {
+        let problem = heading("build-package", cut, &case).unwrap_err();
+        let wanted = format!("answer_differs_from_case\t{wanted}");
+        assert!(problem.contains(&wanted), "{name}: {problem}");
+    }
+    let problem = heading("check-inputs", "strings", &right).unwrap_err();
+    assert!(
+        problem.starts_with("cut_is_not_before_an_element"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn a_shortened_passage_is_never_found_and_gives_no_text() {
+    for cut in ["<b>", "<i>"] {
+        let (answer, _) = heading("lookup", cut, "").unwrap();
+        let answer = Value::parse(answer.as_bytes()).unwrap();
+        let outcome = answer.get("outcome").and_then(Value::text);
+        assert_eq!(outcome, Some("end_not_certain"), "{cut}");
+        assert!(answer.get("passage").is_none(), "{cut}");
+        let [candidate] = answer.get("candidates").unwrap().array().unwrap() else {
+            panic!("{cut}: not one candidate");
+        };
+        for piece in [candidate, candidate.get("left_out").unwrap()] {
+            assert!(piece.get("text").is_none(), "{cut}");
+        }
+        assert!(candidate.get("element").is_some(), "{cut}");
+    }
+}
+
+/// Changes a file and records it again, as anyone who can write in `inputs/` can.
+fn renew(root: &Path, file: &str, data: &[u8]) {
+    let old = fs::read(root.join(file)).unwrap();
+    let row = |data: &[u8]| format!("{}\t{}", data.len(), sha256(data));
+    swap(root, "inputs/RETRIEVAL.tsv", &row(&old), &row(data));
+    fs::write(root.join(file), data).unwrap();
+}
+
+#[test]
+fn a_file_that_only_your_own_record_vouches_for_is_named_with_its_digest() {
+    let law = |root: &Path| fs::read(root.join("inputs/A.xml")).unwrap();
+    let digest = std::cell::Cell::new(String::new());
+    let said = |change: &dyn Fn(Vec<u8>) -> Vec<u8>| {
+        one_day(&["check-inputs"], |root, _| {
+            let data = change(law(root));
+            digest.set(sha256(&data));
+            renew(root, "inputs/A.xml", &data);
+        })
+        .unwrap()
+    };
+    for change in [&(|data| data) as &dyn Fn(Vec<u8>) -> Vec<u8>, &|data| {
+        [&data[..], b"\n"].concat()
+    }] {
+        let said = said(change);
+        let line = format!("inputs/A.xml\town digest only, SHA-256 {}", digest.take());
+        assert!(said.contains(&line), "{said}");
+    }
+    let backed = one_day(&["check-inputs"], |root, readers| {
+        let digest = sha512(&law(root));
+        let stated = format!(r#""publisher_sha512": "{digest}""#);
+        swap(root, "facts.json", r#""publisher_sha512": null"#, &stated);
+        relist(readers, move |rows| rows[0].sha512 = Some(digest.clone()));
+    });
+    assert!(backed.unwrap().contains("own and publisher digest"));
+}
+
+#[test]
+fn both_commands_name_an_edition_that_is_not_read_and_why() {
+    let law = Dated {
+        list: vec![
+            ("A", "2024-01-01", Some("2024-06-30")),
+            ("B", "2024-07-01", Some("2024-12-31")),
+        ],
+        editions: vec![("A", SINCE), ("B", SINCE)],
+        coverage: ("2024-01-01", "2024-12-31"),
+        open_end: "",
+        cases: vec![("2024-05-01", None, "A")],
+    };
+    let root = law.write("");
+    let old = fs::read_to_string(root.join("inputs/B.xml")).unwrap();
+    let new = old.replace("'valid'", "'mist'");
+    renew(&root, "inputs/B.xml", new.as_bytes());
+    let at = new.find("<article").unwrap();
+    let expected = format!(
+        "edition not read\tTIDE B\tinputs/B.xml\tunsupported_status at byte {at}\tno article in this whole edition can be found or cited"
+    );
+    let package = root.join("package").to_str().unwrap().to_string();
+    for words in [
+        vec!["check-inputs".into()],
+        vec!["build-package".into(), package],
+    ] {
+        let said = command(&root, &words, |readers| {
+            let mut settings = Settings::new(CONF).unwrap();
+            settings.numbers.clear();
+            *readers = Readers::new(settings, true);
+        });
+        let Ok(said) = said else {
+            panic!("{words:?} is refused");
+        };
+        let named: Vec<_> = said
+            .lines()
+            .filter(|line| line.starts_with("edition not read"))
+            .collect();
+        assert_eq!(named, [&expected], "{words:?}");
+    }
+    let cases = fs::read_to_string(root.join("cases.json")).unwrap();
+    let (day, other) = ("2024-05-01", "2024-08-01");
+    let wrong = cases.replace(day, other).replace("\"A\"", "\"B\"");
+    fs::write(root.join("cases.json"), wrong).unwrap();
+    let again = root.join("again").to_str().unwrap().to_string();
+    let refused = command(&root, &["build-package".into(), again], |readers| {
+        let mut settings = Settings::new(CONF).unwrap();
+        settings.numbers.clear();
+        *readers = Readers::new(settings, true);
+    });
+    let Err(Failure::Source(problem)) = refused else {
+        panic!("a case that expects a text in an edition nobody can read");
+    };
+    let reason = format!(
+        "outcome: 'unsupported_format', not 'found', because inputs/B.xml isn't read: unsupported_status at byte {at}"
+    );
+    assert!(problem.contains(&reason), "{problem}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_key_for_marks_of_an_older_core_is_answered_with_the_new_one() {
+    let conf = CONF.replacen("status.repealed = gone", "repealed = @status gone", 1);
+    let problem = Settings::new(&conf).err().unwrap();
+    assert!(
+        problem.contains("'status' and 'second.status'"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn a_file_called_pdf_has_to_be_one() {
+    for (data, fits) in [
+        (&b"x"[..], false),
+        (b"<html>Not found</html>", false),
+        (b"%PDF-1.4 a page", true),
+        (b"\n\n%PDF-1.7 a page", true),
+    ] {
+        let said = one_day(&["check-inputs"], |root, readers| {
+            fs::rename(root.join("inputs/A.xml"), root.join("inputs/A.PDF")).unwrap();
+            for file in ["facts.json", "inputs/RETRIEVAL.tsv"] {
+                swap(root, file, "inputs/A.xml", "inputs/A.PDF");
+            }
+            relist(readers, |rows| rows[0].file = Some("A.PDF".into()));
+            renew(root, "inputs/A.PDF", data);
+        });
+        match said {
+            Ok(said) => assert!(fits && said.contains("\tnot read"), "{said}"),
+            Err(problem) => {
+                assert!(
+                    !fits && problem.starts_with("not_a_pdf\tinputs/A.PDF"),
+                    "{problem}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_law_without_days_in_force_is_sent_to_the_profile_for_documents() {
+    let problem = one_day(&["check-inputs"], |root, _| {
+        swap(root, "facts.json", r#""in_force""#, r#""decided""#);
+    });
+    let problem = problem.unwrap_err();
+    assert!(problem.contains(r#""profile": "document""#), "{problem}");
 }

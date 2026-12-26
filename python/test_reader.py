@@ -8,9 +8,9 @@ from reader import Unreadable, read
 ACT = """<?xml version="1.0" encoding="UTF-8"?>
 <act id="W" edition="2024-01-01">
   <title>Café Act</title>
-  <article number="1">
+  <article number="1" status="valid">
     <para number="1">Tea &amp; café.</para>
-    <para number="2" repealed="yes">Gone.</para>
+    <para number="2" status="gone">Gone.</para>
   </article>
   <article number="1a"><para number="1">Later.</para></article>
 </act>
@@ -25,20 +25,31 @@ class ReaderTest(unittest.TestCase):
 
     def test_each_unit_covers_its_exact_bytes(self):
         units = read(ACT).units
-        found = [(u.article, u.paragraph, u.repealed, ACT[u.start : u.end].decode("utf-8")) for u in units]
+        found = [(u.article, u.paragraph, u.status, ACT[u.start : u.end].decode("utf-8")) for u in units]
         first = '<para number="1">Tea &amp; café.</para>'
-        second = '<para number="2" repealed="yes">Gone.</para>'
+        second = '<para number="2" status="gone">Gone.</para>'
         later = '<para number="1">Later.</para>'
         self.assertEqual(
             found,
             [
-                ("1", None, False, f'<article number="1">\n    {first}\n    {second}\n  </article>'),
-                ("1", "1", False, first),
-                ("1", "2", True, second),
-                ("1a", None, False, f'<article number="1a">{later}</article>'),
-                ("1a", "1", False, later),
+                ("1", None, "current", f'<article number="1" status="valid">\n    {first}\n    {second}\n  </article>'),
+                ("1", "1", "current", first),
+                ("1", "2", "repealed", second),
+                ("1a", None, "unknown", f'<article number="1a">{later}</article>'),
+                ("1a", "1", "unknown", later),
             ],
         )
+
+    def test_a_mark_out_of_force_holds_inside_and_an_unknown_one_is_refused(self):
+        def statuses(article, para):
+            marked = ACT.replace(b'"1a"><para number="1"', b'"1a"%s><para number="1"%s' % (article, para))
+            return [unit.status for unit in read(marked).units[-2:]]
+
+        self.assertEqual(statuses(b' status="planned"', b""), ["not_yet_in_force"] * 2)
+        self.assertEqual(statuses(b' status="planned"', b' status="gone"'), ["not_yet_in_force", "repealed"])
+        self.assertEqual(statuses(b' status="gone"', b' status="valid"'), ["repealed"] * 2)
+        self.assertEqual(statuses(b"", b' status="valid"'), ["unknown"] * 2)
+        self.assert_unreadable("unsupported_status", ACT.replace(b'"gone"', b'"asleep"'))
 
     def test_a_file_it_cannot_read_in_full_gives_no_units(self):
         self.assert_unreadable("malformed_xml", ACT[: ACT.index(b"</act>")])

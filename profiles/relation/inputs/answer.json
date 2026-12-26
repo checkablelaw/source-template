@@ -1,0 +1,12 @@
+{"head": {"vars": ["link", "property", "value"]}, "results": {"bindings": [
+{"link": {"type": "literal", "value": "lx-1"}, "property": {"type": "literal", "value": "from"}, "value": {"type": "literal", "value": "ECLI:XX:HC:2031:12"}},
+{"link": {"type": "literal", "value": "rvr-2"}, "property": {"type": "literal", "value": "from"}, "value": {"type": "literal", "value": "ECLI:XX:HC:2031:12"}},
+{"link": {"type": "literal", "value": "op-3"}, "property": {"type": "literal", "value": "from"}, "value": {"type": "literal", "value": "kst-90001-7"}},
+{"link": {"type": "literal", "value": "lx-4"}, "property": {"type": "literal", "value": "from"}, "value": {"type": "literal", "value": "kst-90001-7"}},
+{"link": {"type": "literal", "value": "lx-1"}, "property": {"type": "literal", "value": "kind"}, "value": {"type": "literal", "value": "mentions"}},
+{"link": {"type": "literal", "value": "rvr-2"}, "property": {"type": "literal", "value": "kind"}, "value": {"type": "literal", "value": "formal relation"}},
+{"link": {"type": "literal", "value": "op-3"}, "property": {"type": "literal", "value": "kind"}, "value": {"type": "literal", "value": "refers to"}},
+{"link": {"type": "literal", "value": "lx-1"}, "property": {"type": "literal", "value": "to"}, "value": {"type": "literal", "value": "EX-LANTERN art. 2"}},
+{"link": {"type": "literal", "value": "rvr-2"}, "property": {"type": "literal", "value": "to"}, "value": {"type": "literal", "value": "ECLI:XX:DC:2030:3"}},
+{"link": {"type": "literal", "value": "op-3"}, "property": {"type": "literal", "value": "to"}, "value": {"type": "literal", "value": "EX-LANTERN"}}
+]}}

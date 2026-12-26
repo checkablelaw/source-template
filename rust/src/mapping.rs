@@ -1,8 +1,8 @@
 //! Reads simple XML formats from a description in `reader.conf`, without code per format.
 
-use crate::conf::Conf;
+use crate::conf::{Conf, Marks};
 use crate::xml::{Element, parse};
-use crate::{Listed, Reading, Unit, Unreadable, sha512, unreadable};
+use crate::{Listed, Reading, Status, Unit, Unreadable, sha512, unreadable};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -36,7 +36,7 @@ pub struct Mapping {
     article_number: Vec<Value>,
     paragraph: Option<(Place, Vec<Value>)>,
     path: Option<String>,
-    repealed: Option<(String, String)>,
+    marks: Option<Marks>,
     skip: Vec<String>,
     other: Other,
 }
@@ -49,6 +49,7 @@ pub struct ListMapping {
     from: Value,
     until: Option<Value>,
     file: Option<Value>,
+    address: Option<Value>,
     sha512: Option<Value>,
     other: Other,
 }
@@ -64,12 +65,6 @@ impl Mapping {
             (Some(at), Some(number)) => Some((place(&at)?, values(&number)?)),
             _ => return Err("'paragraph' and 'paragraph.number' go together".into()),
         };
-        let repealed = conf.take("repealed").map(|line| {
-            let stated = line.strip_prefix('@').and_then(|line| line.split_once(' '));
-            stated
-                .map(|(name, value)| (name.to_string(), value.trim().to_string()))
-                .ok_or("'repealed' is an attribute and its value, such as '@status gone'")
-        });
         let path = conf.take("path").map(|line| {
             let name = line.strip_prefix('@').map(str::to_string);
             name.ok_or("'path' is an attribute, such as '@path'")
@@ -83,15 +78,21 @@ impl Mapping {
             article_number: values(&conf.need("article.number")?)?,
             paragraph,
             path: path.transpose()?,
-            repealed: repealed.transpose()?,
+            marks: conf.marks("status")?,
             skip: conf.words("skip"),
             other: other(conf.take("other"))?,
         }))
     }
 
-    /// The value that means repealed.
-    pub fn repealed_value(&self) -> Option<String> {
-        self.repealed.as_ref().map(|(_, value)| value.clone())
+    /// Why an article can have no status, and what to do about it.
+    pub fn without_status(&self) -> String {
+        match &self.marks {
+            None => "reader.conf doesn't describe the publisher's marks: give their attribute and words in 'status' and 'second.status'".into(),
+            Some(marks) => format!(
+                "the file has no '@{}' on the article itself: correct 'status' and 'second.status' if that name is wrong, and never fill in a mark the publisher left out",
+                marks.attribute
+            ),
+        }
     }
 
     /// Every article and paragraph, or why the file can't be read in full.
@@ -179,10 +180,20 @@ impl Mapping {
             if !paths.insert(path.clone()) {
                 return Err(refuse(element));
             }
-            let in_repealed = article.is_some_and(|a| units[a].repealed == Some(true));
-            let repealed = self.repealed.as_ref().map(|(attribute, value)| {
-                in_repealed || element.attribute(attribute) == Some(value)
-            });
+            let own = self.mark(element)?;
+            let mut marked = vec![own];
+            for &up in &around {
+                marked.push(self.mark(&elements[up])?);
+            }
+            let status = if marked.contains(&Some(Status::Repealed)) {
+                Status::Repealed
+            } else if marked.contains(&Some(Status::NotYetInForce)) {
+                Status::NotYetInForce
+            } else if let Some(article) = article {
+                units[article].status
+            } else {
+                own.unwrap_or(Status::Unknown)
+            };
             unit_of[at] = Some(units.len());
             let (article, paragraph) = match article {
                 Some(article) => (units[article].article.clone(), Some(number)),
@@ -195,7 +206,7 @@ impl Mapping {
                 parents,
                 start: element.start,
                 end: element.end,
-                repealed,
+                status,
             });
         }
         match units.is_empty() {
@@ -206,6 +217,18 @@ impl Mapping {
                 units,
             }),
         }
+    }
+
+    /// What the publisher marks this one element as, `None` without a mark.
+    fn mark(&self, element: &Element) -> Result<Option<Status>, Unreadable> {
+        let marks = self.marks.as_ref();
+        let stated = marks.and_then(|marks| Some((marks, element.attribute(&marks.attribute)?)));
+        let Some((marks, value)) = stated else {
+            return Ok(None);
+        };
+        let status = marks.status(value.as_bytes());
+        let status = status.ok_or(unreadable("unsupported_status", element.start))?;
+        Ok(Some(status))
     }
 }
 
@@ -222,6 +245,11 @@ impl ListMapping {
             from: value(&conf.need("list.from")?)?,
             until: conf.take("list.until").as_deref().map(value).transpose()?,
             file: conf.take("list.file").as_deref().map(value).transpose()?,
+            address: conf
+                .take("list.address")
+                .as_deref()
+                .map(value)
+                .transpose()?,
             sha512: conf.take("list.sha512").as_deref().map(value).transpose()?,
             other: other(conf.take("list.other"))?,
         }))
@@ -262,6 +290,7 @@ impl ListMapping {
                 from: needed(at, &self.from)?,
                 until: stated(at, &self.until)?,
                 file: stated(at, &self.file)?,
+                address: stated(at, &self.address)?,
                 sha512: digest
                     .map(|digest| sha512(&digest, element.start))
                     .transpose()?,

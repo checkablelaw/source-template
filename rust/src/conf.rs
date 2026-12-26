@@ -1,5 +1,6 @@
 //! `reader.conf`: one `key = value` per line.
 
+use crate::Status;
 use crate::mapping::{ListMapping, Mapping};
 use crate::scan::Scan;
 use std::collections::BTreeMap;
@@ -21,6 +22,13 @@ impl Conf {
                 .map(|(key, value)| (key.trim(), value.trim()))
                 .filter(|(key, value)| !key.is_empty() && !value.is_empty())
                 .ok_or(format!("line {number} isn't 'key = value'"))?;
+            if key == "repealed" {
+                return Err(
+                    "'repealed' isn't a key any more. Describe the marks with 'status' and 'second.status', and \
+                     change cases.json and outline.json too. The README says how, under \"Move from 'repealed' to 'status'\""
+                        .into(),
+                );
+            }
             if value.contains('#') && !key.ends_with(".program") {
                 return Err(format!("'{key}': put a comment on a line of its own"));
             }
@@ -49,6 +57,50 @@ impl Conf {
         let line = self.take(key).unwrap_or_default();
         line.split_whitespace().map(str::to_string).collect()
     }
+
+    /// The attribute in `key` and what each of its values means. `None` when there's no such line.
+    pub fn marks(&mut self, key: &str) -> Result<Option<Marks>, String> {
+        let Some(line) = self.take(key) else {
+            return Ok(None);
+        };
+        let attribute = line.strip_prefix('@').filter(|name| !name.contains('/'));
+        let attribute = attribute.ok_or(format!("'{key}' is an attribute, such as '@status'"))?;
+        let mut values: Vec<(String, Status)> = Vec::new();
+        for status in [Status::Current, Status::NotYetInForce, Status::Repealed] {
+            let own = format!("{key}.{}", status.name());
+            for value in self.take(&own).iter().flat_map(|line| line.split('|')) {
+                let value = value.trim();
+                if value.is_empty() || values.iter().any(|(other, _)| other == value) {
+                    return Err(format!(
+                        "'{own}' has an empty value, or one that's already given"
+                    ));
+                }
+                values.push((value.into(), status));
+            }
+        }
+        if values.is_empty() {
+            return Err(format!(
+                "'{key}' needs its values: '{key}.current', '{key}.not_yet_in_force' or '{key}.repealed'"
+            ));
+        }
+        let attribute = attribute.into();
+        Ok(Some(Marks { attribute, values }))
+    }
+}
+
+/// An attribute with the publisher's marks, and the words it uses for each status.
+#[derive(Debug)]
+pub struct Marks {
+    pub attribute: String,
+    values: Vec<(String, Status)>,
+}
+
+impl Marks {
+    /// `None` for a word that `reader.conf` doesn't have.
+    pub fn status(&self, value: &[u8]) -> Option<Status> {
+        let known = self.values.iter().find(|(own, _)| own.as_bytes() == value);
+        known.map(|(_, status)| *status)
+    }
 }
 
 /// Everything in a line that has to be the name of an element or attribute.
@@ -62,19 +114,16 @@ fn names<'a>(key: &str, value: &'a str) -> Vec<&'a str> {
             .collect()
     };
     match key {
-        "format" | "edition.program" | "list.program" | "parts.program" => Vec::new(),
+        "format" | "edition.program" | "list.program" | "parts.program" | "digests.program"
+        | "inputs.program" => Vec::new(),
         // An article number can be written as 5,1.
         "article.looks_like" if value.contains(", ") || value.contains(" ,") => vec![","],
         "article.looks_like" => Vec::new(),
-        // The value after the attribute may hold a comma of its own.
-        "repealed" => match value.split_once(' ') {
-            Some((_, value)) if value.trim_start().starts_with(',') => vec![","],
-            Some((attribute, _)) => place(attribute),
-            None => place(value),
-        },
+        // What a publisher writes in its marks can be anything.
+        _ if key.contains("status.") => Vec::new(),
         "other" | "list.other" => value.split(',').flat_map(str::split_whitespace).collect(),
         "work" | "edition" | "path" | "list.work" | "list.edition" | "list.from" | "list.until"
-        | "list.file" | "list.sha512" => place(value),
+        | "list.file" | "list.address" | "list.sha512" | "status" | "second.status" => place(value),
         _ if key.ends_with(".number") => value.split('|').map(str::trim).flat_map(place).collect(),
         _ => value.split_whitespace().collect(),
     }
@@ -99,16 +148,25 @@ pub struct Settings {
     pub edition: Option<Mapping>,
     pub list: Option<ListMapping>,
     pub second: Option<Scan>,
-    /// The programs that read instead: for an edition, for the publisher's list and a second time.
-    pub programs: [Option<Vec<String>>; 3],
+    /// The programs that read instead: for an edition, for the publisher's list, a second time, and
+    /// for the publisher's list of digests. The last one checks the files and reads none.
+    pub programs: [Option<Vec<String>>; 5],
     /// What an article number looks like in this register. Nothing else can be stated absent.
     pub numbers: Vec<String>,
+    /// Whether a unit may be a run of elements beside each other.
+    pub runs: bool,
 }
 
 impl Settings {
     pub fn new(text: &str) -> Result<Self, String> {
         let mut conf = Conf::new(text)?;
-        let programs = ["edition.program", "list.program", "parts.program"];
+        let programs = [
+            "edition.program",
+            "list.program",
+            "parts.program",
+            "digests.program",
+            "inputs.program",
+        ];
         let programs = programs.map(|key| Some(conf.words(key)).filter(|words| !words.is_empty()));
         let alternatives = |line: String| -> Vec<String> {
             line.split('|').map(|one| one.trim().to_string()).collect()
@@ -123,9 +181,17 @@ impl Settings {
                     None => None,
                     Some(name) => Some((name, alternatives(conf.need("second.paragraph.number")?))),
                 },
+                marks: conf.marks("second.status")?,
                 no_law: conf.words("second.no_law"),
                 skip: conf.words("second.skip"),
             }),
+        };
+        let runs = match conf.take("unit").as_deref() {
+            None => false,
+            Some("sibling_elements") => true,
+            Some(_) => {
+                return Err("'unit' can only be sibling_elements. Leave it out when each unit is one element".into());
+            }
         };
         let settings = Settings {
             edition: Mapping::new(&mut conf)?,
@@ -133,6 +199,7 @@ impl Settings {
             second,
             programs,
             numbers: numbers.unwrap_or_default(),
+            runs,
         };
         match conf.lines.keys().next() {
             Some(key) => Err(format!(

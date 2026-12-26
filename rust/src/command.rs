@@ -1,9 +1,11 @@
 //! The command line.
 
 use crate::Readers;
-use crate::answer::{edition_json, list_json, parts_json};
+use crate::answer::{digests_json, edition_json, list_json, parts_json};
 use crate::conf::Settings;
 use crate::date::is_day;
+use crate::inputs::{Inputs, read_path};
+use crate::records;
 use crate::source::{Source, one_line};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -19,8 +21,25 @@ Run it in the Source's folder.
       try the reader on one article and day
   build-package <empty-folder>
       write the package
-  read edition|list|parts [<file>]
-      print what reader.conf makes of one file, or of standard input, without any check";
+  read edition|list|parts|digests [<file>]
+      print what reader.conf makes of one file, or of standard input, without any check
+
+With \"profile\": \"document\" or \"relation\" in facts.json, where nothing has a day in force:
+
+  lookup <id> [<number>...] [--kind <kind>] [--language <code>] [--snapshot <sha256>] [--text]
+      one document, or one passage of it (document)
+  lookup <id> --paragraphs [--text]
+      every paragraph of it in order, numbered or not (document)
+  links <id>
+      every link held from and to this identifier
+  history <id> [--kind <kind>] [--language <code>]
+      what changed between the snapshots held
+
+  version
+      this core's version and the profiles it knows";
+
+/// How a Source puts its own readers in place.
+pub type SetReaders<'a> = Box<dyn FnOnce(&mut Readers) + 'a>;
 
 pub enum Failure {
     Usage(String),
@@ -53,11 +72,23 @@ pub fn command(
     arguments: &[String],
     own: impl FnOnce(&mut Readers),
 ) -> Result<String, Failure> {
+    let mut own: Option<SetReaders> = Some(Box::new(own));
     let usage = |problem: &str| Failure::Usage(problem.into());
     let (command, arguments) = arguments.split_first().ok_or(usage("Give a command."))?;
     if matches!(command.as_str(), "help" | "--help" | "-h") {
         return Ok(USAGE.into());
     }
+    if command == "version" {
+        let version = env!("CARGO_PKG_VERSION");
+        return Ok(format!(
+            "checkable-source {version}\tlaw, document, relation"
+        ));
+    }
+    let inputs = Inputs::settings(root).map_err(Failure::Source)?;
+    if let Some(answer) = records::command(root, &inputs, command, arguments, &mut own)? {
+        return Ok(answer);
+    }
+    let own = own.take().unwrap_or(Box::new(|_| {}));
     let mut words = Vec::new();
     let (mut paragraph, mut as_known_on) = (None, None);
     let mut rest = arguments.iter();
@@ -79,9 +110,9 @@ pub fn command(
         *option = Some(value.as_str());
     }
     let settings = || {
-        let text = std::fs::read_to_string(root.join("reader.conf"));
-        let text = text.map_err(|error| error.to_string());
-        let settings = text.and_then(|text| Settings::new(&text));
+        let text = inputs.bytes("reader.conf").map_err(Failure::Source)?;
+        let settings = String::from_utf8(text.to_vec()).map_err(|error| error.to_string());
+        let settings = settings.and_then(|text| Settings::new(&text));
         settings.map_err(|problem| Failure::Source(format!("reader.conf: {}", one_line(&problem))))
     };
     let source = |own: Box<dyn FnOnce(&mut Readers) + '_>| {
@@ -89,7 +120,7 @@ pub fn command(
         let shapes = std::mem::take(&mut settings.numbers);
         let mut readers = Readers::new(settings, true);
         own(&mut readers);
-        Source::load(root, readers, shapes).map_err(Failure::Source)
+        Source::load(&inputs, readers, shapes).map_err(Failure::Source)
     };
     let lines = |lines: Vec<String>| lines.join("\n");
     match (command.as_str(), &words[..]) {
@@ -97,9 +128,14 @@ pub fn command(
             let source = source(Box::new(own))?;
             let check = || {
                 source.require_clean_inputs()?;
-                let found = [source.describe()?, source.repeals()?];
-                let rests = [source.days()?, source.absences()?];
-                Ok(lines([found, rests].concat().concat()))
+                let found = [source.describe()?, source.statuses()?];
+                let rests = [
+                    source.archive_lines()?,
+                    source.days()?,
+                    source.absences()?,
+                    source.rights(),
+                ];
+                Ok(lines([&found[..], &rests].concat().concat()))
             };
             check().map_err(Failure::Source)
         }
@@ -120,27 +156,40 @@ pub fn command(
         ("build-package", [out]) => {
             let source = source(Box::new(own))?;
             let build = || {
-                source.build_package(Path::new(out))?;
+                let pin = source.build_package(Path::new(out))?;
                 let built = format!("built {} in {out}", source.name()?);
-                let found = [vec![built], source.repeals()?];
-                let rests = [source.days()?, source.absences()?];
-                Ok(lines([found, rests].concat().concat()))
+                let found = [vec![built, format!("pin\t{pin}")], source.statuses()?];
+                let rests = [
+                    source.archive_lines()?,
+                    source.days()?,
+                    source.absences()?,
+                    source.rights(),
+                ];
+                Ok(lines([&found[..], &rests].concat().concat()))
             };
             build().map_err(Failure::Source)
         }
-        ("read", [kind @ ("edition" | "list" | "parts"), file @ ..]) if file.len() < 2 => {
+        ("read", [kind @ ("edition" | "list" | "parts" | "digests"), file @ ..])
+            if file.len() < 2 =>
+        {
             let mut readers = Readers::new(settings()?, false);
             own(&mut readers);
-            let mut data = Vec::new();
-            let read = match file {
-                [path] => std::fs::read(path).map(|bytes| data = bytes),
-                _ => std::io::stdin().read_to_end(&mut data).map(|_| ()),
+            let data = match file {
+                [path] => read_path(root, path),
+                _ => {
+                    let mut data = Vec::new();
+                    let read = std::io::stdin().read_to_end(&mut data);
+                    read.map(|_| data)
+                        .map_err(|error| format!("standard input: {error}"))
+                }
             };
-            let name = file.first().copied().unwrap_or("standard input");
-            read.map_err(|error| Failure::Source(format!("{name}: {error}")))?;
+            let data = data.map_err(Failure::Source)?;
             let answer = match *kind {
-                "edition" => (readers.edition)(&data).map(|answer| edition_json(&answer)),
+                "edition" => readers
+                    .read_edition(&data)
+                    .map(|answer| edition_json(&answer)),
                 "list" => (readers.list)(&data).map(|answer| list_json(&answer)),
+                "digests" => (readers.digests)(&data).map(|answer| digests_json(&answer)),
                 _ => (readers.parts)(&data).map(|answer| parts_json(&answer)),
             };
             let answer = answer.map(|json| json.line());

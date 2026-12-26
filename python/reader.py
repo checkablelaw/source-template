@@ -17,7 +17,7 @@ class Unit(NamedTuple):
     parents: List[str]
     start: int  # byte offsets into the file, end not included
     end: int
-    repealed: bool
+    status: str  # "current", "not_yet_in_force", "repealed", or "unknown" when the file doesn't say
 
 
 class Reading(NamedTuple):
@@ -44,6 +44,19 @@ class Unreadable(Exception):
 
 # The elements of Examplia's invented format, each with the element it must sit in.
 PARENT = {"act": None, "title": "act", "article": "act", "para": "article"}
+# The publisher's own words for a status.
+MARKS = {"valid": "current", "planned": "not_yet_in_force", "gone": "repealed"}
+
+
+def status(name, mark, around):
+    """What the file marks an element as, with the status of the element around it."""
+    for status in ("repealed", "not_yet_in_force"):
+        if status in (mark, around):
+            return status
+    # Only the article's own mark says that it's in force, and its paragraphs follow it.
+    if name == "article" and mark == "current":
+        return "current"
+    return around if name == "para" else "unknown"
 
 
 def read(data: bytes) -> Reading:
@@ -51,7 +64,7 @@ def read(data: bytes) -> Reading:
         raise Unreadable("not_examplia_xml", 0)
     units: List[Unit] = []
     act = {}
-    opened = []  # (element, number, repealed, start)
+    opened = []  # (element, number, status, start)
     parser = expat.ParserCreate()
 
     def start(name, attributes):
@@ -64,11 +77,15 @@ def read(data: bytes) -> Reading:
             if not attributes.get("id") or not attributes.get("edition"):
                 raise Unreadable("unnamed_edition", at)
             act.update(attributes)
-        opened.append((name, number, attributes.get("repealed") == "yes", at))
+        mark = attributes.get("status")
+        if mark is not None and mark not in MARKS:
+            raise Unreadable("unsupported_status", at)  # never guess what a new mark means
+        around = opened[-1][2] if opened else "unknown"
+        opened.append((name, number, status(name, MARKS.get(mark), around), at))
 
     def end(name):
         at = parser.CurrentByteIndex
-        _, number, repealed, begin = opened.pop()
+        _, number, own, begin = opened.pop()
         if name not in ("article", "para"):
             return
         # After <para/>, expat already points at what follows, which can be the parent's closing tag.
@@ -81,7 +98,7 @@ def read(data: bytes) -> Reading:
         if any(unit.path == path for unit in units):
             raise Unreadable("unsupported_structure", begin)
         paragraph = number if name == "para" else None
-        units.append(Unit(article, paragraph, path, parents, begin, data.index(b">", at) + 1, repealed))
+        units.append(Unit(article, paragraph, path, parents, begin, data.index(b">", at) + 1, own))
 
     def doctype(*_):
         raise Unreadable("unsupported_markup", parser.CurrentByteIndex)

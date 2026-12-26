@@ -47,6 +47,10 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Build
         run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins --examples
+      - name: The examples of documents and links
+        run: |
+          (cd profiles/document && ../../rust/target/release/examples/document build-package "$RUNNER_TEMP/documents")
+          (cd profiles/relation && ../../rust/target/release/examples/relation build-package "$RUNNER_TEMP/links")
       - name: Tests of the Python reader
         run: python3 -m unittest discover python
       - name: The same package from reader.conf, Rust and Python
@@ -57,18 +61,6 @@ jobs:
           rust/target/release/checkable-source build-package "$RUNNER_TEMP/python"
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/rust"
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/python"
-
-  comparison:
-    name: The Python starter this core replaced
-    if: github.repository == 'checkablelaw/source-template'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Build
-        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins --examples
-      - name: Compare
-        run: python3 rust/compare_with_reference.py
+          git checkout reader.conf
+      - name: The same answers for damaged files
+        run: python3 rust/compare_readers.py

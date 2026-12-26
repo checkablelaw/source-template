@@ -1,6 +1,6 @@
 {
   "package": {
-    "name": "source-examplia",
+    "name": "examplia",
     "version": "0.1.0"
   },
   "jurisdiction": "xx",
@@ -82,7 +82,7 @@
           "held": true,
           "file": {
             "path": "inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml",
-            "publisher_sha512": "fc431b3ccfc4834537851452276ee25efa36df801793ad6eda8b926c5d1f8fe6525cf26e253684a0a871769c37a92910eca3cc9d663b8eeb62d6034046248a7a"
+            "publisher_sha512": "fa93dcc27dea2152462a52ee2c77e8944013af70444ddd7bf3a2b0c1acc9f8c500c8d8628d5751799c836a77298ac01c09b0ee555b73a95435358df614e4f7b5"
           }
         },
         {
@@ -98,7 +98,7 @@
           "held": true,
           "file": {
             "path": "inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml",
-            "publisher_sha512": "b716d103204435a525c5b86463429f8811a794e96b988c5a3ee1f835f02030067ffd3220b1579e4ea7633cf42d15a55da35d74a8d91d3f302d4bcd727bee17b0"
+            "publisher_sha512": "50c78400195332fa056032ccdacd8350bdd4a22e4498696f0a4f9b0490e5e9d2ea178f12c4428b6fc690e96c1df91535de00ed4d5d43c2c9bb897753221f880a"
           }
         }
       ]

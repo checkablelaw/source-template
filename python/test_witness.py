@@ -45,6 +45,18 @@ class WitnessTest(unittest.TestCase):
             ),
         )
 
+    def test_each_unit_has_the_status_the_file_marks(self):
+        def statuses(article, para):
+            marked = ACT.replace(b'<article number="1"><para', b'<article number="1"%s><para%s' % (article, para))
+            return [part.status for part in parts(marked) if part.article == "1"]
+
+        self.assertEqual(statuses(b"", b' status="valid"'), ["unknown"] * 2)
+        self.assertEqual(statuses(b' status="valid"', b""), ["current"] * 2)
+        self.assertEqual(statuses(b" status='planned'", b' status="valid"'), ["not_yet_in_force"] * 2)
+        self.assertEqual(statuses(b' status="planned"', b' status="gone"'), ["repealed", "not_yet_in_force"])
+        with self.assertRaises(ValueError):
+            statuses(b' status=""', b"")
+
     def test_an_article_in_an_annex_is_found_too(self):
         data = ACT.replace(b"Article seven. Lamps are blue.", b'<article number="7">Lamps are blue.</article>')
         self.assertIn("7", [part.article for part in parts(data)])

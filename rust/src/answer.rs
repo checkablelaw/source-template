@@ -2,7 +2,7 @@
 
 use crate::json::{Value, object};
 use crate::scan::Part;
-use crate::{Listed, Reading, Unit, Unreadable};
+use crate::{Digest, Listed, Reading, Status, Unit, Unreadable};
 use std::borrow::Cow;
 
 pub fn unit_json(unit: &Unit) -> Value {
@@ -13,7 +13,7 @@ pub fn unit_json(unit: &Unit) -> Value {
         ("parents", unit.parents.clone().into()),
         ("start", unit.start.into()),
         ("end", unit.end.into()),
-        ("repealed", unit.repealed.into()),
+        ("status", unit.status.name().into()),
     ])
 }
 
@@ -44,12 +44,29 @@ pub fn list_json(answer: &Result<Vec<Listed>, Unreadable>) -> Value {
         if let Some(until) = &row.until {
             in_force.set("until", until.as_str().into());
         }
-        object([
+        let mut stated = object([
             ("work", row.work.as_str().into()),
             ("edition", row.edition.as_str().into()),
             ("in_force", in_force),
             ("file", row.file.clone().into()),
             ("sha512", row.sha512.clone().into()),
+        ]);
+        if let Some(address) = &row.address {
+            stated.set("address", address.as_str().into());
+        }
+        stated
+    };
+    match answer {
+        Err(error) => object([("unreadable", unreadable_json(error))]),
+        Ok(rows) => object([("rows", Value::Array(rows.iter().map(row).collect()))]),
+    }
+}
+
+pub fn digests_json(answer: &Result<Vec<Digest>, Unreadable>) -> Value {
+    let row = |row: &Digest| {
+        object([
+            ("file", row.file.as_str().into()),
+            ("sha512", row.sha512.as_str().into()),
         ])
     };
     match answer {
@@ -66,6 +83,7 @@ pub fn parts_json(parts: &Option<Vec<Part>>) -> Value {
             ("article", part.article.clone().into()),
             ("paragraph", part.paragraph.clone().into()),
             ("no_law", part.no_law.into()),
+            ("status", part.status.name().into()),
         ])
     };
     let parts = parts.as_ref();
@@ -98,6 +116,16 @@ fn refusal(answer: &Value) -> Option<Unreadable> {
     })
 }
 
+/// What a Source's own check says about its files. `None` when it says neither yes nor no.
+pub fn inputs(answer: &Value) -> Option<Result<(), String>> {
+    if let Some([accepted]) = members(answer, ["accepted"]) {
+        return accepted.bool()?.then_some(Ok(()));
+    }
+    let [refused] = members(answer, ["refused"])?;
+    let reason = refused.text().filter(|text| !text.trim().is_empty())?;
+    Some(Err(format!("the Source's own check refused it: {reason}")))
+}
+
 pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
     if let Some(error) = refusal(answer) {
         return Ok(Err(error));
@@ -110,9 +138,9 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
             "parents",
             "start",
             "end",
-            "repealed",
+            "status",
         ];
-        let [article, paragraph, path, parents, start, end, repealed] = members(value, names)?;
+        let [article, paragraph, path, parents, start, end, status] = members(value, names)?;
         let parents: Option<Vec<String>> = parents
             .array()?
             .iter()
@@ -125,10 +153,7 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
             parents: parents?,
             start: start.offset()?,
             end: end.offset()?,
-            repealed: match repealed {
-                Value::Null => None,
-                value => Some(value.bool()?),
-            },
+            status: Status::named(status.text()?)?,
         })
     };
     let read = || {
@@ -154,7 +179,14 @@ pub fn list(answer: &Value) -> Result<Result<Vec<Listed>, Unreadable>, String> {
     }
     let row = |value: &Value| {
         let names = ["work", "edition", "in_force", "file", "sha512"];
-        let [work, edition, in_force, file, sha512] = members(value, names)?;
+        let ([work, edition, in_force, file, sha512], address) = match value.get("address") {
+            None => (members(value, names)?, &Value::Null),
+            Some(address) => {
+                let [a, b, c, d, e] = names;
+                let [a, b, c, d, e, _] = members(value, [a, b, c, d, e, "address"])?;
+                ([a, b, c, d, e], address)
+            }
+        };
         let known = ["from", "until"];
         let days = in_force.object()?;
         let whole = days
@@ -167,6 +199,7 @@ pub fn list(answer: &Value) -> Result<Result<Vec<Listed>, Unreadable>, String> {
             from: day("from").unwrap_or_default(),
             until: day("until"),
             file: optional(file)?,
+            address: optional(address)?,
             sha512: optional(sha512)?,
         })
     };
@@ -176,16 +209,35 @@ pub fn list(answer: &Value) -> Result<Result<Vec<Listed>, Unreadable>, String> {
     Ok(Ok(rows?))
 }
 
+pub fn digests(answer: &Value) -> Result<Result<Vec<Digest>, Unreadable>, String> {
+    if let Some(error) = refusal(answer) {
+        return Ok(Err(error));
+    }
+    let row = |value: &Value| {
+        let [file, sha512] = members(value, ["file", "sha512"])?;
+        Some(Digest {
+            file: file.text()?.into(),
+            sha512: sha512.text()?.into(),
+        })
+    };
+    let rows = members(answer, ["rows"]).and_then(|[rows]| rows.array());
+    let rows = rows.and_then(|rows| rows.iter().map(row).collect());
+    Ok(Ok(rows.ok_or(
+        "the reader didn't return a list of digests that can be used",
+    )?))
+}
+
 pub fn parts(answer: &Value) -> Result<Option<Vec<Part>>, String> {
     let part = |value: &Value| {
-        let names = ["start", "end", "article", "paragraph", "no_law"];
-        let [start, end, article, paragraph, no_law] = members(value, names)?;
+        let names = ["start", "end", "article", "paragraph", "no_law", "status"];
+        let [start, end, article, paragraph, no_law, status] = members(value, names)?;
         Some(Part {
             start: start.offset()?,
             end: end.offset()?,
             article: optional(article)?,
             paragraph: optional(paragraph)?,
             no_law: no_law.bool()?,
+            status: Status::named(status.text()?)?,
         })
     };
     let missing = "the second reading didn't return parts";

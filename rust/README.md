@@ -36,14 +36,17 @@ Each line is `key = value`. A comment starts with `#` and has a line of its own.
 | `article`, `paragraph` | The element, and the elements it may stand directly in: `para in article` |
 | `article.number`, `paragraph.number` | Where the number is. `a \| b` takes the first that isn't empty |
 | `path` | An attribute with a unique path. Without it, the path is made from the numbers |
-| `repealed` | An attribute and the value that means repealed: `@status gone`. Everything after the attribute is the value, without quotes: `@status gone, in part`. Leave the line out when the file doesn't say, and the status is `null` |
+| `status` | The attribute with the publisher's marks, such as `@status`. Leave it out when the file marks nothing: [the status](../README.md#the-status-of-an-article) of everything is then `unknown` |
+| `status.current`, `status.not_yet_in_force`, `status.repealed` | The publisher's own words for each, with `\|` between them: `gone \| gone, in part`. Write them as the file does, without quotes. Give every word that occurs, because a file with another one isn't read |
 | `skip` | Elements to pass over, such as quoted law |
 | `other` | Every other element that may occur, as `title in act`, or `any` |
-| `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.sha512`, `list.other` | The same for the publisher's list of editions. This only works for a list about one law, named once outside the rows. For a list that names the law in each row, name a program in `list.program` or write that reader in Rust |
+| `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.address`, `list.sha512`, `list.other` | The same for the publisher's list of editions. This only works for a list about one law, named once outside the rows. For a list that names the law in each row, name a program in `list.program` or write that reader in Rust |
 | `second.article`, `second.article.number`, `second.paragraph`, `second.paragraph.number` | The second reading, described again |
+| `second.status`, `second.status.current`, `second.status.not_yet_in_force`, `second.status.repealed` | The marks, described again |
 | `second.no_law` | Elements nobody could ask about, such as a title, and an element that only holds an article's or paragraph's number. Each name has to occur in a file your reader can read |
 | `second.skip` | Elements whose articles belong to another text |
 | `article.looks_like` | What the number of one article looks like: `9` is digits, `a` is small letters or none, anything else is itself. `9a \| 9:9a` allows two shapes. Nothing else can be stated absent. Don't give a shape that fits a range, such as `9-9` when `5-9` means five articles |
+| `unit` | `sibling_elements` when an article or paragraph can be several elements beside each other. Leave the line out when each is one element. [What a second reading does and doesn't show](#what-a-second-reading-does-and-doesnt-show) has the rules |
 
 A place is `@attribute`, `element/element` or `element/@attribute`. An article's or paragraph's number is counted from its own element, and what a row of the list says from that row. `work`, `edition` and `list.work` are counted from the file's outermost element. In `second.` lines a place is `@attribute` or the name of the first element inside.
 
@@ -57,6 +60,26 @@ List the elements in `other` when you can. With `other = any`, the first reading
 
 An existing reader crate fits behind it the same way: turn its units into `Unit` and return them.
 
+### Check the files yourself first
+
+A Source can have a check of its own, such as comparing the files with the publisher's catalogue. Set it as `readers.inputs`, and not in `main` before `run`:
+
+```rust
+run(|readers| {
+    readers.inputs = Some(Box::new(|inputs| {
+        let catalogue = inputs.get("inputs/catalogue.xml").ok_or("the catalogue isn't there")?;
+        my_check(catalogue, inputs)
+    }));
+    readers.edition = Box::new(|data| Ok(read(data)));
+})
+```
+
+The core reads each file once when a command starts, and calls this check before its own. `inputs.get(path)` gives the bytes that the core then checks, reads and packs. `inputs.paths()` names them: `facts.json`, `cases.json`, `outline.json`, `reader.conf`, and what is recorded in `inputs/`. When the check gives an error, the command stops and nothing is written. `read` doesn't call it, because it prints one file without any check.
+
+Take every file from `inputs`. A check that opens the file on disk looks at other bytes than the ones in the package when the file changes in between. Give a program that has to look at a file its bytes on standard input, for the same reason.
+
+When a command of your own has to read a file that isn't in `inputs`, such as a download, use `checkable_source::read_file(folder, "items/1")`. It gives the bytes of a regular file below `folder`. It refuses a link or a named pipe as `not_a_regular_file`, without waiting, and a path that leaves the folder as `not_below_the_folder`.
+
 ## Write a reader in Python, or another language
 
 Name a program in `reader.conf`. It replaces the description of that one reading, so remove those lines:
@@ -68,15 +91,17 @@ parts.program = python3 python/python_reader.py
 article.looks_like = 9a
 ```
 
-The core runs the program in the Source's folder with `edition`, `list` or `parts` as last argument and the file on standard input. It reads one JSON object from standard output. Every field below is required, and one that isn't listed is refused.
+The core runs the program in the Source's folder with `edition`, `list` or `parts` as last argument, or `digests` for the program in `digests.program`, and the file on standard input. It reads one JSON object from standard output. Every field below is required unless it says otherwise, and one that isn't listed is refused.
 
 `edition` gives `{"work": ..., "edition": ..., "units": [...]}`, with `null` for a law or edition the file doesn't name. A unit is:
 
 ```json
-{"article": "2", "paragraph": "1", "path": "/Article2/Para1", "parents": ["Article2"], "start": 420, "end": 486, "repealed": false}
+{"article": "2", "paragraph": "1", "path": "/Article2/Para1", "parents": ["Article2"], "start": 450, "end": 516, "status": "current"}
 ```
 
-`list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`:
+`status` is `current`, `not_yet_in_force`, `repealed` or `unknown`. [The status of an article](../README.md#the-status-of-an-article) says when to use which.
+
+`list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`. When the row states the full address of the file or its archive, add it as `address`, as the list writes it. Leave it out when you worked it out yourself:
 
 ```json
 {"work": "EX-LANTERN", "edition": "2024-01-01", "in_force": {"from": "2024-01-01", "until": "2024-12-31"}, "file": "EX-LANTERN_2024-01-01.xml", "sha512": null}
@@ -85,26 +110,73 @@ The core runs the program in the Source's folder with `edition`, `list` or `part
 `parts` gives `{"parts": [...]}`, or `{"parts": null}` without a second route for the file:
 
 ```json
-{"start": 420, "end": 486, "article": "2", "paragraph": "1", "no_law": false}
+{"start": 450, "end": 516, "article": "2", "paragraph": "1", "no_law": false, "status": "current"}
 ```
 
-A file that can't be read gives `{"unreadable": {"reason": "...", "at": 0}}` for `edition` and `list`.
+Work out `status` here by the second route too. For a part that's no article or paragraph, write `unknown`.
 
-`checkable-source read edition <file>`, `read list <file>` and `read parts <file>` print what `reader.conf` describes in this form, so you can compare your program with it.
+`digests` is only for a publisher with a [`digest_list`](../README.md#digests-in-a-list-of-their-own). It gives `{"rows": [...]}`, with one row for each file and its SHA-512 in 128 lowercase hex digits:
 
-The folder [`python/`](../python) reads the example this way. [`python_reader.py`](../python/python_reader.py) turns what `reader.py` and `witness.py` return into JSON and checks nothing. To try it, copy `python/reader.conf` over `reader.conf`. A Source made from the earlier Python template can keep its two files: put them in this folder, and move the pattern `ARTICLE` to `article.looks_like`.
+```json
+{"file": "EX-LANTERN_2024-01-01.xml", "sha512": "<128 hex digits>"}
+```
+
+In Rust, set `readers.digests`.
+
+A file that can't be read gives `{"unreadable": {"reason": "...", "at": 0}}` for `edition`, `list` and `digests`.
+
+`checkable-source read edition <file>`, `read list <file>` and `read parts <file>` print what `reader.conf` describes in this form, so you can compare your program with it. The file can be anywhere, but not a link or a named pipe. Without `<file>`, they read standard input.
+
+### A check of your own as a program
+
+Name a program in `inputs.program` to check your files, for instance against the publisher's catalogue. For `check-inputs`, `lookup` and `build-package`, the core runs it in the Source's folder with `inputs` as last argument, before its own checks.
+
+On standard input it gets every file that the core checks and packs, in the order of their paths. Each file is one line with its number of bytes, a tab and its path, followed by exactly that many bytes. The next file starts right after them. Take every file from there, because the one on disk can have changed since.
+
+It prints one of these two answers:
+
+```json
+{"accepted": true}
+```
+
+```json
+{"refused": "facts.json names another language than the catalogue"}
+```
+
+Write the reason on one line, without the publisher's text. Any other answer stops the command, and so does a program that fails or can't start.
+
+`accepted` switches none of the core's checks off. It also proves nothing about your rights or about who published a file, because you wrote the program. A Source without a check of its own gets the line `no check of its own` from `check-inputs` and `build-package`.
+
+The folder [`python/`](../python) reads the example this way. [`python_reader.py`](../python/python_reader.py) turns what `reader.py` and `witness.py` return into JSON and checks nothing. To try it, copy `python/reader.conf` over `reader.conf`. A Source made from the earlier Python template can keep its two files: put them in this folder, let both return `status` instead of `repealed`, and move the pattern `ARTICLE` to `article.looks_like`.
 
 ## What a second reading does and doesn't show
 
-`build-package` refuses a file that was read once. The core's second reading is separate code: it walks over the tags without the parser or the mapping of the first, and it has its own lines in `reader.conf`. Every article and paragraph must have the same number, start and end in both, and the second must account for the whole file.
+`build-package` refuses a file that was read once. The core's second reading is separate code: it walks over the tags without the parser or the mapping of the first, and it has its own lines in `reader.conf`. Every article and paragraph must have the same number, start, end and status in both, and the second must account for the whole file.
 
 That catches a slip in one of the two. It doesn't catch a mistake both make:
 
 - You write both descriptions. When you misread the format, both are wrong in the same way.
 - When both programs in `reader.conf` use the same function, the core can't see it. `check-inputs` and `lookup` name who made the second reading.
-- In plain text without marks around an article, a second reading copied from the first confirms nothing.
 
-In XML a unit has to be one whole element, and in a `.tsv` file whole lines, even without a second reading. To get a wrong place past that, both readings and your own `cases.json` have to agree on another whole element.
+A unit has to be one whole element, even without a second reading. To get a wrong place past that, both readings and your own `cases.json` have to agree on another whole element.
+
+Some publishers put no element around a section: a heading and its paragraphs just follow each other, as in `<p>1 Tea</p><p>Tea is hot.</p>`. Set `unit = sibling_elements` for those. A unit is then one or more whole elements with the same parent, and only blanks and comments between them. Loose text, an XML instruction or a cut-off element in between is refused as `unit_is_not_whole_siblings`.
+
+This check is weaker than the one for a single element. A section that misses its last paragraph, or takes in the next heading, is still a run of whole elements. Only the second reading and your cases can catch that, so let the second reading find the end by another route, such as the publisher's table of contents. `reader.conf` can't describe such a section, so it needs a reader in code or a program.
+
+### Raised numbers such as 3¹
+
+Some registers put article 3¹ between 3 and 4. When both readings drop the raised 1, or when the file has article 3¹ inside the element of article 3, a question about article 3(1) can get the text of article 3¹(1).
+
+`build-package` looks at the text of each article outside its numbered paragraphs. It refuses with `raised_number_without_case` when that has the article's own number with a raised one behind it. That's `3¹`, or `3<sup>1</sup>` with any element name, also in CDATA or escaped, inside an article your reader calls 3 or 31. The message names the paragraph that comes next. When that paragraph belongs to another article, let your reader refuse the file, or give the other article its own number. When the text only refers to article 3¹, add a `found` case for the named paragraph. The core never changes a number itself. `check-inputs` and `lookup` don't make this check.
+
+It doesn't see:
+
+- a raised number that's only in an attribute, as in `<nr raised="1">3</nr>`. `reader.conf` can't read such a number either, so write a reader in code
+- a letter, such as a heading `3a` inside article 3
+- a number in words, or one split another way, such as `3 (1)`
+
+A case only settles it when you wrote it from the publisher's file. One that you copy from your reader's answer repeats the mistake.
 
 ## When an absence counts
 
@@ -120,11 +192,18 @@ A label counts as one article or paragraph when it's one number with its letters
 - a Roman numeral, for the paragraph with that number: `ii` keeps paragraph 2 open
 - the same number in another spelling, or a piece of it: `3rd`, `3ª`, `3me`, `3o` and `3(a)` keep paragraph 3 open
 
+When your reader finds article 3 twice, no longer number that starts with 3 counts as absent, such as 3a, 31 or 3¹. One of the two can be that article, with the rest of its number lost.
+
 `3d` counts as paragraph 3d. Where a publisher means the third paragraph by it, don't state paragraph 3 absent.
 
 A label such as `77ff` can be article 77ff, or article 77 and the ones after it. The core takes it as one article only when the file counts on to it: the article just before it has to be `77ee` or `77fe`. A lone `77ff` stays open, and so does `77 ff.` everywhere.
 
-In titles and other parts without law, the core finds the number itself, in any capitals and with or without a space before its letter. It also finds a range such as `5-9`, `5 to 9` or `3:10-3:18`, and an open one such as `5 ff.`. Tags in between don't hide any of these, so `<b>7</b>a` is 7a. A day written as `01-07-2012` isn't a range, but its numbers 1, 7 and 2012 still count. The core doesn't find:
+In titles and other parts without law, the core finds the number itself, in any capitals and with or without a space before its letter. It also finds a range such as `5-9`, `5 to 9` or `3:10-3:18`, and an open one such as `5 ff.`. Tags in between don't hide any of these, so `<b>7</b>a` is 7a. Two things look like a range and aren't, although each number in them still counts:
+
+- a day written as `01-07-2012` or `2012-07-01`, also when it fills an element of its own right after another one, as in `<nr>800</nr><day>18-12-2091</day>`
+- an attribute's value of one or two letters, a number and a dash, as in `code="m1-251"`; `5-9` and `Articles 5-9` in an attribute do count as a range
+
+The core doesn't find:
 
 - numbers in words or Roman numerals: `Articles five to nine`, `Articles V-IX`
 - a range that starts with a word: `from Article 5`
@@ -137,7 +216,6 @@ No check knows whether a reason in a mention is true, or whether a part you call
 
 - a comment, or an XML instruction such as `<?law Article seven?>`
 - text in an attribute of an opening tag that is a part of its own
-- in plain text, words between `<` and `>` when every tag in the file happens to pair up
 
 In a large law, `absence not proven` can name thousands of places in one line.
 
@@ -145,14 +223,14 @@ In a large law, `absence not proven` can name thousands of places in one line.
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
 - It reads one kind of article element and one kind of paragraph element. The BWB's `enig-artikel` and a paragraph outside an article need code too.
-- The core can't tell a misspelt attribute or value in `repealed` from an edition without repealed articles. `check-inputs` and `build-package` print `nothing is marked as repealed` for each such edition.
-- `repealed` takes one value. An article marked `lapsed` counts as in force when `reader.conf` says `gone`, also when other articles in the edition are marked `gone`. The line `marked as repealed` names the ones each edition has, and only the file can tell you whether that's all. A paragraph of a repealed article counts as repealed too, so `2, 2(1)` can come from one mark. A publisher that uses more than one value needs a reader in code.
+- `status` takes one attribute, on the article or paragraph itself or on an element around it. A publisher that marks repealed text in another way, such as with an element of its own or a date, needs a reader in code. The core can't see a mark you didn't describe when it's in another place.
+- A misspelt attribute in `status` or `second.status` is refused as `status_differs_from_second_reading`. With the same mistake in both, everything is `unknown`, and only your cases, your outline and the `status` lines of `check-inputs` show it: `all 5 unknown`.
+- A paragraph can have another status than its article. Article 2 can be `current` while article 2(2) is `repealed`, so look at the paragraphs too.
 - `check-inputs` and `build-package` show a line break in a value from your files or reader as `\n`, and a backslash as `\\`. Every other control character and line separator gets an escape too, so a value never starts a line of its own. The package keeps each value as it is.
-- Add a case for a repealed article or paragraph in every edition that has one, and for every mark the publisher uses: `build-package` refuses when the case and the reader differ.
-- A value in `repealed` that isn't one plain word, such as `gone, in part`, is refused until an article or paragraph has it. The core can't tell it from a value with a remark behind it.
+- When you misread what a mark means, both readings are wrong in the same way. Add a case for every mark the publisher uses, in every edition that has it.
 - A wrong name in `second.no_law` that does occur in a file isn't refused. With `title annex`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
-- In the BWB register, `repealed` can't be `null`, because the BWB marks each repeal.
+- In the BWB register, `status` can't be `unknown`, because the BWB marks each article. [When a BWB text has no status](../README.md#when-a-bwb-text-has-no-status) says what to do then.
 - The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.
 - An edition is one file. A publisher that spreads an edition over more files leaves the others in no edition, and each absence then needs a mention of them.
 - Two editions in force and shown on the same days are refused. [Editions without an end date](../README.md#editions-without-an-end-date) says what to do with a publisher such as CELLAR.
@@ -171,4 +249,4 @@ rust/target/release/examples/own_reader build-package /tmp/by-code
 diff -r /tmp/by-description /tmp/by-code
 ```
 
-`python3 rust/compare_with_reference.py` compares the core with a separate implementation, the earlier Python template, which it takes from Git at commit `cf9f8a0`. It sends that template's tests to the core, reads 6,000 damaged files with every reader and compares the packages. It lists each difference that's on purpose and exits with 1 on any other. It needs Python 3.12 or later, this template's own Git history and the build with `--examples` above, because it also runs `own_reader`.
+`python3 rust/compare_readers.py` sends 6,000 damaged copies of the example's files to `reader.conf`, `own_reader` and the reader in `python/`. It exits with 1 when two of them read the same file differently. It needs the build with `--examples` above.

@@ -1,13 +1,14 @@
 //! Compares the two readings, and decides whether an article that nobody found is really absent.
 
-use crate::Unit;
 use crate::conf::looks_like;
 use crate::digest::sha256;
+use crate::inputs::Bytes;
 use crate::json::Value;
 use crate::scan::{Part, elements};
 use crate::source::{
     Absent, Finding, Mention, Spot, json_line, labels_json, named_spots, one_line,
 };
+use crate::{Status, Unit};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub type Place = (usize, usize);
@@ -136,7 +137,7 @@ pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -
             format!("bytes {start} to {end}"),
         ));
     }
-    let mut places = HashSet::new();
+    let mut places: HashMap<_, Vec<Status>> = HashMap::new();
     let mut again: Vec<((&str, Option<&str>), usize)> = Vec::new();
     let mut counted: HashMap<(&str, Option<&str>), usize> = HashMap::new();
     for part in parts {
@@ -144,7 +145,9 @@ pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -
             continue;
         };
         let labels = (article, part.paragraph.as_deref());
-        if places.insert((labels, part.start, part.end)) {
+        let said = places.entry((labels, part.start, part.end)).or_default();
+        said.push(part.status);
+        if said.len() == 1 {
             let at = *counted.entry(labels).or_insert_with(|| {
                 again.push((labels, 0));
                 again.len() - 1
@@ -156,9 +159,19 @@ pub fn compare(data: &[u8], units: &[Unit], parts: &[Part], absent: &[Absent]) -
     for unit in units {
         let labels = (unit.article.as_str(), unit.paragraph.as_deref());
         *once.entry(labels).or_default() += 1;
-        if !places.contains(&(labels, unit.start, unit.end)) {
-            let detail = format!("{} {} {}", one_line(&unit.path), unit.start, unit.end);
+        let path = one_line(&unit.path);
+        let Some(said) = places.get(&(labels, unit.start, unit.end)) else {
+            let detail = format!("{path} {} {}", unit.start, unit.end);
             findings.push(("unit_differs_from_second_reading", detail));
+            continue;
+        };
+        if let Some(other) = said.iter().find(|status| **status != unit.status) {
+            let detail = format!(
+                "{path}: {}, and {} in the second reading",
+                unit.status.name(),
+                other.name()
+            );
+            findings.push(("status_differs_from_second_reading", detail));
         }
     }
     // A lookup would answer with the one the reader found, as if there were no other.
@@ -316,20 +329,96 @@ fn untagged(text: &str, gap: Option<char>) -> String {
     kept.collect()
 }
 
-/// The length of a day written as 01-07-2012 at this place in the text. It isn't a range from 7 to
-/// 2012, and each of its numbers still counts by itself.
+/// The length of a day written as 01-07-2012 or 2012-07-01 at this place in the text. It isn't a
+/// range from 7 to 2012 or from 7 to 1, and each of its numbers still counts by itself.
 fn day_length(text: &str, start: usize) -> Option<usize> {
     let day = text.get(start..start + 10)?;
-    let shaped = day.bytes().enumerate().all(|(at, b)| match at {
-        2 | 5 => b == b'-',
-        _ => b.is_ascii_digit(),
-    });
+    let dashed = |[first, second]: [usize; 2]| {
+        day.bytes().enumerate().all(|(at, b)| match b {
+            b'-' => at == first || at == second,
+            _ => b.is_ascii_digit() && at != first && at != second,
+        })
+    };
     let within = |part: &str, most: u32| part.parse().is_ok_and(|n: u32| (1..=most).contains(&n));
     let part_of_more = |c: char| c.is_alphanumeric() || DASHES.contains(&c) || ".:/".contains(c);
     let before = text[..start].ends_with(part_of_more);
     let after = text[start + 10..].starts_with(|c: char| part_of_more(c) && c != '.');
-    let real = shaped && within(&day[..2], 31) && within(&day[3..5], 12);
+    let real = dashed([2, 5]) && within(&day[..2], 31) && within(&day[3..5], 12)
+        || dashed([4, 7]) && within(&day[8..], 31) && within(&day[5..7], 12);
     (real && !before && !after).then_some(10)
+}
+
+/// The text with a space around each day that is all an element holds and stands beside another
+/// element. Without its tags, 800 and 18-12-2091 would otherwise be 80018-12-2091.
+fn days_apart(text: &str) -> String {
+    // Marks inside one text, such as 6<i>18</i>, open or close nothing between the two.
+    let separate = |beside: Option<char>, crossed: bool| {
+        beside.is_none_or(|c| {
+            c.is_whitespace() || crossed && !DASHES.contains(&c) && !".:/".contains(c)
+        })
+    };
+    let (mut out, mut done, mut at) = (String::new(), 0, 0);
+    while let Some(found) = text[at..].find('>') {
+        at += found + 1;
+        let Some(end) = day_length(text, at).map(|length| at + length) else {
+            continue;
+        };
+        let (mut before, mut opened, mut ended) = (&text[..at], false, false);
+        while before.ends_with('>') {
+            let tag = &before[before.rfind('<').unwrap_or(0)..];
+            before = &before[..before.len() - tag.len()];
+            ended |= opened && tag.starts_with("</");
+            opened = true;
+        }
+        let (mut after, mut closed, mut begun) = (&text[end..], false, false);
+        while after.starts_with('<') {
+            let (tag, rest) = after.split_at(after.find('>').map_or(after.len(), |at| at + 1));
+            let closing = tag.starts_with("</") || tag.ends_with("/>");
+            begun |= closed && !closing;
+            (closed, after) = (true, rest);
+        }
+        let whole = text[end..].starts_with("</");
+        if whole
+            && separate(before.chars().next_back(), ended)
+            && separate(after.chars().next(), begun)
+        {
+            out += &format!("{} {} ", &text[done..at], &text[at..end]);
+            done = end;
+        }
+    }
+    out + &text[done..]
+}
+
+/// The text without the dashes in an attribute's value such as `m1-251`, which is a code and no
+/// range. Its numbers still count. Any other value, such as `5-9` or `art5-9`, can be a range.
+fn codes_apart(text: &str) -> String {
+    let mut out = String::new();
+    let (mut tag, mut quote) = (false, None);
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        match quote {
+            None if c == '<' => tag = !rest.starts_with("<!") && !rest.starts_with("<?"),
+            None if c == '>' => tag = false,
+            None if tag && (c == '"' || c == '\'') => {
+                let value = rest[1..].split(c).next().unwrap_or_default();
+                let letters = value.chars().take_while(|c| c.is_alphabetic()).count();
+                let digit = value
+                    .chars()
+                    .nth(letters)
+                    .is_some_and(|c| c.is_ascii_digit());
+                let code = (1..=2).contains(&letters) && digit && !value.contains(' ');
+                quote = Some((c, code));
+            }
+            Some((open, _)) if c == open => quote = None,
+            _ => {}
+        }
+        match quote {
+            Some((_, true)) if DASHES.contains(&c) => out.push(','),
+            _ => out.push(c),
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// Whether the text holds a range of numbers around the one this label starts with. `own` is as in
@@ -479,9 +568,10 @@ fn roman(label: &str) -> Option<u64> {
 fn holds_number(text: &[u8], label: &str, own: Option<&str>) -> bool {
     // As text, because bytes have no upper and lower case outside ASCII.
     let text = referred(&String::from_utf8_lossy(text)).to_lowercase();
-    let joined = untagged(&text, None);
-    let spaced = untagged(&text, Some(' '));
-    let mut every = [&text, &spaced, &joined].into_iter();
+    let apart = days_apart(&codes_apart(&text));
+    let joined = untagged(&apart, None);
+    let spaced = untagged(&apart, Some(' '));
+    let mut every = [&apart, &spaced, &joined].into_iter();
     every.any(|text| holds_range(text, label, own))
         || says_number(&text, label)
         || says_number(&joined, label)
@@ -622,6 +712,89 @@ fn counted(parts: &[Part]) -> Vec<(Place, &str)> {
     pairs.map(|pair| pair[1]).collect()
 }
 
+/// Whether the text has this article's number with a raised one behind it, such as 3¹ or
+/// `3<sup>1</sup>` in article 3, or in an article 31 that lost the difference.
+fn says_raised(text: &str, label: &str) -> bool {
+    const RAISED: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let text = referred(text).replace("&lt;", "<").replace("&gt;", ">");
+    let wanted = spelled(label);
+    let digits = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    // Any element, because each publisher has its own name for raised text.
+    let in_element = |after: &str| {
+        let tag = after.trim_start().strip_prefix('<')?;
+        let named = tag.starts_with(|c: char| c.is_alphabetic());
+        let inside = tag.split_once('>').filter(|_| named)?.1.trim_start();
+        let number = digits(inside);
+        let closed = inside[number.len()..].trim_start().starts_with("</");
+        (closed && !number.is_empty()).then_some(number)
+    };
+    let mut at = 0;
+    while let Some(found) = text[at..].find(|c: char| c.is_ascii_digit()) {
+        let start = at + found;
+        let own = &text[start..];
+        let end = own.find(|c: char| !c.is_ascii_alphanumeric());
+        let (own, after) = own.split_at(end.unwrap_or(own.len()));
+        at = start + own.len();
+        let mut before = text[..start].chars().rev();
+        let part_of_more = match before.next() {
+            Some('.' | ':') => before.next().is_some_and(char::is_numeric),
+            other => other.is_some_and(char::is_alphanumeric),
+        };
+        let raised: String = after
+            .chars()
+            .map_while(|c| RAISED.iter().position(|own| *own == c))
+            .map(|digit| digit.to_string())
+            .collect();
+        let raised = match raised.is_empty() {
+            true => in_element(after),
+            false => Some(raised),
+        };
+        let own = own.to_lowercase();
+        if !part_of_more && raised.is_some_and(|r| own == wanted || own + &r == wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Each article or paragraph that can belong to another article: an article's text outside its
+/// paragraphs says its number with a raised one behind it, and this is what comes next in it.
+pub fn after_raised<'a>(data: &[u8], units: &'a [Unit]) -> Vec<&'a Unit> {
+    let mut found = Vec::new();
+    for article in units.iter().filter(|unit| unit.paragraph.is_none()) {
+        let inside = units.iter().filter(|unit| {
+            unit.paragraph.is_some() && article.start <= unit.start && unit.end <= article.end
+        });
+        let mut inside: Vec<&Unit> = inside.collect();
+        inside.sort_by_key(|unit| unit.start);
+        let spans: Vec<Place> = inside.iter().map(|unit| (unit.start, unit.end)).collect();
+        for (start, end) in uncovered(data, article.start, article.end, &spans) {
+            let text = String::from_utf8_lossy(&data[start..end]);
+            if says_raised(&text, &article.article) {
+                let next = inside.iter().find(|unit| unit.start >= end);
+                found.push(next.copied().unwrap_or(article));
+            }
+        }
+    }
+    found
+}
+
+/// The articles that share one number, when the number that is asked for starts with it. Readers
+/// that drop the raised 1 of article 3¹ find article 3 twice, and one of the two is the other.
+fn cut_short(parts: &[Part], asked: &str) -> BTreeSet<Place> {
+    let asked = spelled(asked);
+    let mut shared: HashMap<String, BTreeSet<Place>> = HashMap::new();
+    for part in parts.iter().filter(|part| part.paragraph.is_none()) {
+        let label = part.article.as_deref().map(spelled);
+        if let Some(label) = label.filter(|own| asked.len() > own.len() && asked.starts_with(own)) {
+            let places = shared.entry(label).or_default();
+            places.insert((part.start, part.end));
+        }
+    }
+    let twice = shared.into_values().filter(|places| places.len() > 1);
+    twice.flatten().collect()
+}
+
 /// Where the article or paragraph could still be: text nobody divided, its number in parts without
 /// law, and articles whose own label can stand for more than one.
 fn places_to_check(
@@ -689,6 +862,7 @@ fn places_to_check(
         // The heading of another article can name this one, so parts without law count inside
         // articles too.
         places.extend(numbered(0, data.len(), &[], &absent.article));
+        places.extend(cut_short(parts, &absent.article));
     }
     let of_parts = parts.iter().filter_map(|part| {
         let article = part.article.as_deref()?;
@@ -732,13 +906,9 @@ fn places_to_check(
 /// Parts without law that do hold words, such as a title, or an element with an attribute. Whoever
 /// called them that has to be right.
 pub fn silent_words(data: &[u8], parts: &[Part]) -> Vec<Place> {
-    let elements = elements(data);
+    let elements = elements(data).unwrap_or_default();
     let words = |part: &&Part| {
         let bytes = &data[part.start..part.end];
-        // In plain text a `<` starts no tag.
-        let Some(elements) = &elements else {
-            return !bytes.trim_ascii().is_empty();
-        };
         let stated = elements.contains(&(part.start, part.end)) && bytes.contains(&b'=');
         let mut inside = false;
         // The text of a CDATA section stands between a `<` and a `>`.
@@ -773,7 +943,7 @@ pub struct Evidence<'a> {
     /// What an article number looks like in this register.
     pub shapes: &'a [String],
     /// The files in `inputs/` that belong to no edition. Any article could be in them.
-    pub loose: &'a [(String, Vec<u8>)],
+    pub loose: &'a [(String, Bytes)],
 }
 
 /// Why one of the stated absences isn't proven, or `None`. Only then does it count, in a lookup and
@@ -868,6 +1038,7 @@ mod tests {
             article: article.map(str::to_string),
             paragraph: paragraph.map(str::to_string),
             no_law,
+            status: Status::Unknown,
         }
     }
 
@@ -884,7 +1055,7 @@ mod tests {
             parents: Vec::new(),
             start: part.start,
             end: part.end,
-            repealed: None,
+            status: Status::Unknown,
         });
         let units = units.collect();
         for text in [
@@ -1008,6 +1179,40 @@ mod tests {
             ("Articles 01-07-20123", "8", true),
             ("Articles 1-7-2012", "8", true),
             ("Articles 05-13-2012", "20", true),
+            ("In force on 2091-12-18", "15", false),
+            ("In force on 2091-12-18", "18", true),
+            ("Articles 1991-13-18", "15", true),
+            ("Articles 5-2091-12-18", "15", true),
+            ("Articles 2091-12-18-30", "25", true),
+            ("<nr>800</nr><day>18-12-2091</day>", "231ob", false),
+            ("<nr>800</nr><day>2091-12-18</day>", "15", false),
+            ("<day>18-12-2091</day><day>19-12-2091</day>", "231ob", false),
+            ("<nr>800</nr>\n<day>18-12-2091</day>", "231ob", false),
+            ("<nr>800</nr><day>18-12-2091</day>", "800", true),
+            ("<nr>800</nr><day>18-12-2091</day>", "12", true),
+            ("Articles <b>5-</b><b>01-07-2012</b>", "8", true),
+            ("Articles <b>5</b>-<b>01-07-2012</b>", "8", true),
+            ("<b>01-07-2012</b><b>-2020</b>", "2015", true),
+            ("Articles 6<i>18-12-2091</i>", "230", true),
+            ("Articles 6<b><i>18-12-2091</i></b>", "230", true),
+            ("Articles 6<br/>18-12-2091</p>", "230", true),
+            ("Articles <b><i>18-12-2091</i></b>5", "230", true),
+            (
+                "<article code=\"m1-251\" label=\"Article 251\">",
+                "231ob",
+                false,
+            ),
+            (
+                "<article code=\"m1-251\" label=\"Article 251\">",
+                "251",
+                true,
+            ),
+            ("<day iso=\"2091-12-18\">", "15", false),
+            ("<title label=\"Articles 5-9\">", "7", true),
+            ("<title number='5-9'>", "7", true),
+            ("<title label='art5-9'>", "7", true),
+            ("<title>Articles m1-251</title>", "230", true),
+            ("<!-- \"m1-251\" -->", "230", true),
         ] {
             assert_eq!(
                 holds_number(text.as_bytes(), label, None),
@@ -1056,6 +1261,7 @@ mod tests {
             article: None,
             paragraph: None,
             no_law: false,
+            status: Status::Unknown,
         });
         let found = unaccounted(b"one two  six", &parts);
         assert_eq!(found, BTreeSet::from([(4, 7), (11, 12)]));

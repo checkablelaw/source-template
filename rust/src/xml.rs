@@ -22,6 +22,9 @@ pub struct Element<'a> {
     pub self_closing: bool,
 }
 
+/// An attribute's name, and the start and end of its value.
+type Placed<'d> = (&'d [u8], usize, usize);
+
 impl Element<'_> {
     pub fn attribute(&self, name: &str) -> Option<&str> {
         let mut attributes = self.attributes.iter();
@@ -29,6 +32,53 @@ impl Element<'_> {
             .find(|(own, _)| *own == name)
             .map(|(_, value)| value.as_str())
     }
+
+    /// The offset after its opening tag, and each attribute with the place of its value.
+    fn opening<'d>(&self, data: &'d [u8]) -> (usize, Vec<Placed<'d>>) {
+        let until = |from: usize, stop: &dyn Fn(u8) -> bool| {
+            let rest = data[from..].iter();
+            from + rest.take_while(|b| !stop(**b)).count()
+        };
+        let mut attributes = Vec::new();
+        let mut at = self.start + 1 + self.name.len();
+        loop {
+            at = until(at, &|b| !b.is_ascii_whitespace());
+            match data.get(at) {
+                Some(b'/') => return (at + 2, attributes),
+                None | Some(b'>') => return (at + 1, attributes),
+                _ => {}
+            }
+            let name = at;
+            at = until(at, &|b| b == b'=' || b.is_ascii_whitespace());
+            let name = &data[name..at];
+            let quote = until(at, &|b| matches!(b, b'"' | b'\''));
+            let Some(&mark) = data.get(quote) else {
+                return (data.len(), attributes);
+            };
+            at = until(quote + 1, &|b| b == mark);
+            attributes.push((name, quote + 1, at));
+            at += 1;
+        }
+    }
+
+    /// Where the value of an attribute stands, between its quotes. `data` is the parsed file.
+    pub fn attribute_place(&self, data: &[u8], name: &str) -> Option<(usize, usize)> {
+        let (_, attributes) = self.opening(data);
+        let mut attributes = attributes.into_iter();
+        let (_, start, end) = attributes.find(|(own, _, _)| *own == name.as_bytes())?;
+        Some((start, end))
+    }
+
+    /// Everything between its tags, `None` for `<name/>`.
+    pub fn inside(&self, data: &[u8]) -> Option<(usize, usize)> {
+        let closing = data[..self.end].iter().rposition(|b| *b == b'<')?;
+        (!self.self_closing).then(|| (self.opening(data).0, closing))
+    }
+}
+
+/// The text that these bytes of a file stand for.
+pub(crate) fn plain(raw: &str) -> Option<String> {
+    decode(raw, 0, false).ok()
 }
 
 /// Every element in the order of the file, the root first.
