@@ -270,6 +270,22 @@ fn a_heading_in_pieces_counts_as_a_whole_and_an_image_between_tags_doesnt() {
     let joined = format!("{image}</h>");
     let grouped = format!("<g>2{image}</g>");
     let close = format!("{image}</g>");
+    let (number, shut) = ("<num>2</num>", "</alinea>");
+    for (open, rest) in [
+        ("<alinea text='Gone.'>", number),
+        ("<alinea src='formula.png'>", number),
+        ("<alinea>", "<num>2</num><?include two.xml?>"),
+        ("<alinea src='formula.png'>", "<!-- a > b -->"),
+    ] {
+        let law = format!("{open}{rest}{shut}");
+        let tail = format!("{}{shut}", rest.trim_start_matches(number));
+        let parts = [open, number, &tail];
+        let parts: Vec<&str> = parts.into_iter().filter(|p| law.contains(p)).collect();
+        let why = said(&law, &parts).expect(&law);
+        assert!(why.contains("beside its paragraphs"), "{why}");
+        // Whoever names the element itself says that it holds no law.
+        assert_eq!(said(&law, &[&law]), None);
+    }
     for (more, no_law) in [
         (heading, &["<h><l>", "Article", "</l> <n s='x'>", "2"][..]),
         (heading, &["<h><l>", "Article", "2", "</n></h>"]),

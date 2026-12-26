@@ -424,11 +424,16 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
     let beside = parts.iter().filter(|part| part.no_law);
     let beside: Vec<Place> = beside.map(|part| (part.start, part.end)).collect();
     let words = |&(start, end): &Place| {
-        let text = String::from_utf8_lossy(&data[start..end]);
-        let text = referred(&untagged(&text, None));
+        let own = &data[start..end];
+        let (mut text, mut at) = (Vec::new(), 0);
+        while let Some(Some((from, to))) = markup_at(own, at) {
+            text.extend(&own[at..from]);
+            at = to;
+        }
+        text.extend(&own[at..]);
+        let text = referred(&String::from_utf8_lossy(&text));
         // The text of a CDATA section stands between a `<` and a `>`.
-        data[start..end].windows(9).any(|w| w == b"<![CDATA[")
-            || text.contains(char::is_alphanumeric)
+        own.windows(9).any(|w| w == b"<![CDATA[") || text.contains(char::is_alphanumeric)
     };
     // An element can be a paragraph without any words, such as a formula that is an image. Only one
     // with nothing in it and no attribute, such as `<br/>`, can't.
@@ -458,17 +463,23 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
         // that is a whole element says that such a one, or one around it, holds no law.
         let whole = |by: &&Place| elements.binary_search(by).is_ok();
         let whole: Vec<Place> = covered.iter().filter(whole).copied().collect();
+        // Calling a number no law says nothing about the element around it, which can be a paragraph
+        // with its text in an attribute.
+        let inside = |by: &Place, own: &Place| own.0 <= by.0 && by.1 <= own.1 && by != own;
+        let worded: HashSet<Place> = whole.iter().filter(|by| words(by)).copied().collect();
         let first = elements.partition_point(|place| place.0 <= article.start);
         let after = elements[first..].iter();
         let mut other = after
             .take_while(|place| place.0 < article.end)
             .filter(|own| {
-                let read = match words(own) {
-                    true => uncovered(data, own.0, own.1, &covered).is_empty(),
-                    false => whole.iter().any(|by| by.0 <= own.0 && own.1 <= by.1),
+                let pieces = || {
+                    let counts = |by: &&Place| !(worded.contains(by) && inside(by, own));
+                    let counted: Vec<Place> = covered.iter().filter(counts).copied().collect();
+                    uncovered(data, own.0, own.1, &counted).is_empty()
                 };
+                let read = whole.iter().any(|by| by.0 <= own.0 && own.1 <= by.1);
                 let around = inner.iter().any(|by| own.0 <= by.0 && by.1 <= own.1);
-                !read && !around && !bare(own)
+                !read && !around && !bare(own) && !(words(own) && pieces())
             });
         let own = uncovered(data, article.start, article.end, &covered);
         if let Some((start, end)) = own.into_iter().find(words).or(other.next().copied()) {

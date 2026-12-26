@@ -87,7 +87,7 @@
   },
   {
     "about": "a raised number counts as a letter, and a second ordinal goes too",
-    "listed": [["2", null], ["777¹", null], ["1st ER", null], ["778 ER", null]],
-    "questions": [["2¹", null, true], ["777", null, true], ["1 ER", null, false]]
+    "listed": [["2", null], ["777¹", null], ["1st ER", null], ["778 ER", null], ["3e", null], ["777ⓐ", null]],
+    "questions": [["2¹", null, true], ["3ⓐ", null, true], ["3", null, false], ["777", null, true], ["1 ER", null, false]]
   }
 ]
