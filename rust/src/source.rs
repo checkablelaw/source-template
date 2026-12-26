@@ -901,6 +901,12 @@ fn load_work(stated: &Value) -> Result<Work, String> {
         ));
     }
     let basis = manifest.get("generated_at_basis").and_then(Value::text);
+    if basis.is_some_and(|basis| basis != "http_date") {
+        return Err(format!(
+            "{place}: 'generated_at_basis' can only be \"http_date\". Leave it out when the publisher states the time of \
+             its list"
+        ));
+    }
     if basis == Some("http_date") && editions.iter().any(|edition| edition.shown.is_some()) {
         return Err(format!(
             "{place}: generated_at is only the time of an answer (http_date), so it says nothing about when an \

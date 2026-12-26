@@ -3786,6 +3786,20 @@ fn a_file_inside_the_listed_archive_builds() {
     assert!(built.is_ok(), "{built:?}");
 }
 
+/// The Engine refuses a package with any other word here.
+#[test]
+fn the_time_of_a_list_has_one_other_basis() {
+    let problem = one_day(&["check-inputs"], |root, _| {
+        http_date(root);
+        swap(root, "Source.toml", "\"http_date\"", "\"guess\"");
+    });
+    let problem = problem.unwrap_err();
+    assert!(
+        problem.contains("'generated_at_basis' can only be"),
+        "{problem}"
+    );
+}
+
 #[test]
 fn an_answers_date_beside_a_stated_shown_is_refused() {
     let built = one_day(&[], |root, _| http_date(root));
