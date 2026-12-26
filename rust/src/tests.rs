@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod cited_address;
 mod edition_address;
 mod law_format;
+mod more;
 mod own_check;
 mod raised_number;
 mod status;
@@ -4148,11 +4149,13 @@ fn sections(law: &'static str, first: &str, runs: bool) -> Result<String, String
                 start,
                 end,
                 status: Status::Unknown,
+                more: Vec::new(),
             };
             Ok(Ok(Reading {
                 work: None,
                 edition: None,
                 units: vec![unit],
+                texts: None,
             }))
         });
         readers.parts = Box::new(move |data| {

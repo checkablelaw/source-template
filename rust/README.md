@@ -101,6 +101,33 @@ The core runs the program in the Source's folder with `edition`, `list` or `part
 
 `status` is `current`, `not_yet_in_force`, `repealed` or `unknown`. [The status of an article](../README.md#the-status-of-an-article) says when to use which.
 
+### Days, references and other texts
+
+A reader that finds more in the file can return it. All of this is optional, and `reader.conf` can't describe it. But as soon as an `edition` answer has any of it, every article, paragraph and text needs both days fields:
+
+| Field | On | Meaning |
+| --- | --- | --- |
+| `effective_from` | Unit and text | The first day of this text as the file states it, `null` when the file states none, or `"unknown"` when your reader can't tell |
+| `retroactive_amendments` | Unit and text | The changes the file says reach back to an earlier day, `[]` when it prints none, or `"unknown"` |
+| `headings` | Unit | The headings above it, from the outside in: `{"kind": "chapter", "label": "Chapter", "number": "2", "title": null}` |
+| `references` | Unit | What it refers to: `{"work": "<law>", "jci": "<Juriconnect address>"}`. The Engine finds the other end only for Dutch addresses that start with `jci1.3:c:` |
+
+A change that reaches back has these fields, and every place in it lies between its own `start` and `end`:
+
+```json
+{"back_to": "2026-01-01", "dates": [{"date": "2026-01-01", "scope": null, "start": 610, "end": 650}], "notices": [], "editorial": [], "paragraphs": [{"number": "2", "start": 660, "end": 700}], "start": 600, "end": 710}
+```
+
+Next to `units`, `texts` lists the texts outside the articles, such as a preamble or an annex. `kind` is optional:
+
+```json
+{"kind": "preamble", "path": "/Preamble", "start": 120, "end": 380, "status": "current", "effective_from": "2024-01-01", "retroactive_amendments": []}
+```
+
+The index then says `texts_complete`: `true` only when the second reading leaves no words outside the articles, these texts and the parts with `no_law`. The index never says that the list of articles is complete. To let a lookup answer that an article is absent, state it in `outline.json`.
+
+No second reading confirms these fields. `check-inputs` prints `only your reader states this` with the counts, so compare those with the file. A `found` case can give `effective_from` and `retroactive_amendments` too, and `build-package` then compares them.
+
 `list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`. When the row states the full address of the file or its archive, add it as `address`, as the list writes it. Leave it out when you worked it out yourself:
 
 ```json

@@ -246,6 +246,15 @@ fn uncovered(data: &[u8], start: usize, end: usize, spans: &[Place]) -> Vec<Plac
     pieces
 }
 
+/// Whether the second reading leaves no words outside these units and texts, so the list of texts
+/// misses none.
+pub fn no_other_words(data: &[u8], read: &[Place], parts: &[Part]) -> bool {
+    let beside = parts.iter().filter(|part| part.no_law);
+    let covered = beside.map(|part| (part.start, part.end));
+    let covered: Vec<Place> = covered.chain(read.iter().copied()).collect();
+    uncovered(data, 0, data.len(), &covered).is_empty()
+}
+
 /// What no part covers. A part that holds other parts is only covered by those, so nothing in it
 /// is passed over.
 fn unaccounted(data: &[u8], parts: &[Part]) -> BTreeSet<Place> {
@@ -1056,6 +1065,7 @@ mod tests {
             start: part.start,
             end: part.end,
             status: Status::Unknown,
+            more: Vec::new(),
         });
         let units = units.collect();
         for text in [

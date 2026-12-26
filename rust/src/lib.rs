@@ -14,6 +14,7 @@ mod inputs;
 mod json;
 mod law_format;
 mod mapping;
+mod more;
 mod program;
 mod proof;
 mod record;
@@ -29,7 +30,7 @@ mod zip;
 pub use command::run;
 pub use digest::sha256;
 pub use inputs::{Inputs, read_file};
-pub use json::{Json, JsonKind};
+pub use json::{Json, JsonKind, Value};
 pub use law_format::check_law_format;
 pub use record::{
     Applies, Basis, DateRole, Detail, Extent, Link, MadeBy, Mark, Passage, Place, ReadPage,
@@ -98,6 +99,22 @@ pub struct Unit {
     pub start: usize,
     pub end: usize,
     pub status: Status,
+    /// `effective_from`, `retroactive_amendments`, `headings` and `references`, for a reader that
+    /// can state them. When one unit has any, each needs the first two.
+    pub more: Vec<(String, Value)>,
+}
+
+/// A text outside the articles that somebody can ask about, such as a preamble or an annex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherText {
+    pub kind: Option<String>,
+    /// Different from every other path in the file.
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub status: Status,
+    /// `effective_from` and `retroactive_amendments`.
+    pub more: Vec<(String, Value)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +123,8 @@ pub struct Reading {
     pub work: Option<String>,
     pub edition: Option<String>,
     pub units: Vec<Unit>,
+    /// `None` for a reader that doesn't look for them.
+    pub texts: Option<Vec<OtherText>>,
 }
 
 /// One edition as one row of the publisher's list states it. Never combine rows or fill in what a

@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "checkable-source"
-version = "0.18.0-trial.2"
+version = "0.18.0-trial.3"

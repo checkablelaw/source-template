@@ -1,12 +1,33 @@
 //! What a reader in another language prints, and what `read` prints: one JSON object.
 
 use crate::json::{Value, object};
+use crate::more::{DAYS, OF_A_UNIT};
 use crate::scan::Part;
-use crate::{Digest, Listed, Reading, Status, Unit, Unreadable};
+use crate::{Digest, Listed, OtherText, Reading, Status, Unit, Unreadable};
 use std::borrow::Cow;
 
+fn with_more(mut stated: Value, more: &[(String, Value)]) -> Value {
+    for (name, value) in more {
+        stated.set(name, value.clone());
+    }
+    stated
+}
+
+pub fn text_json(text: &OtherText) -> Value {
+    let mut stated = object([
+        ("path", text.path.as_str().into()),
+        ("start", text.start.into()),
+        ("end", text.end.into()),
+        ("status", text.status.name().into()),
+    ]);
+    if let Some(kind) = &text.kind {
+        stated.set("kind", kind.as_str().into());
+    }
+    with_more(stated, &text.more)
+}
+
 pub fn unit_json(unit: &Unit) -> Value {
-    object([
+    let stated = object([
         ("article", unit.article.as_str().into()),
         ("paragraph", unit.paragraph.clone().into()),
         ("path", unit.path.as_str().into()),
@@ -14,7 +35,8 @@ pub fn unit_json(unit: &Unit) -> Value {
         ("start", unit.start.into()),
         ("end", unit.end.into()),
         ("status", unit.status.name().into()),
-    ])
+    ]);
+    with_more(stated, &unit.more)
 }
 
 pub fn unreadable_json(error: &Unreadable) -> Value {
@@ -27,14 +49,20 @@ pub fn unreadable_json(error: &Unreadable) -> Value {
 pub fn edition_json(answer: &Result<Reading, Unreadable>) -> Value {
     match answer {
         Err(error) => object([("unreadable", unreadable_json(error))]),
-        Ok(reading) => object([
-            ("work", reading.work.clone().into()),
-            ("edition", reading.edition.clone().into()),
-            (
-                "units",
-                Value::Array(reading.units.iter().map(unit_json).collect()),
-            ),
-        ]),
+        Ok(reading) => {
+            let mut stated = object([
+                ("work", reading.work.clone().into()),
+                ("edition", reading.edition.clone().into()),
+                (
+                    "units",
+                    Value::Array(reading.units.iter().map(unit_json).collect()),
+                ),
+            ]);
+            if let Some(texts) = &reading.texts {
+                stated.set("texts", Value::Array(texts.iter().map(text_json).collect()));
+            }
+            stated
+        }
     }
 }
 
@@ -99,6 +127,13 @@ fn members<'a, const N: usize>(value: &'a Value, names: [&str; N]) -> Option<[&'
     whole.then(|| names.map(|name| value.get(name).unwrap_or(&Value::Null)))
 }
 
+/// An object without the members it may leave out, and those members.
+fn apart(value: &Value, optional: &[&str]) -> Option<(Value, Vec<(String, Value)>)> {
+    let own = value.object()?.iter().cloned();
+    let (more, rest) = own.partition(|(name, _)| optional.contains(&name.as_str()));
+    Some((Value::Object(rest), more))
+}
+
 /// A text or null.
 fn optional(value: &Value) -> Option<Option<String>> {
     match value {
@@ -140,7 +175,8 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
             "end",
             "status",
         ];
-        let [article, paragraph, path, parents, start, end, status] = members(value, names)?;
+        let (value, more) = apart(value, &OF_A_UNIT)?;
+        let [article, paragraph, path, parents, start, end, status] = members(&value, names)?;
         let parents: Option<Vec<String>> = parents
             .array()?
             .iter()
@@ -154,15 +190,45 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
             start: start.offset()?,
             end: end.offset()?,
             status: Status::named(status.text()?)?,
+            more,
+        })
+    };
+    let text = |value: &Value| {
+        let (value, mut more) = apart(value, &[&DAYS[..], &["kind"]].concat())?;
+        let [path, start, end, status] = members(&value, ["path", "start", "end", "status"])?;
+        let kind = match more.iter().position(|(name, _)| name == "kind") {
+            Some(at) => Some(more.remove(at).1.text()?.to_string()),
+            None => None,
+        };
+        Some(OtherText {
+            kind,
+            path: path.text()?.into(),
+            start: start.offset()?,
+            end: end.offset()?,
+            status: Status::named(status.text()?)?,
+            more,
         })
     };
     let read = || {
-        let [work, edition, units] = members(answer, ["work", "edition", "units"])?;
-        Some((optional(work)?, optional(edition)?, units.array()?))
+        let (answer, more) = apart(answer, &["texts"])?;
+        let [work, edition, units] = members(&answer, ["work", "edition", "units"])?;
+        let texts = match &more[..] {
+            [] => None,
+            [(_, texts)] => Some(texts.array()?.to_vec()),
+            _ => return None,
+        };
+        let units = units.array()?.to_vec();
+        Some((optional(work)?, optional(edition)?, units, texts))
     };
-    let (work, edition, rows) = read().ok_or("the reader didn't return an edition")?;
+    let (work, edition, rows, listed) = read().ok_or("the reader didn't return an edition")?;
+    let mut texts = listed.as_ref().map(|_| Vec::new());
+    for (number, row) in (1..).zip(listed.iter().flatten()) {
+        let unusable = || format!("the reader returned a text that can't be used: number {number}");
+        let row = text(row).ok_or_else(unusable)?;
+        texts.get_or_insert_default().push(row);
+    }
     let mut units = Vec::new();
-    for (number, row) in (1..).zip(rows) {
+    for (number, row) in (1..).zip(&rows) {
         let unusable = || format!("the reader returned a unit that can't be used: number {number}");
         units.push(unit(row).ok_or_else(unusable)?);
     }
@@ -170,6 +236,7 @@ pub fn edition(answer: &Value) -> Result<Result<Reading, Unreadable>, String> {
         work,
         edition,
         units,
+        texts,
     }))
 }
 

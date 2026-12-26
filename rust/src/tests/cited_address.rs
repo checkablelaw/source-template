@@ -199,6 +199,17 @@ fn an_edition_still_shown_has_no_last_day() {
     assert!(problem.starts_with(start), "{problem}");
 }
 
+#[test]
+fn another_spelling_of_the_register_is_refused() {
+    let small = Rate {
+        register: "bwb",
+        ..RATE
+    };
+    let problem = small.build("check-inputs").unwrap_err();
+    let start = "facts.json: write 'register' as BWB";
+    assert!(problem.starts_with(start), "{problem}");
+}
+
 /// The Engine makes no address for these, so a day can be the publisher's own label there.
 #[test]
 fn another_register_keeps_its_own_labels() {

@@ -1,16 +1,19 @@
 //! The rules: what the records may say, what a lookup answers and what goes into a package.
 
-use crate::absence::{Evidence, after_raised, compare, ordered, silent_words, unproven};
-use crate::answer::{unit_json, unreadable_json};
+use crate::absence::{
+    Evidence, after_raised, compare, no_other_words, ordered, silent_words, unproven,
+};
+use crate::answer::{text_json, unit_json, unreadable_json};
 use crate::date::{
     Instant, amsterdam_day, amsterdam_offset, end_of_day, instant, is_day, next_day,
 };
 use crate::digest::{sha256, sha512};
 use crate::inputs::{Bytes, Inputs, not_regular};
 use crate::json::{Value, object};
+use crate::more::{self, DAYS, states_more};
 use crate::scan::{Part, elements};
 use crate::zip;
-use crate::{Digest, Listed, Readers, Reading, Status, Unit, Unreadable};
+use crate::{Digest, Listed, OtherText, Readers, Reading, Status, Unit, Unreadable};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -588,7 +591,12 @@ pub fn check_header(facts: &Value) -> Result<(), String> {
             "{place}: package.version looks like 0.1.0 or 0.2.0-beta.1, and has at most 40 characters"
         ));
     }
-    need_text(facts, "register", place)?;
+    let register = need_text(facts, "register", place)?;
+    if country == "nl" && register != "BWB" && register.eq_ignore_ascii_case("BWB") {
+        return Err(format!(
+            "{place}: write 'register' as BWB, in capitals. The Engine gives no citation under another spelling"
+        ));
+    }
     check_rights(facts)
 }
 
@@ -1255,6 +1263,7 @@ impl Source {
                     ));
                 }
             }
+            states_more(&reading, file.data.len()).map_err(|error| one_line(&error))?;
             Ok(Ok(reading))
         });
         reading.as_ref().map(Result::as_ref).map_err(String::clone)
@@ -1913,6 +1922,12 @@ impl Source {
             });
             let counts = one_line(&counts.join("; "));
             lines.push(format!("status\t{name}\t{counts}"));
+            if states_more(reading, held.data.len())? {
+                lines.push(format!(
+                    "only your reader states this\t{name}\t{}",
+                    more::line(reading)
+                ));
+            }
         }
         Ok(lines)
     }
@@ -1975,6 +1990,24 @@ impl Source {
         for problem in impossible_bounds(&file.data, &reading.units) {
             findings.push(("unit_bounds_impossible", format!("{path}\t{problem}")));
         }
+        for text in reading.texts.iter().flatten() {
+            let detail = format!(
+                "{path}\t{} {} {}",
+                one_line(&text.path),
+                text.start,
+                text.end
+            );
+            if !paths.insert(&text.path) {
+                findings.push(("path_used_twice", detail.clone()));
+            }
+            if !whole.holds(&file.data, text.start, text.end) {
+                findings.push(("text_is_not_whole", detail.clone()));
+            }
+            let mut units = reading.units.iter();
+            if units.any(|unit| unit.start < text.end && text.start < unit.end) {
+                findings.push(("text_overlaps_an_article", detail));
+            }
+        }
         let code = match whole {
             Whole::Runs(_) => "unit_is_not_whole_siblings",
             Whole::Elements(_) => "unit_is_not_one_element",
@@ -1982,7 +2015,7 @@ impl Source {
         for unit in reading
             .units
             .iter()
-            .filter(|unit| !whole.holds(&file.data, unit))
+            .filter(|unit| !whole.holds(&file.data, unit.start, unit.end))
         {
             let own = one_line(&unit.path);
             let detail = format!("{path}\t{own} {} {}", unit.start, unit.end);
@@ -2189,6 +2222,9 @@ impl Source {
         answer.set("start", unit.start.into());
         answer.set("end", unit.end.into());
         answer.set("status", unit.status.name().into());
+        for (name, value) in unit.more.iter().filter(|(name, _)| DAYS.contains(&&**name)) {
+            answer.set(name, value.clone());
+        }
         // `check_reading` refused the file if one of these disagreed with the reader.
         let bounds = match self.readers.runs {
             true => "bounds of whole elements beside each other",
@@ -2226,6 +2262,7 @@ impl Source {
             let mut fields = vec!["outcome", "edition"];
             if text("outcome")? == "found" {
                 fields.extend(["text", "start", "end", "status"]);
+                fields.extend(DAYS.iter().filter(|name| case.get(name).is_some()));
                 let label = text("edition")?;
                 let mut held = self.held();
                 let file = held.find(|(w, edition, _)| w.id == work && edition.label == label);
@@ -2422,6 +2459,25 @@ impl Source {
         ]);
         if self.readers.runs {
             index.set("unit_shape", "sibling_elements".into());
+        }
+        if states_more(reading, held.data.len())? {
+            index.set("format", "checkablelaw.source-index/0.4-trial".into());
+            let texts: &[OtherText] = reading.texts.as_deref().unwrap_or_default();
+            let rows = texts.iter().map(|text| {
+                let mut row = text_json(text);
+                row.set("repealed", text.status.repealed().into());
+                row
+            });
+            index.set("texts", Value::Array(rows.collect()));
+            let read = reading.units.iter().map(|unit| (unit.start, unit.end));
+            let read: Vec<_> = read
+                .chain(texts.iter().map(|text| (text.start, text.end)))
+                .collect();
+            let whole = match self.parts(&held)? {
+                Some(parts) => no_other_words(&held.data, &read, parts),
+                None => false,
+            };
+            index.set("texts_complete", whole.into());
         }
         package.insert(path, Rc::new((index.page() + "\n").into_bytes()));
         Ok(())
@@ -2722,10 +2778,10 @@ enum Whole {
 }
 
 impl Whole {
-    fn holds(&self, data: &[u8], unit: &Unit) -> bool {
+    fn holds(&self, data: &[u8], start: usize, end: usize) -> bool {
         match self {
-            Whole::Elements(places) => places.contains(&(unit.start, unit.end)),
-            Whole::Runs(ends) => is_run(data, ends, unit.start, unit.end),
+            Whole::Elements(places) => places.contains(&(start, end)),
+            Whole::Runs(ends) => is_run(data, ends, start, end),
         }
     }
 }

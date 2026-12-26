@@ -253,7 +253,8 @@ An older core had `repealed`, with `true`, `false` or `null`. This core has `sta
 5. Do the same for the third value in each row of `outline.json`.
 6. A reader of your own returns `status` in place of `repealed`, in both readings.
 7. Run `build-package`, and give the package a new version in `facts.json`: its indexes and its pin change.
-8. Commit everything you changed in one commit, with `source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
+8. For the BWB, name each edition [as the BWB does](#the-name-of-an-edition-in-the-bwb), and leave `until` out of `shown` where it says `9999-12-31`. This core refuses both.
+9. Commit everything you changed in one commit, with `source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
 
 ### The edition a file names
 
@@ -435,7 +436,7 @@ The Engine is Checkable Law's program that installs Sources and answers lookups.
 core build-package <empty-folder>
 ```
 
-This writes the files, an index for each edition the reader can read, and `source.json`. The format is `checkablelaw.source-manifest/0.1`, with the index `checkablelaw.source-index/0.3-trial`. With `unit = sibling_elements` in `reader.conf`, the index also says `"unit_shape": "sibling_elements"`. An Engine that doesn't know this index refuses the package. Next to `status`, the index has a field `repealed`, which the core works out from it: `true` for `repealed`, `null` for `unknown` and `false` for the other two.
+This writes the files, an index for each edition the reader can read, and `source.json`. The format is `checkablelaw.source-manifest/0.1`, with the index `checkablelaw.source-index/0.3-trial`. With `unit = sibling_elements` in `reader.conf`, the index also says `"unit_shape": "sibling_elements"`. When your own reader states [more about each article](rust/README.md#days-references-and-other-texts), the index is `checkablelaw.source-index/0.4-trial`. An Engine that doesn't know this index refuses the package. Next to `status`, the index has a field `repealed`, which the core works out from it: `true` for `repealed`, `null` for `unknown` and `false` for the other two.
 
 The core reads every file once, checks it and packs those same bytes. A file that changes or appears while it runs doesn't get into the package. It only reads regular files. A link, a named pipe or anything else in `inputs/`, or in the place of `inputs/`, `facts.json`, `cases.json`, `outline.json` or `reader.conf`, is refused as `not_a_regular_file`. What the pin of `source.json` covers:
 

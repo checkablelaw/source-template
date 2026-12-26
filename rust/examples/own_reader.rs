@@ -51,6 +51,7 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
             start: element.start,
             end: element.end,
             status,
+            more: Vec::new(),
         };
         if units.iter().any(|other| other.path == unit.path) {
             return Err(refusal);
@@ -69,6 +70,7 @@ fn read(data: &[u8]) -> Result<Reading, Unreadable> {
             work: Some(work),
             edition: Some(edition),
             units,
+            texts: None,
         }),
     }
 }

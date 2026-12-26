@@ -207,6 +207,7 @@ impl Mapping {
                 start: element.start,
                 end: element.end,
                 status,
+                more: Vec::new(),
             });
         }
         match units.is_empty() {
@@ -215,6 +216,7 @@ impl Mapping {
                 work,
                 edition,
                 units,
+                texts: None,
             }),
         }
     }
