@@ -1,6 +1,6 @@
 [package]
 name = "checkable-source"
-version = "0.19.0-trial.1"
+version = "0.19.0-trial.2"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
