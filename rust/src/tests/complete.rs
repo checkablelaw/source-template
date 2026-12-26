@@ -80,16 +80,20 @@ fn law_in_an_attribute_an_instruction_or_a_comment_keeps_an_index_from_being_com
             "title in act section article item, item in article item, paras in article, section in act,",
         );
     let table = Value::parse(include_bytes!("hidden_law_cases.json")).unwrap();
+    let act = table.get("act").and_then(Value::text);
+    assert_eq!(act, Some(&*Tide::default().law));
     let mut wrong = Vec::new();
     for case in table.get("cases").and_then(Value::array).unwrap() {
         let text = |key| case.get(key).and_then(Value::text);
         let leak = |text: &str| &*Box::leak(text.to_string().into_boxed_str());
+        let plain = Tide::with(text("add").unwrap());
         let tide = Tide {
+            law: format!("{}{}", text("before").unwrap_or_default(), plain.law),
             conf: conf.clone(),
             absent: (leak(text("article").unwrap()), text("paragraph").map(leak)),
-            ..Tide::with(text("add").unwrap())
+            ..plain
         };
-        let built = build(tide, None, &[]);
+        let built = build(tide, text("text"), &[]);
         let name = text("name").unwrap();
         let wanted = case.get("complete").and_then(Value::bool);
         if complete(&built) != wanted || Some(&*built.outcome) != text("outcome") {

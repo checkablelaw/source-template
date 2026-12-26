@@ -1,5 +1,6 @@
 {
-  "about": "Each `add` goes at the end of an invented act with articles 1 and 2. `complete` is what the index says and `outcome` what a lookup of the article or paragraph gives. Before source-core 0.18.0-trial.10, the first ten gave absent_in_edition",
+  "about": "`add` goes into `act`, right before its closing tag, and `before` in front of it. `text` is a text that the reader states next to the articles. An article is an <article> in act and a paragraph a <para> in article, item or paras, with their labels in `number`. The second reading calls title no_law. Article numbers look like 9a. `complete` is what the index says and `outcome` what a lookup of the article or paragraph gives. Before source-core 0.18.0-trial.10, the first ten gave absent_in_edition, and the three after them did until 0.19.0-trial.1",
+  "act": "<act id='TIDE' edition='A'><title>Tides</title>\n<article number='1' status='valid'><para number='1'>Dry.</para><para number='2'>Wet.</para></article>\n<article number='2' status='gone'><p>An <i>old</i> tide.</p></article></act>",
   "cases": [
     {
       "name": "a paragraph in an attribute, around another paragraph",
@@ -82,6 +83,30 @@
       "outcome": "not_indexed"
     },
     {
+      "name": "a paragraph that is an image in a style",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item style='background:url(p2.png)'><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "a paragraph with its text in a style",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item style='content:\"2. Gone.\"'><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
+      "name": "a second attribute with the text, behind an id",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><item id='p' text='Gone.'><para number='3'>Low.</para></item></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": false,
+      "outcome": "not_indexed"
+    },
+    {
       "name": "paragraphs in an element without attributes",
       "add": "<article number='3' status='valid'><paras><para number='1'>Ebb.</para></paras></article>",
       "article": "3",
@@ -116,6 +141,40 @@
     {
       "name": "an empty comment",
       "add": "<article number='3' status='valid'><para number='1'>Ebb.</para><!-- --></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "names with capitals or a prefix, and a namespace",
+      "add": "<article number='3' status='valid'><paras eId='a' wId='b' GUID='c' x:ID='d' xmlns:x='u'><para number='1'>Ebb.</para></paras></article>",
+      "article": "3",
+      "paragraph": "2",
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an instruction in an article without paragraphs",
+      "add": "<article number='3' status='valid'>Ebb<?page 4?> and flow.</article>",
+      "article": "7",
+      "paragraph": null,
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an instruction in a text that the reader states",
+      "add": "<annex>Low<?page 4?> water.</annex>",
+      "text": "<annex>Low<?page 4?> water.</annex>",
+      "article": "7",
+      "paragraph": null,
+      "complete": true,
+      "outcome": "absent_in_edition"
+    },
+    {
+      "name": "an XML declaration",
+      "before": "<?xml version='1.0' encoding='UTF-8'?>\n",
+      "add": "<article number='3' status='valid'><para number='1'>Ebb.</para></article>",
       "article": "3",
       "paragraph": "2",
       "complete": true,

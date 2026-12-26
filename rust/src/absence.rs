@@ -4,6 +4,7 @@ use crate::conf::looks_like;
 use crate::digest::sha256;
 use crate::inputs::Bytes;
 use crate::json::Value;
+use crate::law_format::{attributes, parted};
 use crate::scan::{Part, elements, markup_at, name_in};
 use crate::source::{
     Absent, Finding, Mention, Spot, json_line, labels_json, named_spots, one_line,
@@ -519,30 +520,22 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
     None
 }
 
-/// Whether the tag at `start` has only attributes that name or style an element or say its language.
-/// Any other can hold the text of a paragraph, or the address of an image with it.
+/// Whether the tag at `start` has only attributes that name an element or say its language. Any
+/// other can hold the text of a paragraph, or the address of an image with it.
 fn only_names_itself(data: &[u8], start: usize) -> bool {
-    const NAMES: [&[u8]; 7] = [b"id", b"eid", b"wid", b"guid", b"class", b"style", b"lang"];
+    const NAMES: [&[u8]; 6] = [b"id", b"eid", b"wid", b"guid", b"class", b"lang"];
     let Some(Some((_, end))) = markup_at(data, start) else {
         return false;
     };
-    let tag = &data[start..end - 1];
-    let mut rest = tag[1 + name_in(&data[start..end]).len()..].trim_ascii_start();
-    while let Some(equals) = rest.iter().position(|b| *b == b'=') {
-        let name = rest[..equals].trim_ascii_end();
-        let own = name.rsplit(|b| *b == b':').next().unwrap_or(name);
-        let space = name == b"xmlns" || name.starts_with(b"xmlns:");
-        if !space && !NAMES.iter().any(|known| own.eq_ignore_ascii_case(known)) {
-            return false;
-        }
-        let value = rest[equals + 1..].trim_ascii_start();
-        let quote = value.first();
-        let Some(length) = value.iter().skip(1).position(|b| Some(b) == quote) else {
-            return false;
-        };
-        rest = value[length + 2..].trim_ascii_start();
-    }
-    true
+    let tag = &data[start..end];
+    let stated = attributes(&tag[1 + name_in(tag).len()..tag.len() - 1]);
+    stated.is_some_and(|stated| {
+        stated.iter().all(|(name, _)| {
+            let (space, own) = parted(name);
+            let known = NAMES.iter().any(|known| own.eq_ignore_ascii_case(known));
+            known || space == b"xmlns" || *name == b"xmlns"
+        })
+    })
 }
 
 /// Whether a complete index without this label shows that it's absent. The label has to be written

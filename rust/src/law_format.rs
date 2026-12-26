@@ -237,7 +237,7 @@ fn is_name(name: &[u8]) -> bool {
 }
 
 /// The prefix of an element's name, and the rest.
-fn parted(name: &[u8]) -> (&[u8], &[u8]) {
+pub fn parted(name: &[u8]) -> (&[u8], &[u8]) {
     match name.iter().position(|b| *b == b':') {
         Some(colon) => (&name[..colon], &name[colon + 1..]),
         None => (b"", name),
@@ -251,7 +251,7 @@ fn is_page(local: &[u8]) -> bool {
 
 /// The name and the raw value of each attribute, from the bytes between a tag's name and its end, or
 /// `None` when XML doesn't allow them. A lenient reader can find other ones there.
-fn attributes(mut rest: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+pub fn attributes(mut rest: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     let mut found = Vec::new();
     let mut names = HashSet::new();
     loop {
