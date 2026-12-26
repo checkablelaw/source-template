@@ -125,7 +125,7 @@ Next to `units`, `texts` lists the texts outside the articles, such as a preambl
 {"kind": "preamble", "path": "/Preamble", "start": 120, "end": 380, "status": "current", "effective_from": "2024-01-01", "retroactive_amendments": []}
 ```
 
-The index then says `texts_complete`: `true` only when the second reading leaves no words outside the articles, these texts and the parts with `no_law`. The index never says that the list of articles is complete. To let a lookup answer that an article is absent, state it in `outline.json`.
+The index then says `texts_complete`: `true` only when the second reading leaves no words outside the articles, these texts and the parts with `no_law`. Words in an attribute don't count, so state a text that has them there. That says nothing about the articles: [when an index is complete](#when-an-index-is-complete) has other rules.
 
 No second reading confirms these fields. `check-inputs` prints `only your reader states this` with the counts, so compare those with the file. A `found` case can give `effective_from` and `retroactive_amendments` too, and `build-package` then compares them.
 
@@ -175,7 +175,7 @@ It prints one of these two answers:
 
 Write the reason on one line, without the publisher's text. Any other answer stops the command, and so does a program that fails or can't start.
 
-`accepted` switches none of the core's checks off. It also proves nothing about your rights or about who published a file, because you wrote the program. A Source without a check of its own gets the line `no check of its own` from `check-inputs` and `build-package`.
+`accepted` switches none of the core's checks off. It also proves nothing about your rights or about who published a file, because you wrote the program. `check-inputs` and `build-package` then print `own check, not reviewed`, with the command. A Source without a check of its own gets the line `no check of its own`.
 
 ## What a second reading does and doesn't show
 
@@ -208,7 +208,7 @@ A case only settles it when you wrote it from the publisher's file. One that you
 
 ## When an absence counts
 
-`absent_in_edition` needs an entry in `outline.json`, a second reading, and no place left where the article or paragraph could be. Otherwise the answer is `not_indexed`, in `lookup` and in the package, and `check-inputs` names the places.
+`absent_in_edition` needs a [complete index](#when-an-index-is-complete), or an entry in `outline.json`, a second reading, and no place left where the article or paragraph could be. Otherwise the answer is `not_indexed`, in `lookup` and in the package, and `check-inputs` names the places.
 
 A label counts as one article or paragraph when it's one number with its letters: `8`, `8.`, `(8)`, `8a`, `8 A`, `8 bis`, and for a paragraph also `1.2`, `1(a)`, `2°` and `§ 2`. These stay open:
 
@@ -247,6 +247,20 @@ No check knows whether a reason in a mention is true, or whether a part you call
 
 In a large law, `absence not proven` can name thousands of places in one line.
 
+### When an index is complete
+
+An index says `complete: true` when it lists every article and paragraph of the edition. The Engine then answers `absent_in_edition` for any other one, without an entry in `outline.json`. You can't set it: the core works it out for each edition, and only for an index with the [days, headings and texts](#days-references-and-other-texts) that your own reader states. In doubt it's `false`. All of these have to hold:
+
+- Both readings found the same articles and paragraphs, and two different commands made them.
+- Every other piece of the file is a text your reader states, or a part that the second reading calls `no_law`. No recorded file is outside every edition.
+- Each label stands for one article or paragraph, and none is there twice.
+- No other element has the name that an article or paragraph has in this file. When both readings skip an article, or call it `no_law`, its name still shows it.
+- There is a paragraph somewhere, and no article has words of its own, before or after its paragraphs, that start with a number. Those can be a paragraph under another name.
+
+`check-inputs` prints `complete` or `not complete` for each edition, with the first reason and its place. An amendment that quotes an article in the publisher's own notes also keeps an edition from being complete. State what's absent in `outline.json` then.
+
+The core can't see everything. It misses an article under a name that no article or paragraph has, when both readings call it `no_law`. It also can't see that two commands run the same code. A heading that only mentions an article doesn't count against an index, and neither does a text outside the articles, such as an annex with numbers of its own. The Engine tells readers about those texts in `unserved_texts`.
+
 ## Limits
 
 - `reader.conf` can't work out a number, for instance `71b` from `071B`. That needs a reader in code.
@@ -258,12 +272,12 @@ In a large law, `absence not proven` can name thousands of places in one line.
 - When you misread what a mark means, both readings are wrong in the same way. Add a case for every mark the publisher uses, in every edition that has it.
 - A wrong name in `second.no_law` that does occur in a file isn't refused. With `title annex`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
-- In the BWB register, `status` can't be `unknown`, because the BWB marks each article. [When a BWB text has no status](../README.md#when-a-bwb-text-has-no-status) says what to do then.
-- `reader.conf` only describes articles and paragraphs. The index has the texts outside them, references and headings when your own reader states them, and it never calls itself complete.
+- In the BWB register, `status` of an article or paragraph can't be `unknown`, because the BWB marks each article. [When a BWB text has no status](../README.md#when-a-bwb-text-has-no-status) says what to do then.
+- `reader.conf` only describes articles and paragraphs. The index has the texts outside them, references and headings when your own reader states them. Only [an index with those](#when-an-index-is-complete) can call itself complete.
 - An edition is one file. A publisher that spreads an edition over more files leaves the others in no edition, and each absence then needs a mention of them.
 - Two editions in force and shown on the same days are refused. [Editions without an end date](../README.md#editions-without-an-end-date) says what to do with a publisher such as CELLAR.
 - In a large law, stating an absence can take hundreds of mentions, because each piece of text in an article without paragraphs is a place to read. The answer then stays `not_indexed`.
-- A reader's program runs with your rights. Only run one you trust. To shut it in, set `CHECKABLE_RUN_WITH` to the path of a program of yours: the core then starts that one, with the whole command as its arguments.
+- A reader's program runs with your rights. Only run one you trust. To shut it in, set `CHECKABLE_RUN_WITH` to the full path of a program of yours: the core then starts that one, with the whole command as its arguments. The maker of the Source chose those arguments, so don't let your program read them as its own options.
 
 ## Test the core
 

@@ -29,7 +29,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
-   no check of its own	only facts.json says which language the files are in, when the list was made and what an edition without an end means. Compare those with the publisher
+   no check of its own	only facts.json says which language the files are in, when the list was made, when each edition was shown and what an edition without an end means. Compare those with the publisher
    edition not read	EX-LANTERN 2023-01-01	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	not_examplia_xml at byte 0	no article in this whole edition can be found or cited
    status	EX-LANTERN 2024-01-01	5 current; 0 not_yet_in_force; 0 repealed; 0 unknown
    status	EX-LANTERN 2025-01-01	7 current; 2 not_yet_in_force: 4, 4(1); 1 repealed: 2(2); 0 unknown
@@ -74,7 +74,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 | Outcome | Meaning | Try `lookup EX-LANTERN` with |
 | --- | --- | --- |
 | `found` | The edition has the article | `2 2024-05-01` |
-| `absent_in_edition` | The article isn't in the edition: you wrote that down in `outline.json`, and two readings of the file agree | `3 2024-05-01` |
+| `absent_in_edition` | The article isn't in the edition: two readings of the file agree, and you wrote it down in `outline.json` or the index is [complete](rust/README.md#when-an-index-is-complete) | `3 2024-05-01` |
 | `not_indexed` | The reader found no such article, but its absence isn't proven, so it may still be there | `9 2024-05-01` |
 | `edition_not_held` | The edition is known, but its file isn't here | `3 2022-05-01` |
 | `unsupported_format` | The file is here, and the reader can't read it | `1 2023-05-01` |
@@ -93,7 +93,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
    - `package.name` is lowercase letters, digits and single hyphens, such as `example-law`. Leave out `source-` and the jurisdiction: the Registry makes `nl-example-law` of `nl` and `example-law`. The name of your repository is free.
    - `package.version` looks like `0.1.0` or `0.2.0-beta.1`.
    - `rights` needs `retain`, `redistribute` and `attribution`, each `permitted`, `forbidden` or `unknown`. Write `unknown` until you know. These are limits on keeping the files, passing them on and naming the publisher, so no command here stops on `forbidden` or `unknown`. The Registry only keeps files with `retain` as `permitted`.
-   - `rights.evidence` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` and go on. The licence of the code in this repository says nothing about those files.
+   - `rights.evidence` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` for a law, and go on. The licence of the code in this repository says nothing about those files.
 4. Rewrite `inputs/PROVENANCE.md` for your files, and [show in it which words are the law](#show-which-words-are-the-law). Rewrite `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `edition not read` for a file your reader should read, the same line gives the reason and the byte. `unsupported_structure` is often an element that `other` doesn't list.
 6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
@@ -129,7 +129,7 @@ The first number is how often the text occurs. When it isn't 1, the command give
 "absent": [{"article": "3", "paragraph": null}, {"article": "2", "paragraph": "2"}]
 ```
 
-Read the whole file yourself before you add one, annexes included. An entry covers one question: article 3 as a whole says nothing about article 3(1). `check-inputs` refuses an entry that either reading did find. A package never claims to be complete, and a missing article or paragraph you don't list gives `not_indexed`.
+Read the whole file yourself before you add one, annexes included. An entry covers one question: article 3 as a whole says nothing about article 3(1). `check-inputs` refuses an entry that either reading did find. A missing article or paragraph you don't list gives `not_indexed`, unless the index is [complete](rust/README.md#when-an-index-is-complete).
 
 An entry only counts when nothing is left where the article could still be. Otherwise the answer stays `not_indexed`, and `check-inputs` prints `absence not proven` with the places to read:
 
@@ -262,7 +262,7 @@ When a file states its own law and edition, the reader returns them, and `check-
 
 #### The name of an edition in the BWB
 
-The BWB names an edition by its first day and a number, such as `2025-01-01_0`. For this register the Engine makes the address in a citation from that name. With `2025-01-01` alone, the publisher sends a reader on to another edition, which can say something else. So `check-inputs` compares the address with the file in the publisher's list and with the `url` you downloaded from, and refuses a difference as `cited_address_differs`.
+The BWB names an edition by its first day and a number, such as `2025-01-01_0`. For this register the Engine makes the address in a citation from that name. With `2025-01-01` alone, the publisher sends a reader on to another edition, which can say something else. So `check-inputs` compares the address with the file in the publisher's list and with the `url` you downloaded from, and refuses a difference as `cited_address_differs`. That `url` has to be the whole address in the register, with `http` or `https`. A mirror or a missing `url` is refused too. The core can't see whether you wrote down the address you really used.
 
 Take the name from the list with `list.edition = @label` in `reader.conf`, and use the same name in `facts.json` and `cases.json`. Leave the line `edition` out: the file itself states only the day. This applies to `"jurisdiction": "nl"` with `"register": "BWB"`. In every other register an edition is called what its own publisher calls it, which can be a day.
 
@@ -272,7 +272,7 @@ A publisher can replace an edition by another one for the same days, for instanc
 
 The days in `shown` and `--as-known-on` are days in Amsterdam, because the Engine counts them there. When your publisher is in another time zone, work out the day in Amsterdam from the time it states. Then write `"shown_in": "Europe/Amsterdam"` next to `generated_at`. Without it, `check-inputs` refuses a list from another zone as `shown_clock_not_stated` when an edition within your coverage was replaced or withdrawn. A time in UTC counts as another zone too. `check-inputs` can't check the conversion, so it prints `shown days rest on your conversion`. It also can't see that a country shares Amsterdam's offset for part of the year only, so convert those days yourself.
 
-Leave `until` out of `shown` while the publisher still shows the edition. Some publishers write `9999-12-31` then, and the core refuses that day here: the Engine would tell readers that the edition was replaced.
+Leave `until` out of `shown` while the publisher still shows the edition. Some publishers write a day far ahead then, such as `9999-12-31`. The core refuses every `until` after the day the list was made: the Engine would tell readers that the edition was replaced.
 
 | Outcome | Meaning |
 | --- | --- |

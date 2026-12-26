@@ -4,7 +4,7 @@
 
 use crate::date::is_day;
 use crate::json::Value;
-use crate::source::{json_line, one_line};
+use crate::source::one_line;
 use crate::{OtherText, Reading};
 use std::collections::HashSet;
 
@@ -53,20 +53,25 @@ fn check(more: &[(String, Value)], known: &[&str], size: usize) -> Result<(), St
                 one_line(name)
             ));
         }
-        let fits = match name.as_str() {
-            "effective_from" => day(value) || value.text() == Some(NOT_STATED),
-            "retroactive_amendments" => {
-                value.text() == Some(NOT_STATED) || every(value, |own| amendment(own, size))
+        // Without the value itself, because a heading is the publisher's text.
+        let every = |fits: &dyn Fn(&Value) -> bool| match value.array() {
+            None => Some("it isn't a list".to_string()),
+            Some(items) => {
+                let wrong = (1..).zip(items).find(|(_, item)| !fits(item));
+                wrong.map(|(at, _)| format!("number {at} hasn't the right shape"))
             }
-            "headings" => every(value, heading),
-            _ => every(value, reference),
         };
-        if !fits {
-            let mut shown = json_line(value);
-            if shown.chars().count() > 200 {
-                shown = shown.chars().take(200).collect::<String>() + "...";
-            }
-            return Err(format!("{name} can't be {shown}"));
+        let not_stated = value.text() == Some(NOT_STATED);
+        let wrong = match name.as_str() {
+            _ if DAYS.contains(&name.as_str()) && not_stated => None,
+            "effective_from" if day(value) => None,
+            "effective_from" => Some("it isn't a day written as YYYY-MM-DD".into()),
+            "retroactive_amendments" => every(&|own| amendment(own, size)),
+            "headings" => every(&heading),
+            _ => every(&reference),
+        };
+        if let Some(why) = wrong {
+            return Err(format!("{name} can't be used: {why}"));
         }
     }
     match DAYS

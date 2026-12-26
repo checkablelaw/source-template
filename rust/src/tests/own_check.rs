@@ -152,7 +152,9 @@ fn a_source_without_its_own_check_is_named() {
     for ask in ["check-inputs", "build-package"] {
         let without = checked(ask, None, |_| {}).0.unwrap();
         assert!(without.contains(line), "{without}");
+        assert!(!without.contains("not reviewed"), "{without}");
         let with = checked(ask, Some(ACCEPT), |_| {}).0.unwrap();
         assert!(!with.contains(line), "{with}");
+        assert!(with.contains("own check, not reviewed\t'sh "), "{with}");
     }
 }

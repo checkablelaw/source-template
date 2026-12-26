@@ -4,7 +4,7 @@ use crate::conf::looks_like;
 use crate::digest::sha256;
 use crate::inputs::Bytes;
 use crate::json::Value;
-use crate::scan::{Part, elements};
+use crate::scan::{Part, elements, markup_at, name_in};
 use crate::source::{
     Absent, Finding, Mention, Spot, json_line, labels_json, named_spots, one_line,
 };
@@ -246,13 +246,13 @@ fn uncovered(data: &[u8], start: usize, end: usize, spans: &[Place]) -> Vec<Plac
     pieces
 }
 
-/// Whether the second reading leaves no words outside these units and texts, so the list of texts
-/// misses none.
-pub fn no_other_words(data: &[u8], read: &[Place], parts: &[Part]) -> bool {
+/// The words that the second reading leaves outside these units and texts. Without any, the list of
+/// texts misses none.
+pub fn other_words(data: &[u8], read: &[Place], parts: &[Part]) -> Vec<Place> {
     let beside = parts.iter().filter(|part| part.no_law);
     let covered = beside.map(|part| (part.start, part.end));
     let covered: Vec<Place> = covered.chain(read.iter().copied()).collect();
-    uncovered(data, 0, data.len(), &covered).is_empty()
+    uncovered(data, 0, data.len(), &covered)
 }
 
 /// What no part covers. A part that holds other parts is only covered by those, so nothing in it
@@ -276,6 +276,137 @@ fn unaccounted(data: &[u8], parts: &[Part]) -> BTreeSet<Place> {
     let open = open.filter(|(at, (_, inner))| !inner.is_empty() || *at == 0);
     open.flat_map(|(_, ((start, end), inner))| uncovered(data, *start, *end, inner))
         .collect()
+}
+
+/// Why the list of articles and paragraphs can't be called complete. `None` when both readings agree
+/// on every one, account for the whole file, and nothing in it looks like one they both missed.
+pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
+    let Evidence {
+        data,
+        units,
+        shapes,
+        loose,
+        ..
+    } = *evidence;
+    let Some(parts) = evidence.parts else {
+        return Some("there is no second reading of this file".into());
+    };
+    let named = |unit: &Unit| {
+        let own = unit.paragraph.as_deref();
+        one_line(&format!(
+            "{}{}",
+            unit.article,
+            own.map(|own| format!("({own})")).unwrap_or_default()
+        ))
+    };
+    if let [(path, _), ..] = loose {
+        let path = one_line(path);
+        return Some(format!(
+            "{path} belongs to no edition, and any article could be in it"
+        ));
+    }
+    let places: BTreeSet<Place> = units.iter().map(|unit| (unit.start, unit.end)).collect();
+    let known = |part: &Part, unit: &Unit| {
+        (unit.start, unit.end) == (part.start, part.end)
+            && part.article.as_ref() == Some(&unit.article)
+            && part.paragraph == unit.paragraph
+    };
+    let at: HashMap<Place, Vec<&Unit>> = units.iter().fold(HashMap::new(), |mut at, unit| {
+        at.entry((unit.start, unit.end))
+            .or_insert_with(Vec::new)
+            .push(unit);
+        at
+    });
+    let missed = |part: &&Part| {
+        let own = at.get(&(part.start, part.end)).into_iter().flatten();
+        part.article.is_some() && !own.into_iter().any(|unit| known(part, unit))
+    };
+    if let Some(part) = parts.iter().find(missed) {
+        return Some(format!(
+            "only the second reading has the one at bytes {} to {}",
+            part.start, part.end
+        ));
+    }
+    let read: Vec<Place> = places.iter().chain(texts).copied().collect();
+    if let [(start, end), ..] = other_words(data, &read, parts)[..] {
+        return Some(format!(
+            "bytes {start} to {end} are outside the articles and the texts your reader states"
+        ));
+    }
+    if !units.iter().any(|unit| unit.paragraph.is_some()) {
+        return Some(
+            "neither reading found a paragraph, so nothing shows that there is none".into(),
+        );
+    }
+    // One label can stand for more than one, as in 5-9, and one that lost its raised number for
+    // another.
+    let vague = |unit: &&Unit| {
+        !is_article(&unit.article, shapes)
+            || unit
+                .paragraph
+                .as_deref()
+                .is_some_and(|own| single(own).is_none())
+    };
+    if let Some(unit) = units.iter().find(vague) {
+        return Some(format!("{} can stand for more than one", named(unit)));
+    }
+    if let Some(unit) = after_raised(data, units).first() {
+        let own = named(unit);
+        return Some(format!("the text before {own} has a raised number"));
+    }
+    let mut labels = HashSet::new();
+    let label = |unit: &Unit| {
+        (
+            spelled(&unit.article),
+            unit.paragraph.as_deref().map(spelled),
+        )
+    };
+    if let Some(unit) = units.iter().find(|unit| !labels.insert(label(unit))) {
+        return Some(format!("{} is there twice", named(unit)));
+    }
+    let whole = units.iter().filter(|unit| unit.paragraph.is_none());
+    let articles: HashSet<_> = whole.map(|unit| &unit.article).collect();
+    if let Some(unit) = units.iter().find(|unit| !articles.contains(&unit.article)) {
+        return Some(format!("{} has no article around it", named(unit)));
+    }
+    // What both readings pass over in the same way still has the name of an article or paragraph.
+    let name = |start: usize| {
+        let tag = markup_at(data, start).flatten();
+        tag.map(|(start, end)| name_in(&data[start..end]))
+    };
+    let names: HashSet<_> = places.iter().map(|place| name(place.0)).collect();
+    let starts: BTreeSet<usize> = places.iter().map(|place| place.0).collect();
+    let other = elements(data).unwrap_or_default().into_iter();
+    let other = other.filter(|(start, _)| !starts.contains(start) && names.contains(&name(*start)));
+    if let Some((start, end)) = other.min() {
+        return Some(format!(
+            "bytes {start} to {end} have the name of an article or paragraph, and neither reading has it"
+        ));
+    }
+    // A paragraph under another name is a text in its article, before or after the paragraphs, that
+    // starts with a number. A number further on is one of a list.
+    let beside = parts.iter().filter(|part| part.no_law);
+    let beside: Vec<Place> = beside.map(|part| (part.start, part.end)).collect();
+    let inner = units.iter().filter(|unit| unit.paragraph.is_some());
+    let inner: Vec<Place> = inner.map(|unit| (unit.start, unit.end)).collect();
+    let words = |&(start, end): &Place| {
+        let words = untagged(&String::from_utf8_lossy(&data[start..end]), None);
+        let words = referred(&words);
+        let words = words.trim_start_matches(|c: char| !c.is_alphanumeric());
+        words.chars().next()
+    };
+    for article in units.iter().filter(|unit| unit.paragraph.is_none()) {
+        for (start, end) in uncovered(data, article.start, article.end, &inner) {
+            let first = uncovered(data, start, end, &beside);
+            if first.iter().find_map(words).is_some_and(char::is_numeric) {
+                return Some(format!(
+                    "the words of {} at bytes {start} to {end} start with a number, as a paragraph does",
+                    named(article)
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// The text with references such as `&#160;` and `&#x2013;` as the character they stand for.

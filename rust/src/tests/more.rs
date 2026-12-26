@@ -80,7 +80,7 @@ fn what_a_reader_states_is_in_the_index_as_it_was_stated() {
         "repealed",
     ];
     assert_eq!((texts.len(), names), (1, known.to_vec()));
-    assert_eq!((&*is("complete"), &*is("absent")), ("false", "[]"));
+    assert_eq!((&*is("complete"), &*is("absent")), ("true", "[]"));
 }
 
 /// The annex holds words, and the second reading doesn't pass over it.
@@ -125,10 +125,13 @@ fn a_field_that_would_mislead_or_that_the_engine_refuses_stops_the_build() {
             r#"{"effective_from": null}"#.into(),
             "retroactive_amendments is missing",
         ),
-        (DAYS.replace("01-01", "02-30"), "effective_from can't be"),
+        (
+            DAYS.replace("01-01", "02-30"),
+            "effective_from can't be used: it isn't a day",
+        ),
         (
             DAYS.replace("2024-01-01", "soon"),
-            "effective_from can't be",
+            "effective_from can't be used: it isn't a day",
         ),
         (
             DAYS.replace("[]", "null"),
@@ -150,13 +153,14 @@ fn a_field_that_would_mislead_or_that_the_engine_refuses_stops_the_build() {
             "references can't be",
         ),
         (
-            and(r#""headings": [{"kind": "part"}]"#),
-            "headings can't be",
+            and(r#""headings": [{"kind": "Seals sleep here."}]"#),
+            "headings can't be used: number 1",
         ),
     ] {
         let built = build("", &more, false);
         assert!(built.index.is_none(), "{more}");
         assert!(built.problem.contains(says), "{more}: {}", built.problem);
+        assert!(!built.problem.contains("Seals"), "{}", built.problem);
     }
 }
 
@@ -271,4 +275,60 @@ fn a_case_can_state_the_days() {
     let problem = said("2023-01-01").unwrap_err();
     let wanted = "effective_from: '2024-01-01', not '2023-01-01'";
     assert!(problem.contains(wanted), "{problem}");
+}
+
+/// The Engine refuses a package in which a text is milder than what is around it.
+#[test]
+fn a_text_is_never_milder_than_what_is_around_it() {
+    let inner = "<p>Seals sleep here.</p>";
+    let annex = format!("<annex>{inner}</annex>");
+    let tide = |status: Status, path: &'static str, own: Status| {
+        let tide = Tide::with(&annex);
+        let outer = tide.law.find(&annex).unwrap();
+        let start = tide.law.find(inner).unwrap();
+        let text = move |path: &str, start: usize, length: usize, status| OtherText {
+            kind: None,
+            path: path.into(),
+            start,
+            end: start + length,
+            status,
+            more: members(DAYS),
+        };
+        let (length, whole) = (inner.len(), annex.len());
+        let change: Change = Box::new(move |reading| {
+            for unit in &mut reading.units {
+                unit.more = members(DAYS);
+            }
+            let repealed = reading.units.iter().find(|unit| unit.article == "2");
+            let path = path.replace("{2}", &repealed.unwrap().path);
+            reading.texts = Some(vec![
+                text("/Annex", outer, whole, status),
+                text(&path, start, length, own),
+            ]);
+        });
+        tide.build_with(Some(change)).problem
+    };
+    use Status::{Current, NotYetInForce, Repealed, Unknown};
+    for (around, own, fits) in [
+        (Repealed, Repealed, true),
+        (Repealed, Current, false),
+        (Repealed, NotYetInForce, false),
+        (NotYetInForce, Repealed, true),
+        (NotYetInForce, Unknown, false),
+        (Unknown, Current, true),
+        (Current, Repealed, true),
+    ] {
+        let problem = tide(around, "/Annex/Part", own);
+        assert_eq!(problem.is_empty(), fits, "{around:?} {own:?}: {problem}");
+        assert!(
+            fits || problem.starts_with("status_milder_than_around_it\t"),
+            "{problem}"
+        );
+    }
+    // Article 2 is repealed, and this path says that the part is in it.
+    let problem = tide(Current, "{2}/Part", Current);
+    assert!(
+        problem.starts_with("status_milder_than_around_it\t"),
+        "{problem}"
+    );
 }

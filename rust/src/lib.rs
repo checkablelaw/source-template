@@ -198,6 +198,10 @@ pub struct Readers {
     /// Who makes the second reading, for whoever has to judge how independent it is.
     pub second: String,
     runs: bool,
+    /// Whether the same command reads an edition both times.
+    one_program: bool,
+    /// The command of the Source's own check, whose word nobody else has checked.
+    own_check: Option<String>,
     /// The names in `second.no_law` that no file read so far has. `None` for a second reading that
     /// something else makes.
     unmet: Rc<RefCell<Option<Vec<String>>>>,
@@ -229,6 +233,7 @@ impl Readers {
         let [edition, list, parts, digests, inputs] = settings
             .programs
             .map(|command| command.filter(|_| programs));
+        let own_check = inputs.as_ref().map(|command| command.join(" "));
         let unmet = Rc::new(RefCell::new(None));
         let still_unmet = unmet.clone();
         let without_status = Rc::new(RefCell::new(None));
@@ -253,6 +258,8 @@ impl Readers {
             unmet,
             without_status,
             runs: settings.runs,
+            one_program: edition.is_some() && edition == parts,
+            own_check,
             second: match &parts {
                 Some(command) => format!("'{}'", command.join(" ")),
                 None => "the core's own tag scan".into(),

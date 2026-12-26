@@ -65,7 +65,8 @@ fn the_program_around_gets_the_whole_command_and_the_files_stay_as_they_are() {
 
     // Without the program around it, nothing of the maker's may run.
     fs::remove_file(root.join("seen")).unwrap();
-    for around in [root.join("refuses").to_str().unwrap(), "/nowhere", ""] {
+    let refuses = root.join("refuses");
+    for around in [refuses.to_str().unwrap(), "/nowhere", "", "./around"] {
         assert!(!run(around).status.success(), "{around}");
         assert!(!root.join("seen").exists(), "{around}");
     }

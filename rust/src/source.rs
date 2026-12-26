@@ -1,7 +1,7 @@
 //! The rules: what the records may say, what a lookup answers and what goes into a package.
 
 use crate::absence::{
-    Evidence, after_raised, compare, no_other_words, ordered, silent_words, unproven,
+    Evidence, after_raised, compare, incomplete, ordered, other_words, silent_words, unproven,
 };
 use crate::answer::{text_json, unit_json, unreadable_json};
 use crate::date::{
@@ -688,12 +688,6 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
             ));
         }
     };
-    if shown.as_ref().and_then(|days| days.until.as_deref()) == Some(LAST_DAY) {
-        return Err(format!(
-            "{place}: leave 'until' out of 'shown' of {name}. {LAST_DAY} means that the publisher still shows it, and \
-             with that day the Engine tells readers that the edition was replaced"
-        ));
-    }
     if stated.get("in_force").is_none() {
         return Err(format!(
             "{place}: {name} lacks 'in_force', the days it was in force. A text without such days isn't a law here: \
@@ -783,6 +777,20 @@ fn load_work(stated: &Value) -> Result<Work, String> {
         }
         editions.push(edition);
     }
+    let generated_at = time(manifest, "generated_at", &place)?;
+    let stamp = need_text(manifest, "generated_at", &place)?;
+    let last = amsterdam_day(generated_at).max(stamp[..10].to_string());
+    let shown = |edition: &&Edition| edition.shown.as_ref()?.until.clone();
+    if let Some(edition) = editions
+        .iter()
+        .find(|own| shown(own).is_some_and(|day| day > last))
+    {
+        return Err(format!(
+            "{place}: leave 'until' out of 'shown' of {}. That day comes after the list, so the publisher still showed \
+             it, and the Engine would tell readers that the edition was replaced",
+            one_line(&edition.label)
+        ));
+    }
     let basis = manifest.get("generated_at_basis").and_then(Value::text);
     if basis == Some("http_date") && editions.iter().any(|edition| edition.shown.is_some()) {
         return Err(format!(
@@ -813,8 +821,8 @@ fn load_work(stated: &Value) -> Result<Work, String> {
                  in it, and nothing else in braces"
             ))?),
         },
-        generated_at: time(manifest, "generated_at", &place)?,
-        stamp: need_text(manifest, "generated_at", &place)?,
+        generated_at,
+        stamp,
         shown_converted: match manifest.get("shown_in") {
             None => false,
             Some(zone) if zone.text() == Some("Europe/Amsterdam") => true,
@@ -1903,13 +1911,17 @@ impl Source {
     /// current, or why the edition can't be read.
     pub fn statuses(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
-        if self.readers.inputs.is_none() {
-            lines.push(
-                "no check of its own\tonly facts.json says which language the files are in, when the list was \
-                 made and what an edition without an end means. Compare those with the publisher"
-                    .into(),
-            );
-        }
+        lines.push(match &self.readers.own_check {
+            None => "no check of its own\tonly facts.json says which language the files are in, when the list was \
+                     made, when each edition was shown and what an edition without an end means. Compare those with \
+                     the publisher"
+                .into(),
+            Some(command) => format!(
+                "own check, not reviewed\t'{}' accepted the files. Whoever wrote it has to be right, so compare \
+                 facts.json with the publisher too",
+                one_line(command)
+            ),
+        });
         for (work, edition, file) in self.held() {
             let name = one_line(&format!("{} {}", work.id, edition.label));
             let held = self.file(&file.path)?;
@@ -1942,6 +1954,13 @@ impl Source {
                     "only your reader states this\t{name}\t{}",
                     more::line(reading)
                 ));
+                lines.push(match self.incomplete(&held)? {
+                    None => format!(
+                        "complete\t{name}\tboth readings account for the whole file, so a lookup says that any other \
+                         article or paragraph is absent"
+                    ),
+                    Some(why) => format!("not complete\t{name}\t{why}"),
+                });
             }
         }
         Ok(lines)
@@ -2022,6 +2041,15 @@ impl Source {
             if units.any(|unit| unit.start < text.end && text.start < unit.end) {
                 findings.push(("text_overlaps_an_article", detail));
             }
+        }
+        for (own, status, around) in milder(reading) {
+            let detail = format!(
+                "{path}\t{}: {}, in one that is {}",
+                one_line(own),
+                status.name(),
+                around.name()
+            );
+            findings.push(("status_milder_than_around_it", detail));
         }
         let code = match whole {
             Whole::Runs(_) => "unit_is_not_whole_siblings",
@@ -2105,6 +2133,31 @@ impl Source {
             loose: self.loose()?,
         };
         Ok(unproven(&evidence, &stated.absent, this))
+    }
+
+    /// Why the index of this edition can't say that it lists every article and paragraph.
+    fn incomplete(&self, file: &Held) -> Result<Option<String>, String> {
+        let Ok(reading) = self.reading(file)? else {
+            return Ok(Some("the reader can't read this file".into()));
+        };
+        if self.readers.runs {
+            let why = "an article here can be several elements in a row, so its name tells nothing";
+            return Ok(Some(why.into()));
+        }
+        if self.readers.one_program {
+            let why = "one program makes both readings, so they can miss the same things";
+            return Ok(Some(why.into()));
+        }
+        let evidence = Evidence {
+            data: &file.data,
+            units: &reading.units,
+            parts: self.parts(file)?,
+            shapes: &self.shapes,
+            loose: self.loose()?,
+        };
+        let texts = reading.texts.iter().flatten();
+        let texts: Vec<_> = texts.map(|text| (text.start, text.end)).collect();
+        Ok(incomplete(&evidence, &texts))
     }
 
     /// The edition the Engine picks, or its outcome when it picks none. The rows of its decision
@@ -2209,8 +2262,15 @@ impl Source {
                 answer.set("candidates", paths.into());
                 return Ok(answer);
             }
+            // Only the newer index can say that it's complete, and the Engine answers from that.
+            let complete =
+                states_more(reading, file.data.len())? && self.incomplete(&file)?.is_none();
+            let missing = in_edition(match complete {
+                true => "absent_in_edition",
+                false => "not_indexed",
+            });
             let Some(stated) = self.outline(work, edition)? else {
-                let mut answer = in_edition("not_indexed");
+                let mut answer = missing;
                 let lines = Value::Array(outline(&file.data, &reading.units));
                 let empty = Value::Array(Vec::new());
                 answer.set("outline", object([("absent", empty), ("lines", lines)]));
@@ -2224,7 +2284,7 @@ impl Source {
                     return Ok(in_edition("absent_in_edition"));
                 }
             }
-            return Ok(in_edition("not_indexed"));
+            return Ok(missing);
         };
         if units(None).len() > 1 {
             let mut answer = in_edition("ambiguous_in_edition");
@@ -2309,12 +2369,15 @@ impl Source {
                 let null = Value::Null;
                 let own = answer.get(field).unwrap_or(&null);
                 let wanted = case.get(field).unwrap_or(&null);
-                if own != wanted {
+                // `null` says that the file gives no day, which a reader that states none doesn't.
+                let unstated = DAYS.contains(&field) && answer.get(field).is_none();
+                if own != wanted || unstated {
                     let shown = |value: &Value| match value {
                         Value::String(text) => format!("'{}'", one_line(text)),
                         value => json_line(value),
                     };
                     let detail = match field {
+                        _ if unstated => "your reader doesn't state it".into(),
                         "text" => "differs".into(),
                         "outcome" => format!(
                             "{}, not {}{}",
@@ -2464,8 +2527,6 @@ impl Source {
             ("work", work.id.as_str().into()),
             ("expression", edition.label.as_str().into()),
             ("file", name.into()),
-            // Never complete: nothing here can tell whether the reader missed an annex or a
-            // paragraph.
             ("complete", false.into()),
             ("units", Value::Array(units.collect())),
             ("absent", Value::Array(absent)),
@@ -2489,10 +2550,11 @@ impl Source {
                 .chain(texts.iter().map(|text| (text.start, text.end)))
                 .collect();
             let whole = match self.parts(&held)? {
-                Some(parts) => no_other_words(&held.data, &read, parts),
+                Some(parts) => other_words(&held.data, &read, parts).is_empty(),
                 None => false,
             };
             index.set("texts_complete", whole.into());
+            index.set("complete", self.incomplete(&held)?.is_none().into());
         }
         package.insert(path, Rc::new((index.page() + "\n").into_bytes()));
         Ok(())
@@ -2765,9 +2827,10 @@ fn check_edition(
         let cited = format!("/{id}/{label}/xml/{id}_{label}.xml");
         let listed = row.file.as_deref().unwrap_or_default();
         let downloaded = recorded.get(&file.path).and_then(Row::address);
-        if !names(&row.file, &cited) || downloaded.is_some_and(|url| !url.ends_with(&cited)) {
+        let own = format!("{CITED_BWB}{cited}");
+        if !names(&row.file, &cited) || !downloaded.is_some_and(|url| same_address(url, &own)) {
             let detail = one_line(&format!(
-                "a citation would send readers to {CITED_BWB}{cited}. The publisher's list names {listed}, and the \
+                "a citation would send readers to {own}. The publisher's list names {listed}, and the \
                  file came from {}. Name the edition in full, as the publisher's list does. See 'The name of an \
                  edition in the BWB' in the README",
                 downloaded.unwrap_or("an address that RETRIEVAL.tsv doesn't give")
@@ -2802,6 +2865,59 @@ fn check_edition(
         findings.push((code, path));
     }
     findings
+}
+
+/// Every entry whose status says less than that of its whole, with both. The Engine refuses a
+/// package that has one: repealed and not yet in force hold for everything inside, and a paragraph
+/// is only current when its article is. Bytes and paths both say what is inside.
+fn milder(reading: &Reading) -> Vec<(&str, Status, Status)> {
+    struct Entry<'a> {
+        path: &'a str,
+        place: (usize, usize),
+        status: Status,
+        article: Option<&'a str>,
+        paragraph: bool,
+    }
+    let rank = |status| match status {
+        Status::Repealed => 0,
+        Status::NotYetInForce => 1,
+        Status::Unknown => 2,
+        Status::Current => 3,
+    };
+    let units = reading.units.iter().map(|unit| Entry {
+        path: &unit.path,
+        place: (unit.start, unit.end),
+        status: unit.status,
+        article: Some(&unit.article),
+        paragraph: unit.paragraph.is_some(),
+    });
+    let texts = reading.texts.iter().flatten().map(|text| Entry {
+        path: &text.path,
+        place: (text.start, text.end),
+        status: text.status,
+        article: None,
+        paragraph: false,
+    });
+    let entries: Vec<Entry> = units.chain(texts).collect();
+    let around = |own: &Entry| {
+        let holds = |other: &&Entry| {
+            let under = own.path.strip_prefix(other.path);
+            let within = other.place.0 <= own.place.0 && own.place.1 <= other.place.1;
+            let its_article = own.paragraph && !other.paragraph && own.article == other.article;
+            let holds_inside = matches!(other.status, Status::Repealed | Status::NotYetInForce);
+            (within || under.is_some_and(|rest| rest.starts_with('/')))
+                && (holds_inside || its_article)
+        };
+        let around = entries
+            .iter()
+            .filter(|other| rank(other.status) < rank(own.status));
+        let around = around.filter(holds).map(|other| other.status);
+        around.min_by_key(|status| rank(*status))
+    };
+    let found = entries
+        .iter()
+        .filter_map(|own| Some((own.path, own.status, around(own)?)));
+    found.collect()
 }
 
 /// The places a unit can have, known without any reader.

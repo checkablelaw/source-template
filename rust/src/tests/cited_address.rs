@@ -182,6 +182,31 @@ fn the_download_has_to_come_from_the_cited_address_too() {
     let start = "cited_address_differs\tinputs/BWBR0047640_2025-01-01_0.xml\t";
     assert!(problem.starts_with(start), "{problem}");
     assert!(problem.contains("/2023-01-01_0/xml/"), "{problem}");
+
+    let own = "repository.officiele-overheidspublicaties.nl/bwb/BWBR0047640/2025-01-01_0";
+    let whole = format!("https://{own}");
+    for (address, passes) in [
+        (format!("http://{own}"), true),
+        (whole.replace("repository.officiele", "copy.example"), false),
+        (whole.replace("nl/bwb/", "nl/bwb-test/"), false),
+        (format!("https://copy.example/get?u={whole}"), false),
+        (format!("ftp://{own}"), false),
+        (own.into(), false),
+    ] {
+        let from = Rate {
+            change: Some((
+                "inputs/RETRIEVAL.tsv",
+                "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0047640/2025-01-01_0",
+                Box::leak(address.clone().into_boxed_str()),
+            )),
+            ..RATE
+        };
+        let built = from.build("check-inputs");
+        assert_eq!(built.is_ok(), passes, "{address}: {built:?}");
+        if let Err(problem) = built {
+            assert!(problem.starts_with(start), "{problem}");
+        }
+    }
 }
 
 #[test]

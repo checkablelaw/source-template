@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod cited_address;
+mod complete;
 mod edition_address;
 mod law_format;
 mod more;
@@ -1783,8 +1784,7 @@ fn an_edition_a_lookup_passes_over_is_named_or_refused() {
         ],
         editions: vec![
             ("P", r#"{"from": "2011-01-01", "until": "2021-01-01"}"#),
-            // Some publishers write a far day for an edition they still show.
-            ("A", r#"{"from": "2011-01-01", "until": "2999-12-31"}"#),
+            ("A", r#"{"from": "2011-01-01"}"#),
             ("B", r#"{"from": "2024-07-01"}"#),
         ],
         coverage: ("2024-01-01", "2024-12-31"),
@@ -2045,21 +2045,24 @@ fn an_edition_replaced_outside_coverage_needs_no_conversion() {
     assert_eq!(built, Ok(String::new()));
 }
 
-/// `until` in `shown` is a replacement when that day had passed or was the list's own, on either clock.
+/// `until` in `shown` is a replacement, so it can't come after the list on both clocks.
 #[test]
-fn a_far_last_day_is_an_edition_still_shown() {
-    for (until, time, fits) in [
-        ("2999-12-31", "2025-01-01T12:00:00+09:00", true),
-        ("2025-01-02", "2025-01-01T12:00:00+09:00", true),
-        ("2025-01-01", "2025-01-01T12:00:00+09:00", false),
-        ("2024-12-31", "2025-01-01T12:00:00+09:00", false),
-        ("2025-01-01", "2025-01-01T12:00:00+01:00", true),
+fn a_last_day_after_the_list_is_an_edition_still_shown() {
+    let far = "facts.json, TIDE: leave 'until' out of 'shown' of A.";
+    let clock = "shown_clock_not_stated";
+    for (until, time, says) in [
+        ("9999-12-31", "2025-01-01T12:00:00+01:00", far),
+        ("2025-01-02", "2025-01-01T12:00:00+01:00", far),
+        ("2025-01-01", "2025-01-01T12:00:00+01:00", ""),
+        ("2025-01-02", "2025-01-01T12:00:00+09:00", far),
+        ("2025-01-01", "2025-01-01T12:00:00+09:00", clock),
+        ("2024-12-31", "2025-01-01T12:00:00+09:00", clock),
         // 2025-01-01 in Amsterdam, and the next day in Tokyo.
-        ("2025-01-03", "2025-01-02T07:00:00+09:00", true),
-        ("2025-01-02", "2025-01-02T07:00:00+09:00", false),
+        ("2025-01-03", "2025-01-02T07:00:00+09:00", far),
+        ("2025-01-02", "2025-01-02T07:00:00+09:00", clock),
         // 2025-01-02 in Amsterdam, and the day before in New York.
-        ("2025-01-03", "2025-01-01T20:00:00-05:00", true),
-        ("2025-01-02", "2025-01-01T20:00:00-05:00", false),
+        ("2025-01-03", "2025-01-01T20:00:00-05:00", far),
+        ("2025-01-02", "2025-01-01T20:00:00-05:00", clock),
     ] {
         let shown: &str = format!(r#"{{"from": "2011-01-01", "until": "{until}"}}"#).leak();
         let law = Dated {
@@ -2070,12 +2073,10 @@ fn a_far_last_day_is_an_edition_still_shown() {
             cases: vec![("2024-01-01", None, "A")],
         };
         let built = law.build_with(&[("2025-01-01T12:00:00+01:00", time)]);
-        let clock = matches!(&built, Err(why) if why.starts_with("shown_clock_not_stated"));
-        assert_eq!(
-            (built.is_ok(), clock),
-            (fits, !fits),
-            "{until} {time}: {built:?}"
-        );
+        assert_eq!(built.is_ok(), says.is_empty(), "{until} {time}: {built:?}");
+        if let Err(problem) = built {
+            assert!(problem.starts_with(says), "{until} {time}: {problem}");
+        }
     }
 }
 
