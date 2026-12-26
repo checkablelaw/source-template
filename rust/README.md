@@ -268,7 +268,7 @@ It prints one line of JSON, spread over more lines here:
 {"format": 1, "errors": [{"code": "unknown_key", "line": 7, "field": "package"}]}
 ```
 
-`line` and `field` can be `null`.
+`line` and `field` can be `null`. Both forms stop at the first 100 mistakes.
 
 | Code | Meaning |
 | --- | --- |
@@ -279,7 +279,8 @@ It prints one line of JSON, spread over more lines here:
 | `wrong_package`, `wrong_rights`, `wrong_reader` | Something in `[package]`, `[rights]` or `[reader]` |
 | `wrong_contents` | Something in `works`, `documents`, `link_sets` or `lists` |
 | `workspace_root` | Only with `--stdin`: it's the root of a workspace, and the members can't be seen |
-| `wrong_member` | Only without `--stdin`: a member isn't there, stands there twice, lies outside the root, is a workspace itself, or has the jurisdiction and name of another |
+| `wrong_member` | Only without `--stdin`: a member isn't there, stands there twice, lies outside the root, is a workspace itself, lies inside another member, or has the jurisdiction and name of another |
+| `missing_file` | Only without `--stdin`: there's no `Source.toml` in this folder |
 | `wrong_name` | Only without `--stdin`: the file is called `source.toml`, or another spelling of `Source.toml` |
 | `former_file` | Only without `--stdin`: a file of [an older core](../README.md#move-from-an-older-core) stands beside `Source.toml` |
 

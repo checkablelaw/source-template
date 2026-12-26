@@ -456,6 +456,9 @@ const NAME: &str = "Source.toml";
 /// Reads no other file.
 pub fn preview(root: &Path) -> Result<Value, String> {
     only_new_files(root)?;
+    if root.join(NAME).symlink_metadata().is_err() {
+        return Err(format!("missing_file\t{NAME}\tisn't in this folder"));
+    }
     let data = read_file(root, NAME)?;
     let all = |faults: Vec<Fault>| lines(&faults, NAME, &data);
     let source = parse(&data).map_err(|own| all(vec![own]))?;
@@ -472,6 +475,14 @@ pub fn preview(root: &Path) -> Result<Value, String> {
         let shown = one_line(member);
         if members[..at].contains(member) {
             return Err(format!("wrong_member\t{shown}\tis in 'members' twice"));
+        }
+        let inside = |one: &str, other: &str| Path::new(one).starts_with(other);
+        let mut earlier = members[..at].iter();
+        if let Some(other) = earlier.find(|own| inside(own, member) || inside(member, own)) {
+            return Err(format!(
+                "wrong_member\t{shown}\tone of it and {} lies inside the other, so a file could belong to both",
+                one_line(other)
+            ));
         }
         let own = member_package(root, member)?;
         let same = |other: &Value| {
@@ -577,6 +588,10 @@ fn fault(code: &'static str, at: Option<usize>, field: &str, says: String) -> Fa
     }
 }
 
+/// A maker repairs the first ones and runs it again. Each has to be looked up in the file, so without
+/// an end a small file full of mistakes from a stranger takes minutes.
+const MOST: usize = 100;
+
 /// Every key that isn't in `keys` and every value of another kind. A typo would otherwise read as
 /// something that was left out.
 fn check(own: &Json, keys: Keys, place: &str, faults: &mut Vec<Fault>) {
@@ -584,12 +599,15 @@ fn check(own: &Json, keys: Keys, place: &str, faults: &mut Vec<Fault>) {
         return;
     };
     for (name, value) in members {
+        if faults.len() >= MOST {
+            return;
+        }
         let Some((known, shape)) = keys.iter().find(|(known, _)| known == name) else {
-            let around = match place {
-                "" => "Source.toml".into(),
-                place => format!("[{place}]"),
+            let name = one_line(name);
+            let says = match place {
+                "" => format!("'{name}' isn't a key outside a table"),
+                place => format!("[{place}] has no key '{name}'"),
             };
-            let says = format!("{around} has no key '{}'", one_line(name));
             faults.push(fault("unknown_key", Some(value.start), place, says));
             continue;
         };

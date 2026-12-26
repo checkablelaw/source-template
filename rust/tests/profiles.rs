@@ -120,6 +120,17 @@ fn no_date_becomes_a_day_in_force() {
 }
 
 #[test]
+fn a_document_describes_no_reader() {
+    let papers = Copy::of("document");
+    papers.change(
+        "Source.toml",
+        "[package]",
+        "[reader]\narticle_looks_like = [\"9\"]\n\n[package]",
+    );
+    papers.refuses("[reader] describes laws only");
+}
+
+#[test]
 fn a_translation_never_answers_for_another_language() {
     let papers = Copy::of("document");
     papers.says(&["lookup", "AT.90077", "1"], r#""language_needed""#);

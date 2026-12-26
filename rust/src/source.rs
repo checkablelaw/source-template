@@ -2471,6 +2471,10 @@ impl Source {
                     ));
                 }
             }
+            if matches!(case.get("paragraph"), Some(own) if *own != Value::Null && own.text().is_none())
+            {
+                return Err(format!("{place}: 'paragraph' isn't a text, such as \"1\""));
+            }
             let text = |key| need_text(case, key, &place);
             let (work, article, as_of) = (text("work")?, text("article")?, text("as_of")?);
             let mut fields = vec!["outcome", "edition"];

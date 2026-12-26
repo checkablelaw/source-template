@@ -232,3 +232,114 @@ fn a_law_has_no_documents_link_sets_or_lists() {
         assert!(problem.contains(&format!("'{name}'")), "{more}: {problem}");
     }
 }
+
+/// Whoever sends this doesn't have to be the maker, so the answer has to come soon and stay small.
+#[test]
+fn a_file_full_of_mistakes_gives_the_first_hundred() {
+    let keys: String = (0..100_000).map(|own| format!("k{own} = 1\n")).collect();
+    let works = "[[works]]\nwork = 1\n".repeat(20_000);
+    for text in [keys, works] {
+        let said = preview_of(text.as_bytes()).unwrap_err();
+        let errors = said.get("errors").unwrap().array().unwrap();
+        assert_eq!(errors.len(), 100);
+        let line = |at: usize| errors[at].get("line").and_then(Value::offset).unwrap();
+        assert!(line(0) <= 2 && line(99) > line(98), "{}", line(99));
+    }
+}
+
+#[test]
+fn a_file_over_four_mebibytes_is_not_read() {
+    for (size, code) in [(4 << 20, "wrong_contents"), ((4 << 20) + 1, "too_large")] {
+        let said = preview_of(&vec![b'\n'; size]).unwrap_err();
+        let errors = said.get("errors").unwrap().array().unwrap();
+        let own = errors[0].get("code").and_then(Value::text).unwrap();
+        assert_eq!(own == "too_large", code == "too_large", "{size}: {own}");
+    }
+}
+
+#[test]
+fn a_value_of_another_kind_is_refused_wherever_it_stands() {
+    let whole = "file = {path = \"a\", size = \"1\", sha256 = \"b\"}";
+    let observed =
+        format!("[[works]]\n[[works.editions]]\n[[works.editions.observations]]\n{whole}");
+    let programs = "[reader.programs]\nedition = [\"a\", 1]".to_string();
+    let twice = "[reader]\narticle_looks_like = [\"9\", 9]".to_string();
+    for (text, field) in [
+        (
+            observed.clone(),
+            "works[].editions[].observations[].file.size",
+        ),
+        (
+            observed.replace("\"1\"", "-1"),
+            "works[].editions[].observations[].file.size",
+        ),
+        (
+            observed.replace("\"1\"", "1.5"),
+            "works[].editions[].observations[].file.size",
+        ),
+        (programs, "reader.programs.edition"),
+        (twice, "reader.article_looks_like"),
+    ] {
+        let said = preview_of(text.as_bytes()).unwrap_err().line();
+        assert!(
+            said.contains("wrong_type") && said.contains(&format!("{field:?}")),
+            "{text}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_without_a_manifest_and_one_inside_another_member_are_named() {
+    let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+    fs::remove_file(workspace.0.join("Source.toml")).unwrap();
+    let problem = preview(&workspace.0).unwrap_err();
+    assert!(
+        problem.starts_with("missing_file\tSource.toml\t"),
+        "{problem}"
+    );
+    for members in [
+        ["packages/en", "packages/en/more"],
+        ["packages/en/more", "packages/en"],
+    ] {
+        let workspace = Workspace::new(&members);
+        let packages = workspace.0.join("packages");
+        fs::rename(packages.join("pt"), packages.join("en/more")).unwrap();
+        let problem = preview(&workspace.0).unwrap_err();
+        let start = format!(
+            "wrong_member\t{}\tone of it and {} lies inside the other",
+            members[1], members[0]
+        );
+        assert!(problem.starts_with(&start), "{problem}");
+    }
+}
+
+#[test]
+fn a_case_takes_a_paragraph_as_text_or_none() {
+    let day = |paragraph: &'static str| {
+        one_day(&[], move |root, _| {
+            swap(root, "tests/cases.toml", "paragraph = \"1\"", paragraph)
+        })
+    };
+    assert!(day("paragraph = \"1\"").is_ok());
+    for wrong in ["paragraph = 1", "paragraph = true", "paragraph = [\"1\"]"] {
+        let problem = day(wrong).unwrap_err();
+        assert!(
+            problem.contains("'paragraph' isn't a text"),
+            "{wrong}: {problem}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_key_in_the_record_names_that_file() {
+    let problem = one_day(&["check-inputs"], |root, _| {
+        let path = root.join("inputs/retrieval.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("filez = 1\n{text}")).unwrap();
+    });
+    let problem = problem.unwrap_err();
+    assert!(
+        problem.contains("inputs/retrieval.toml") && !problem.contains("Source.toml"),
+        "{problem}"
+    );
+}
