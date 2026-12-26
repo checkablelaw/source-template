@@ -12,7 +12,8 @@ use crate::json::Value;
 use crate::proof::{Format, day_of, unproven};
 use crate::record::{Mark, Passage, Place, Record, Stated, Text};
 use crate::source::{
-    Finding, Row, check_header, frozen_problems, names, need_list, need_text, one_line, refuse,
+    Finding, Row, check_header, check_provenance, frozen_problems, names, need_list, need_text,
+    one_line, refuse,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -543,6 +544,7 @@ impl Records {
             None => Vec::new(),
         };
         let inputs = settings.checked(readers)?;
+        check_provenance(&facts, &inputs)?;
         refuse(frozen_problems(&inputs)?)?;
 
         let mut source = Records {

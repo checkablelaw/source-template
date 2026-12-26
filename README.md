@@ -93,6 +93,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
    - `package.name` is lowercase letters, digits and single hyphens, such as `example-law`. Leave out `source-` and the jurisdiction: the Registry makes `nl-example-law` of `nl` and `example-law`. The name of your repository is free.
    - `package.version` looks like `0.1.0` or `0.2.0-beta.1`.
    - `rights` needs `retain`, `redistribute` and `attribution`, each `permitted`, `forbidden` or `unknown`. Write `unknown` until you know. These are limits on keeping the files, passing them on and naming the publisher, so no command here stops on `forbidden` or `unknown`. The Registry only keeps files with `retain` as `permitted`.
+   - `attribution` can also be `required`, when the publisher wants to be named by whoever passes the files on. [Name the publisher](#name-the-publisher) shows the text that goes with it.
    - `rights.evidence` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` for a law, and go on. The licence of the code in this repository says nothing about those files.
 4. Rewrite `inputs/PROVENANCE.md` for your files, and [show in it which words are the law](#show-which-words-are-the-law). Rewrite `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
 5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `edition not read` for a file your reader should read, the same line gives the reason and the byte. `unsupported_structure` is often an element that `other` doesn't list.
@@ -445,7 +446,7 @@ The core reads every file once, checks it and packs those same bytes. A file tha
 | From | In the package |
 | --- | --- |
 | Every file recorded in `inputs/RETRIEVAL.tsv` | Byte for byte, with its size and SHA-256 in `source.json` |
-| `inputs/RETRIEVAL.tsv` and `inputs/PROVENANCE.md` | The same. The core checks the rows of the first. It doesn't read the second |
+| `inputs/RETRIEVAL.tsv` and `inputs/PROVENANCE.md` | The same. The core checks the rows of the first. In the second it only looks for the text that [names the publisher](#name-the-publisher) |
 | `facts.json` | Every value stands in `source.json`, but the file itself isn't in the package. The core adds `files`, and per edition its size and how it was read |
 | `outline.json` | What was proven absent stands in the index of the edition |
 | `cases.json` and `reader.conf` | Not in the package |
@@ -463,7 +464,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
 - `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
 - The core reads XML in UTF-8 only. A file in another encoding is `not read`.
-- `rights` has no value for a condition. `retain`, `redistribute` and `attribution` are `permitted`, `forbidden` or `unknown`, and the core refuses any other word. When a licence such as CC BY requires you to name the publisher, write `unknown` for `attribution` and quote the requirement in `rights.evidence` and in `inputs/PROVENANCE.md`. `unknown` doesn't lift the requirement, and no answer repeats it.
+- The only condition that `rights` can state is [naming the publisher](#name-the-publisher). Quote any other one in `rights.evidence` and in `inputs/PROVENANCE.md`, and write `unknown` for the right it limits.
 
 [The core's page](rust/README.md#limits) lists the limits of `reader.conf`.
 
@@ -492,6 +493,36 @@ A package that builds doesn't make a Source Verified. It shows that your files a
 - whether a list with the same offset as Amsterdam comes from another country, whose clock can differ in another season
 - whether an edition without an end date in `facts.json` has none in the publisher's list either
 - whether `generated_at` is when the publisher made its list, in its own time zone, and not later than you retrieved it
+
+### Name the publisher
+
+A licence such as CC BY lets others use the files if they name the publisher. State that in `facts.json`, with the text they have to repeat:
+
+```json
+"rights": {
+  "retain": "permitted",
+  "redistribute": "permitted",
+  "attribution": "required",
+  "evidence": [
+    {
+      "statement": "Reuse is allowed under CC BY 4.0, provided the source is acknowledged.",
+      "source": "https://law.example.invalid/terms",
+      "checked_on": "2026-12-22",
+      "attribution": "Source: Examplia Gazette, https://law.example.invalid, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), unchanged."
+    }
+  ]
+}
+```
+
+`statement` quotes the publisher's condition, and `attribution` is the text to repeat. The core refuses the Source unless:
+
+- exactly one item in `rights.evidence` has an `attribution`, and that item has a `statement`, a `source` and a `checked_on` too
+- the text is one line, without spaces around it
+- `inputs/PROVENANCE.md` has the same text, letter by letter, on one line
+
+An `attribution` in the evidence while `rights.attribution` isn't `required` is refused too. `required` gives nobody a right: whether the files may be kept and passed on still depends on `retain` and `redistribute`. The core doesn't know whether the text says everything the licence asks for, so compare it with the licence.
+
+[`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example and the ones that are refused.
 
 ### Show which words are the law
 

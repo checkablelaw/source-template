@@ -602,19 +602,85 @@ pub fn check_header(facts: &Value) -> Result<(), String> {
 
 /// The Engine refuses a package with any other value.
 fn check_rights(facts: &Value) -> Result<(), String> {
-    for key in ["retain", "redistribute", "attribution"] {
-        let stated = facts.get("rights").and_then(|rights| rights.get(key));
-        if !matches!(
-            stated.and_then(Value::text),
+    let stated = |key| facts.get("rights").and_then(|rights| rights.get(key));
+    let required = stated("attribution").and_then(Value::text) == Some("required");
+    for (key, known) in [
+        ("retain", "permitted, forbidden or unknown"),
+        ("redistribute", "permitted, forbidden or unknown"),
+        ("attribution", "permitted, required, forbidden or unknown"),
+    ] {
+        let fits = matches!(
+            stated(key).and_then(Value::text),
             Some("permitted" | "forbidden" | "unknown")
-        ) {
+        );
+        if !fits && !(key == "attribution" && required) {
             return Err(format!(
-                "facts.json: rights.{key} is permitted, forbidden or unknown. Put a condition, such as naming the \
-                 publisher, in rights.evidence"
+                "facts.json: rights.{key} is {known}. Put another condition in rights.evidence"
             ));
         }
     }
-    Ok(())
+    let named: Vec<&Value> = attributions(facts).collect();
+    match named[..] {
+        [] if !required => Ok(()),
+        [item] if required && evidence_gap(item).is_none() => {
+            let text = item.get("attribution").and_then(Value::text);
+            let usable = |text: &str| {
+                !text.is_empty() && text.trim() == text && !text.contains(breaks_line)
+            };
+            match text.is_some_and(usable) {
+                true => Ok(()),
+                false => Err(
+                    "facts.json: rights.evidence has an 'attribution' that isn't one line of text without \
+                     spaces around it"
+                        .into(),
+                ),
+            }
+        }
+        _ if !required => Err(
+            "facts.json: rights.evidence has an 'attribution', the text to repeat, so rights.attribution has \
+             to be required"
+                .into(),
+        ),
+        _ => Err(
+            "facts.json: rights.attribution is required, so exactly one item in rights.evidence needs an \
+             'attribution' with the text to repeat, beside its 'statement', 'source' and 'checked_on'"
+                .into(),
+        ),
+    }
+}
+
+/// The items in `rights.evidence` that give the text to repeat.
+fn attributions(facts: &Value) -> impl Iterator<Item = &Value> {
+    let evidence = facts.get("rights").and_then(|r| r.get("evidence"));
+    let items = evidence.and_then(Value::array).unwrap_or_default();
+    items
+        .iter()
+        .filter(|item| item.get("attribution").is_some())
+}
+
+/// `inputs/PROVENANCE.md` goes along with every copy of the files, so it has the text to repeat too.
+pub fn check_provenance(facts: &Value, inputs: &Inputs) -> Result<(), String> {
+    let text = attributions(facts).find_map(|item| item.get("attribution")?.text());
+    let Some(text) = text else { return Ok(()) };
+    let page = inputs.get(OUR_RECORDS[0]).unwrap_or_default();
+    match page.windows(text.len()).any(|own| own == text.as_bytes()) {
+        true => Ok(()),
+        false => Err(format!(
+            "facts.json: rights.evidence has an 'attribution' that {} doesn't repeat letter by letter on one line",
+            OUR_RECORDS[0]
+        )),
+    }
+}
+
+/// The first member that this item in `rights.evidence` lacks.
+fn evidence_gap(item: &Value) -> Option<&'static str> {
+    let text = |key| item.get(key).and_then(Value::text).unwrap_or_default();
+    ["statement", "source", "checked_on"]
+        .into_iter()
+        .find(|key| match *key {
+            "checked_on" => !is_day(text(key)),
+            _ => text(key).trim().is_empty(),
+        })
 }
 
 fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
@@ -1209,8 +1275,10 @@ impl Source {
             }
             works.push(work);
         }
+        let inputs = settings.checked(&readers)?;
+        check_provenance(&facts, &inputs)?;
         Ok(Source {
-            inputs: settings.checked(&readers)?,
+            inputs,
             readers,
             shapes,
             facts,
@@ -1878,19 +1946,10 @@ impl Source {
     /// that ground, so this never stops a command.
     pub fn rights(&self) -> Vec<String> {
         let evidence = self.facts.get("rights").and_then(|r| r.get("evidence"));
-        let missing = |item: &Value| {
-            let text = |key| item.get(key).and_then(Value::text).unwrap_or_default();
-            ["statement", "source", "checked_on"]
-                .into_iter()
-                .find(|key| match *key {
-                    "checked_on" => !is_day(text(key)),
-                    _ => text(key).trim().is_empty(),
-                })
-        };
         let items = evidence.and_then(Value::array).unwrap_or_default();
         let mut lacking = (1..)
             .zip(items)
-            .filter_map(|(at, item)| Some((at, missing(item)?)));
+            .filter_map(|(at, item)| Some((at, evidence_gap(item)?)));
         if let Some((at, key)) = lacking.next() {
             return vec![format!(
                 "no ground for the rights\trights.evidence in facts.json\tnumber {at} has no usable '{key}'. Each needs a \

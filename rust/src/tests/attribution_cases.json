@@ -1,0 +1,187 @@
+{
+  "about": "Rights in source.json, with inputs/PROVENANCE.md (null: no such file). valid: the package builds and installs. pass_on: the rights let someone hand the files to others. Every publisher here is invented",
+  "cases": [
+    {
+      "name": "required, with the text to repeat",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{
+          "statement": "Reuse is allowed under CC BY 4.0, provided the source is acknowledged.",
+          "source": "https://law.example.invalid/terms",
+          "checked_on": "2026-12-22",
+          "attribution": "Source: Examplia Gazette, https://law.example.invalid, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), unchanged."
+        }]
+      },
+      "provenance": "# Rights\n\nSource: Examplia Gazette, https://law.example.invalid, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), unchanged.\n",
+      "valid": true, "pass_on": true
+    },
+    {
+      "name": "required gives no right to keep or pass on",
+      "rights": {
+        "retain": "unknown", "redistribute": "unknown", "attribution": "required",
+        "evidence": [{"statement": "Only the text of the law is under CC BY 4.0.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": true, "pass_on": false
+    },
+    {
+      "name": "required beside a ban on passing on",
+      "rights": {
+        "retain": "permitted", "redistribute": "forbidden", "attribution": "required",
+        "evidence": [{"statement": "Name us. Don't pass the files on.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": true, "pass_on": false
+    },
+    {
+      "name": "other evidence beside the item with the text",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [
+          {"statement": "Laws are free of copyright.", "source": "the Copyright Act", "checked_on": "2026-12-22"},
+          {"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}
+        ]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": true, "pass_on": true
+    },
+    {
+      "name": "no duty and no text",
+      "rights": {"retain": "permitted", "redistribute": "permitted", "attribution": "permitted"},
+      "provenance": null,
+      "valid": true, "pass_on": true
+    },
+    {
+      "name": "retain can't be required",
+      "rights": {
+        "retain": "required", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "redistribute can't be required",
+      "rights": {
+        "retain": "permitted", "redistribute": "required", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "a capital",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "Required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "an empty value",
+      "rights": {"retain": "permitted", "redistribute": "permitted", "attribution": ""},
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "required without evidence",
+      "rights": {"retain": "permitted", "redistribute": "permitted", "attribution": "required"},
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "required, and no item has the text",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "required, and two items have a text",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [
+          {"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"},
+          {"statement": "Name them.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}
+        ]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "a text of only a space",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": " "}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "a text over two lines",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source:\nExamplia Gazette"}]
+      },
+      "provenance": "Source:\nExamplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "a text that is no string",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": true}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "the item with the text has no source",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "the item with the text has no real day",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-32", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "a text without the duty",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "unknown",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia Gazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "PROVENANCE.md has another text",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": "Source: Examplia\nGazette\n",
+      "valid": false, "pass_on": false
+    },
+    {
+      "name": "no PROVENANCE.md",
+      "rights": {
+        "retain": "permitted", "redistribute": "permitted", "attribution": "required",
+        "evidence": [{"statement": "Name us.", "source": "the terms", "checked_on": "2026-12-22", "attribution": "Source: Examplia Gazette"}]
+      },
+      "provenance": null,
+      "valid": false, "pass_on": false
+    }
+  ]
+}
