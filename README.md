@@ -524,7 +524,7 @@ A licence such as CC BY lets others use the files if they name the publisher. St
 
 `required` gives nobody a right to the files. Whether someone may pass them on depends only on `redistribute`, and whether someone may keep them only on `retain`.
 
-[`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example, others that are valid and the ones that are refused. `pass_on` says for each whether the files may be passed on.
+[`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example, others that are valid and the ones that are refused. `pass_on` says for each whether the files may be passed on. It's `false` for rights that the core refuses.
 
 ### Show which words are the law
 
