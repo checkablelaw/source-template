@@ -337,7 +337,7 @@ fn a_law_is_exactly_one_xml_element() {
 
 #[test]
 fn a_reader_says_what_else_a_file_is_and_never_makes_it_a_law() {
-    let mut readers = Readers::new(Settings::new(CONF).unwrap(), false);
+    let mut readers = Readers::new(settings(CONF).unwrap(), false);
     let pdf = b"%PDF-1.7\n<< /Type /Catalog >>";
     let reading = readers.read_edition(&titled("")).unwrap().unwrap();
     readers.edition = Box::new(|_| Ok(Err(crate::unreadable("own_reason", 3))));
@@ -356,7 +356,10 @@ fn a_reader_says_what_else_a_file_is_and_never_makes_it_a_law() {
 #[test]
 fn a_reader_that_takes_html_never_gets_it_into_the_index() {
     let built = |attributes: &str| {
-        let conf = CONF.replace("p in annex", "p in title annex");
+        let conf = CONF.replace(
+            r#"["annex", "article", "para"]"#,
+            r#"["title", "annex", "article", "para"]"#,
+        );
         let law = String::from_utf8(titled(&format!("<p{attributes}>x</p>"))).unwrap();
         Tide {
             conf,

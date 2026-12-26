@@ -1,0 +1,34 @@
+[[files]]
+path = "inputs/kst-90001-7.xml"
+url = "https://register.example.invalid/kst-90001-7.xml"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 311
+sha256 = "fc209fedfca3c0602c984d3f21ffed6396552ab6ad80db96d9ac9da9afc327c1"
+
+[[files]]
+path = "inputs/blg-700001.xml"
+url = "https://register.example.invalid/blg-700001.xml"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 279
+sha256 = "7aed94013658547565eba36f24d3fb8b5dd0479180d5c84e67c6af732c05e2c9"
+
+[[files]]
+path = "inputs/AT.90077.en.xml"
+url = "https://register.example.invalid/AT.90077.en.xml"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 191
+sha256 = "8c059671c2e75887622f1d398fbc870e69bfac2d9f925710c93de719e5bae0f9"
+
+[[files]]
+path = "inputs/AT.90077.pt.xml"
+url = "https://register.example.invalid/AT.90077.pt.xml"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 200
+sha256 = "96b1e1f823bef511c136efe07af15c27b39e15b641183aa8c775cac768009c20"
+
+[[files]]
+path = "inputs/list.xml"
+url = "https://register.example.invalid/list.xml"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 613
+sha256 = "945f22bd1266aa06bd1ad69748311590782d73d2bbf6432d8d1cebcab1d44027"

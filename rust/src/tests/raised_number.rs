@@ -9,8 +9,8 @@ const CODE: &str = "raised_number_without_case";
 fn act(article: &str) -> Tide {
     let whole = Tide::with(article);
     let conf = whole.conf.replace(
-        "p in annex article para, i in p",
-        "p in annex article para, i in p, b in p, sup in b p shown, shown in article",
+        "other = [",
+        r#"other = [{ element = "b", in = ["p"] }, { element = "sup", in = ["b", "p", "shown"] }, { element = "shown", in = ["article"] },"#,
     );
     let law = whole.law.replace("An <i>old</i> tide.", "An old tide.");
     Tide { conf, law, ..whole }
@@ -76,7 +76,9 @@ fn an_article_that_lost_its_raised_number_needs_a_case() {
 fn a_raised_number_inside_a_numbered_paragraph_is_a_reference() {
     let article = "<article number='3'><para number='1'>See § 3<sup>1</sup>.</para></article>";
     let tide = act(article);
-    let conf = tide.conf.replace("sup in b p", "sup in b p para");
+    let conf = tide
+        .conf
+        .replace(r#"["b", "p", "shown"]"#, r#"["b", "p", "shown", "para"]"#);
     assert_eq!(Tide { conf, ..tide }.build().problem, "");
 }
 
@@ -90,16 +92,24 @@ fn a_case_for_what_follows_a_raised_number_settles_it() {
             let old = fs::read_to_string(&path).unwrap();
             let new = old.replace("</act>", &format!("{law}</act>"));
             fs::write(&path, &new).unwrap();
-            let fact = |text: &str| format!("{}\t{}", text.len(), sha256(text.as_bytes()));
-            swap(root, "inputs/RETRIEVAL.tsv", &fact(&old), &fact(&new));
+            swap(
+                root,
+                "inputs/retrieval.toml",
+                &fact(old.as_bytes()),
+                &fact(new.as_bytes()),
+            );
             let start = new.find(text).unwrap();
             let case = format!(
-                r#"[{{"title": "calm", "work": "TIDE", "article": "3", "paragraph": "{paragraph}", "as_of": "2018-07-01",
-                "outcome": "found", "edition": "A", "text": "{text}", "start": {start}, "end": {}, "status": "unknown"}}, {{"#,
+                r#"[{{title = "calm", work = "TIDE", article = "3", paragraph = "{paragraph}", as_of = "2018-07-01",
+                outcome = "found", edition = "A", text = "{text}", start = {start}, end = {}, status = "unknown"}}, {{"#,
                 start + text.len()
             );
-            let cases = fs::read_to_string(root.join("cases.json")).unwrap();
-            fs::write(root.join("cases.json"), cases.replacen("[{", &case, 1)).unwrap();
+            let cases = fs::read_to_string(root.join("tests/cases.toml")).unwrap();
+            fs::write(
+                root.join("tests/cases.toml"),
+                cases.replacen("[{", &case, 1),
+            )
+            .unwrap();
         })
     };
     let built = build("1", "<para number='1'>No boats.</para>");

@@ -1,10 +1,10 @@
 //! A second reading that shares no code with `xml.rs` and `mapping.rs`.
 //!
-//! It walks over the tags without building a tree, takes its labels from the `second.` lines in
-//! `reader.conf`, and says what every byte of the file is.
+//! It walks over the tags without building a tree, takes its labels from `[reader.second]` in
+//! `Source.toml`, and says what every byte of the file is.
 
 use crate::Status;
-use crate::conf::Marks;
+use crate::conf::{Marks, Section, is_name};
 use std::collections::HashSet;
 
 /// A part of a file as the second reading sees it.
@@ -134,6 +134,32 @@ struct Open<'a> {
 }
 
 impl Scan {
+    /// `[reader.second]`.
+    pub fn new(own: &Section) -> Result<Self, String> {
+        let unit = |at: Section| {
+            let numbers = at.need_texts("number")?;
+            let place = |number: &String| match is_name(number.strip_prefix('@').unwrap_or(number))
+            {
+                true => Ok(()),
+                false => Err(format!(
+                    "'{}.number': '{number}' isn't an attribute such as \"@number\", or the name of the first element inside",
+                    at.name
+                )),
+            };
+            numbers.iter().try_for_each(place)?;
+            Ok::<_, String>((at.need_name("element")?, numbers))
+        };
+        let (article, article_number) = unit(own.need_section("article")?)?;
+        Ok(Scan {
+            article,
+            article_number,
+            paragraph: own.section("paragraph").map(unit).transpose()?,
+            marks: own.marks()?,
+            no_law: own.names("no_law")?,
+            skip: own.names("skip")?,
+        })
+    }
+
     /// Every part of the file, or what stopped it.
     pub fn parts(&self, data: &[u8]) -> Result<Vec<Part>, String> {
         let mut parts = Vec::new();
@@ -252,7 +278,9 @@ impl Scan {
                 Some(_) => current |= is_article,
                 None => {
                     let at = open.start;
-                    return Err(format!("a status reader.conf doesn't have at byte {at}"));
+                    return Err(format!(
+                        "a status [reader.second] doesn't have at byte {at}"
+                    ));
                 }
             }
         }

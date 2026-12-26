@@ -9,18 +9,17 @@ fn law() -> Dated {
             ("A", "2024-01-01", Some("2024-12-31")),
             ("B", "2024-07-01", Some("2024-12-31")),
         ],
-        editions: vec![("A", SINCE), ("B", r#"{"from": "2024-07-01"}"#)],
+        editions: vec![("A", SINCE), ("B", r#"{from = "2024-07-01"}"#)],
         coverage: ("2024-01-01", "2024-12-31"),
         open_end: "",
         cases: vec![("2024-01-01", None, "A")],
     }
 }
 
-const HELD: &str = r#""held": true,
-                "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
-const UNSEEN: &str =
-    r#""held": false, "withdrawn": {"how": "deleted_unseen", "last_seen_generated_at": null}"#;
-const SEEN: &str = r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": "2024-10-01T09:00:00+02:00"}"#;
+const HELD: &str = r#"held = true,
+                file = {path = "inputs/B.xml"}"#;
+const UNSEEN: &str = r#"held = false, withdrawn = {how = "deleted_unseen"}"#;
+const SEEN: &str = r#"held = false, withdrawn = {how = "item_deleted", last_seen_generated_at = "2024-10-01T09:00:00+02:00"}"#;
 
 #[test]
 fn a_claim_needs_the_publishers_mark_and_the_mark_needs_the_claim() {
@@ -34,7 +33,7 @@ fn a_claim_needs_the_publishers_mark_and_the_mark_needs_the_claim() {
         (SEEN, "gone='no'", not),
         (UNSEEN, "", not),
         (SEEN, "", not),
-        (r#""held": false"#, "gone='yes'", left_out),
+        (r#"held = false"#, "gone='yes'", left_out),
         (HELD, "gone='yes'", left_out),
         (
             SEEN,
@@ -44,17 +43,17 @@ fn a_claim_needs_the_publishers_mark_and_the_mark_needs_the_claim() {
         (
             &SEEN.replace("item_deleted", "removed_from_manifest"),
             "gone='yes'",
-            "facts.json, TIDE: 'how' in 'withdrawn' of B",
+            "Source.toml, TIDE: 'how' in 'withdrawn' of B",
         ),
         (
             &SEEN.replace("item_deleted", "deleted_unseen"),
             "gone='yes'",
-            "facts.json, TIDE: 'how' in 'withdrawn' of B",
+            "Source.toml, TIDE: 'how' in 'withdrawn' of B",
         ),
         (
             &UNSEEN.replace("deleted_unseen", "item_deleted"),
             "gone='yes'",
-            "facts.json, TIDE: 'how' in 'withdrawn' of B",
+            "Source.toml, TIDE: 'how' in 'withdrawn' of B",
         ),
     ] {
         let swaps = [(HELD, claim)];
@@ -70,10 +69,14 @@ fn a_claim_needs_the_publishers_mark_and_the_mark_needs_the_claim() {
 #[test]
 fn a_word_that_the_other_editions_have_too_withdraws_those_as_well() {
     let root = law().write("");
-    swap(&root, "facts.json", HELD, SEEN);
-    let conf = CONF.replace("@gone", "@until");
-    let conf = conf.replace("withdrawn.yes = yes", "withdrawn.yes = 2024-12-31");
-    fs::write(root.join("reader.conf"), conf).unwrap();
+    swap(&root, "Source.toml", HELD, SEEN);
+    swap(&root, "Source.toml", "@gone", "@until");
+    swap(
+        &root,
+        "Source.toml",
+        r#"yes = ["yes"]"#,
+        r#"yes = ["2024-12-31"]"#,
+    );
     let said = command(&root, &["check-inputs".into()], |_| {});
     fs::remove_dir_all(&root).unwrap();
     let Err(Failure::Source(problem)) = said else {
@@ -88,16 +91,16 @@ fn a_word_that_the_other_editions_have_too_withdraws_those_as_well() {
 /// A register in another language, with its own words in an element of their own.
 #[test]
 fn the_words_and_their_place_are_the_publishers() {
-    let conf = "list.row = redaktsioon in aktid
-        list.work = @akt
-        list.edition = @nr
-        list.from = @alates
-        list.withdrawn = seisund
-        list.withdrawn.yes = tühistatud | ekslikult avaldatud
-        list.withdrawn.no = avaldatud
-        list.other = seisund in redaktsioon";
+    let conf = r#"[reader.list]
+row = { element = "redaktsioon", in = ["aktid"] }
+work = "@akt"
+edition = "@nr"
+from = "@alates"
+withdrawn = { at = "seisund", yes = ["tühistatud", "ekslikult avaldatud"], no = ["avaldatud"] }
+other = [{ element = "seisund", in = ["redaktsioon"] }]
+"#;
     let read = |state: &str| {
-        let list = Settings::new(conf).unwrap().list.unwrap();
+        let list = settings(conf).unwrap().list.unwrap();
         let text = format!(
             "<aktid akt='LOODE'><redaktsioon nr='1' alates='2024-01-01'>{state}</redaktsioon></aktid>"
         );
@@ -115,17 +118,14 @@ fn the_words_and_their_place_are_the_publishers() {
         assert_eq!(reason, "unsupported_status", "{state}");
     }
     for (from, to) in [
-        ("list.withdrawn.yes = tühistatud | ekslikult avaldatud", ""),
-        ("list.withdrawn.no = avaldatud", ""),
-        (
-            "list.withdrawn.no = avaldatud",
-            "list.withdrawn.no = tühistatud",
-        ),
-        ("list.withdrawn = seisund", ""),
+        (r#"yes = ["tühistatud", "ekslikult avaldatud"], "#, ""),
+        (r#", no = ["avaldatud"]"#, ""),
+        (r#"no = ["avaldatud"]"#, r#"no = ["tühistatud"]"#),
+        (r#"at = "seisund", "#, ""),
     ] {
         assert!(conf.contains(from));
         let wrong = conf.replacen(from, to, 1);
-        assert!(Settings::new(&wrong).is_err(), "{from}");
+        assert!(settings(&wrong).is_err(), "{from}");
     }
 }
 
@@ -162,7 +162,7 @@ fn a_program_states_the_mark_as_true_false_or_null() {
 fn one_marked_file_doesnt_withdraw_the_edition() {
     for (second, builds) in [(Some(true), true), (Some(false), false), (None, false)] {
         let root = law().write("");
-        swap(&root, "facts.json", HELD, SEEN);
+        swap(&root, "Source.toml", HELD, SEEN);
         let said = command(&root, &["check-inputs".into()], |readers| {
             relist(readers, move |rows| {
                 rows[1].withdrawn = Some(true);

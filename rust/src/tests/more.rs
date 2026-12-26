@@ -258,9 +258,9 @@ fn a_program_states_the_same_and_no_other_field_passes() {
 fn a_case_can_state_the_days() {
     let said = |day: &str| {
         one_day(&[], |root, readers| {
-            let status = r#""status": "current""#;
-            let more = format!(r#"{status}, "effective_from": "{day}""#);
-            swap(root, "cases.json", status, &more);
+            let status = r#"status = "current""#;
+            let more = format!(r#"{status}, effective_from = "{day}""#);
+            swap(root, "tests/cases.toml", status, &more);
             reread(readers, |reading| {
                 for unit in &mut reading.units {
                     unit.more = members(DAYS);

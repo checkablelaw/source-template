@@ -2,11 +2,11 @@
 
 A starter for a new Checkable Law Source: a publisher's files, frozen byte for byte, with a reader that finds an article in the edition that was in force on a given day. It comes with an invented law from an invented country, Examplia, so you can run it before you have any data.
 
-One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `reader.conf`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how.
+One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `Source.toml`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how.
 
 This page is about laws. For papers, rulings and other documents, or for links between them, read [Documents and links](PROFILES.md).
 
-You need Rust 1.88 or later and a C linker. [The Rust book](https://doc.rust-lang.org/book/ch01-01-installation.html) says how to install both on Linux, macOS and Windows. On Debian or Ubuntu, `sudo apt install gcc` gives you the linker. The core has no dependencies, so after installing those you need no account, service or network. Some commands under [Replace the example](#replace-the-example) also use `perl` and `shasum`. Making your own repository from this template and asking for a review take a GitHub account.
+You need Rust 1.88 or later and a C linker. [The Rust book](https://doc.rust-lang.org/book/ch01-01-installation.html) says how to install both on Linux, macOS and Windows. On Debian or Ubuntu, `sudo apt install gcc` gives you the linker. The first build downloads the crate `toml` and what it needs. After that, you need no account, service or network. Some commands under [Replace the example](#replace-the-example) also use `perl` and `shasum`. Making your own repository from this template and asking for a review take a GitHub account.
 
 ## Try it
 
@@ -15,7 +15,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 1. Build the core. The second line gives it a short name in this terminal.
 
    ```sh
-   cargo build --release --locked --offline --manifest-path rust/Cargo.toml
+   cargo build --release --locked --manifest-path rust/Cargo.toml
    alias core=rust/target/release/checkable-source
    ```
 
@@ -29,7 +29,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
-   no check of its own	only facts.json says which language the files are in, when the list was made, when each edition was shown and what an edition without an end means. Compare those with the publisher
+   no check of its own	only Source.toml says which language the files are in, when the list was made, when each edition was shown and what an edition without an end means. Compare those with the publisher
    edition not read	EX-LANTERN 2023-01-01	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	not_examplia_xml at byte 0	no article in this whole edition can be found or cited
    status	EX-LANTERN 2024-01-01	5 current; 0 not_yet_in_force; 0 repealed; 0 unknown
    status	EX-LANTERN 2025-01-01	7 current; 2 not_yet_in_force: 4, 4(1); 1 repealed: 2(2); 0 unknown
@@ -37,7 +37,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words: bytes 171 to 203
    ```
 
-   The last six lines ask a person to look, and `build-package` prints them too. A program in `inputs.program` can [check your files itself](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `cases.json` expects another answer there or `outline.json` describes it. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+   The last six lines ask a person to look, and `build-package` prints them too. A program of your own can [check your files too](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `tests/cases.toml` expects another answer there or `outline.json` describes it. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
 
 3. Look up article 2(1) on a day in 2024.
 
@@ -63,7 +63,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
 
    `start` and `end` are byte offsets into the file, and `confirmed_by` says what else found the same place. Ask for 2025-05-01 and the answer is three candles, from the next edition.
 
-4. Build the package. This also asks every question in `cases.json` and refuses when an answer differs, so it's the test of your Source.
+4. Build the package. This also asks every question in `tests/cases.toml` and refuses when an answer differs, so it's the test of your Source.
 
    ```sh
    core build-package /tmp/lantern
@@ -87,28 +87,28 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
 ## Replace the example
 
 1. Replace the folder `inputs/EX-LANTERN/` with the publisher's files, unchanged, and the publisher's own list of editions.
-2. Write a row for each file in `inputs/RETRIEVAL.tsv`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`).
-3. Describe the Source in `facts.json`: its name, jurisdiction, language and rights, and each edition with the days it was in force. Give each law one entry with all its editions. List every edition the publisher lists for the days you cover, and give one you don't hold `"held": false`. Remove `open_end`. When your publisher leaves out end dates, read [Editions without an end date](#editions-without-an-end-date) first, because other rules apply. End `coverage` no later than the day the publisher made its list, unless one of the cases in [Days after the list was made](#days-after-the-list-was-made) applies.
+2. Write a `[[files]]` entry for each file in `inputs/retrieval.toml`: its address, when you retrieved it, its size (`wc -c <file>`) and your SHA-256 (`shasum -a 256 <file>`). Leave out an address or time that nobody recorded.
+3. Describe the Source in `Source.toml`: its name, jurisdiction, register, language and rights, and each edition with the days it was in force. Leave out what the publisher doesn't state, because TOML has no null. The core refuses a key it doesn't know. Give each law one `[[works]]` with all its editions. A table such as `[works.publisher_manifest]` belongs to the last `[[works]]` above it. List every edition the publisher lists for the days you cover, and give one you don't hold `held = false`. Remove `[works.open_end]`. When your publisher leaves out end dates, read [Editions without an end date](#editions-without-an-end-date) first, because other rules apply. End `coverage` no later than the day the publisher made its list, unless one of the cases in [Days after the list was made](#days-after-the-list-was-made) applies.
    - `jurisdiction` is two lowercase letters, such as `nl` or `eu`.
    - `package.name` is lowercase letters, digits and single hyphens, such as `example-law`. Leave out `source-` and the jurisdiction: the Registry makes `nl-example-law` of `nl` and `example-law`. The name of your repository is free.
    - `package.version` looks like `0.1.0` or `0.2.0-beta.1`.
-   - `rights` needs `retain`, `redistribute` and `attribution`, each `permitted`, `forbidden` or `unknown`. Write `unknown` until you know. These are limits on keeping the files, passing them on and naming the publisher, so no command here stops on `forbidden` or `unknown`. The Registry only keeps files with `retain` as `permitted`.
+   - `[rights]` needs `retain`, `redistribute` and `attribution`, each `permitted`, `forbidden` or `unknown`. Write `unknown` until you know. These are limits on keeping the files, passing them on and naming the publisher, so no command here stops on `forbidden` or `unknown`. The Registry only keeps files with `retain` as `permitted`.
    - `attribution` can also be `required`, when the publisher wants to be named by whoever passes the files on. [Name the publisher](#name-the-publisher) shows the text that goes with it.
-   - `rights.evidence` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` for a law, and go on. The licence of the code in this repository says nothing about those files.
+   - `[[rights.evidence]]` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` for a law, and go on. The licence of the code in this repository says nothing about those files.
 4. Rewrite `inputs/PROVENANCE.md` for your files, and [show in it which words are the law](#show-which-words-are-the-law). Rewrite `CONTRIBUTORS.md` for your repository. In `NOTICE`, keep the lines about the code and replace the ones about the example. Check that the publisher lets you redistribute the files before you make the repository public.
-5. Describe your publisher's formats in `reader.conf`, as [the core's page](rust/README.md#describe-a-format-in-readerconf) says, or write a reader. Leave the `second.` lines out for now: every command except `build-package` works without them. Empty `outline.json` to `{}`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `edition not read` for a file your reader should read, the same line gives the reason and the byte. `unsupported_structure` is often an element that `other` doesn't list.
-6. Replace the lookups in `cases.json`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
-7. Add an outline to `outline.json` for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
+5. Describe your publisher's formats under `[reader]` in `Source.toml`, as [the core's page](rust/README.md#describe-a-format-in-sourcetoml) says, or write a reader. Leave `[reader.second]` out for now: every command except `build-package` works without it. Remove `outline.json`, because the checks refuse outlines for editions you don't hold. When `check-inputs` says `edition not read` for a file your reader should read, the same line gives the reason and the byte. `unsupported_structure` is often an element that `other` doesn't list.
+6. Replace the lookups in `tests/cases.toml`, as [the next section](#write-down-the-right-answers) says. A case that expects `absent_in_edition` fails until step 8, because one reading can't prove an absence.
+7. Write an outline in a new `outline.json` for each edition where you want to state that an article is absent. `check-inputs` refuses an outline for a file your reader can't read.
 8. Add the second reading, as [Read each file twice](#read-each-file-twice) says.
-9. Remove the folder `python/` when you don't use it, and the job `readers` from `.github/workflows/ci.yml`. Run `check-inputs` and `build-package` again, then replace this README.
+9. Remove the folder `python/` when you don't use it, and the jobs `readers` and `licences` from `.github/workflows/ci.yml`. Run `check-inputs` and `build-package` again, then replace this README.
 
 Leave the rest of `rust/` as it is, apart from a reader you write in `rust/src/main.rs`.
 
 ### Write down the right answers
 
-`build-package` refuses when your reader's answer differs from `cases.json` or `outline.json`. That only proves something when you write the cases from the publisher's file, and check every line of the outline against it.
+`build-package` refuses when your reader's answer differs from `tests/cases.toml` or `outline.json`. That only proves something when you write the cases from the publisher's file, and check every line of the outline against it.
 
-A `found` case in `cases.json` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and its [`status`](#the-status-of-an-article). This command finds the place of a text without the reader:
+A `found` case in `tests/cases.toml` states the exact `text`, its first byte as `start`, the byte after its last one as `end`, and its [`status`](#the-status-of-an-article). Leave out `paragraph` when you ask for a whole article. Put a text with quotes or line breaks between `'''`: TOML drops a line break right after the first `'''`, and keeps one before the last. This command finds the place of a text without the reader:
 
 ```sh
 perl -0777 -ne 'BEGIN { $t = shift } $n = () = /\Q$t\E/g; $s = index $_, $t; print "$n $s ", $s + length $t, "\n"' '<para number="1">A paper lantern holds at most two candles.</para>' inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml
@@ -140,7 +140,7 @@ An entry only counts when nothing is left where the article could still be. Othe
 - markup, titles and other parts without law where the number occurs, for an article also inside other articles
 - an article whose label can stand for the one you ask about, such as `7 and 8`, `5-9`, `5 ff.` or `Final article`
 - for a paragraph, any paragraph of the same article whose label can stand for it or hold it, such as `2-4`, `2 ff.` or `iii`
-- a file in `RETRIEVAL.tsv` that belongs to no edition in `facts.json`, such as an annex the publisher keeps apart: it counts for every law and edition
+- a file in `inputs/retrieval.toml` that belongs to no edition in `Source.toml`, such as an annex the publisher keeps apart: it counts for every law and edition
 
 [When an absence counts](rust/README.md#when-an-absence-counts) says which labels and titles the core understands, and which it doesn't. State an absence in the spelling the file uses.
 
@@ -162,7 +162,7 @@ The reader finds article 1 and leaves the annex out, so article 7 could still be
 ]}]
 ```
 
-A file that belongs to no edition needs one mention for the whole file. Read all of it, then give its path in `file` instead of `at`, with the SHA-256 from `RETRIEVAL.tsv`:
+A file that belongs to no edition needs one mention for the whole file. Read all of it, then give its path in `file` instead of `at`, with the SHA-256 from `inputs/retrieval.toml`:
 
 ```json
 {"file": "inputs/<law>/annex.xml", "sha256": "<its SHA-256>", "reason": "the annex lists tide times and has no articles"}
@@ -176,11 +176,11 @@ Give every place its own mention and its own reason. When two entries point at t
 
 A reader that skips an article, or ends it one byte early, gives no error: the package lacks the article or holds a cut-off text. A second reading that finds other places or numbers shows the mistake. So `build-package` refuses an edition your reader can read until it's read twice. `check-inputs` and `lookup` work without it, and `check-inputs` then reports `read once, so no package`. An outline doesn't replace the second reading, because one copied from your reader has the same mistakes.
 
-The core has a second reading of its own. You describe the format again in the `second.` lines of `reader.conf`, and separate code follows them. When those lines can't describe it, name a program in `parts.program`. For the file with the annex above, a list made by hand is enough:
+The core has a second reading of its own. You describe the format again in `[reader.second]`, and separate code follows that. When that table can't describe it, name a program as `parts` in `[reader.programs]`. For the file with the annex above, a list made by hand is enough:
 
 ```sh
 #!/bin/sh
-# parts.sh, named in reader.conf as: parts.program = sh parts.sh
+# parts.sh, named in [reader.programs] as: parts = ["sh", "parts.sh"]
 # The SHA-256 is that of the file: article 1, then the annex.
 case $(shasum -a 256 | cut -c 1-64) in
   a20df3e5ead22a7a9590ef504efd28e8d2b5df10bf38c25a8104ab6361cd7a73) cat <<'PARTS' ;;
@@ -224,54 +224,37 @@ The BWB marks its articles, so there `unknown` is refused as `status_unknown_in_
 
 | The line says | What to do |
 | --- | --- |
-| `reader.conf doesn't describe the publisher's marks` | Add the lines below |
-| `the file has no '@status' on the article itself` | Look at the opening tag of the articles it names. If the mark is there under another name, correct it in `status` and `second.status`. If there's no mark, the publisher left it out, and there's no package with this file |
+| `[reader] doesn't describe the publisher's marks` | Add the lines below |
+| `the file has no '@status' on the article itself` | Look at the opening tag of the articles it names. If the mark is there under another name, correct it in `status` of both readings. If there's no mark, the publisher left it out, and there's no package with this file |
 | `your own reader returns 'unknown'` | Return the publisher's mark as `status`, in the second reading too. If the file has no mark, keep `unknown`: there's no package with this file |
 
-The BWB writes its mark on the article, as in `<artikel status="goed">`. These lines in `reader.conf` say what each word means, once for each reading:
+The BWB writes its mark on the article, as in `<artikel status="goed">`. These lines say what each word means, once for each reading. Add each `status` to the table of that name that you already have in `Source.toml`:
 
-```text
-status = @status
-status.current = goed
-status.not_yet_in_force = nogniet
-status.repealed = vervallen
-second.status = @status
-second.status.current = goed
-second.status.not_yet_in_force = nogniet
-second.status.repealed = vervallen
+```toml
+[reader.edition]
+status = { attribute = "@status", current = ["goed"], not_yet_in_force = ["nogniet"], repealed = ["vervallen"] }
+
+[reader.second]
+status = { attribute = "@status", current = ["goed"], not_yet_in_force = ["nogniet"], repealed = ["vervallen"] }
 ```
 
-Then set `status` in your `found` cases to what the file says, and update the rows in `outline.json` if you have them. Run `check-inputs` again: its `status` lines count the articles and paragraphs for each status. With the lines for one reading only, it gives `status_differs_from_second_reading`.
-
-#### Move from 'repealed' to 'status'
-
-An older core had `repealed`, with `true`, `false` or `null`. This core has `status` in its place, and refuses the old form. To move a Source:
-
-1. In `reader.conf`, replace `repealed = @status vervallen` with the lines for `status` and `second.status` above, in your publisher's own words. The old line named only the word for repealed. Now every word in your files needs a line, or the edition isn't read.
-2. Run `check-inputs`. For an edition it can't read it prints `edition not read` with the reason and the place. `unsupported_status` means a word is missing in `reader.conf`.
-3. Read its `status` lines and compare them with the files.
-4. In every `found` case in `cases.json`, replace `repealed` with `status`. `true` becomes `"repealed"`. Look up the word for the others in the file: `false` also covered text that isn't in force yet, and text without a mark.
-5. Do the same for the third value in each row of `outline.json`.
-6. A reader of your own returns `status` in place of `repealed`, in both readings.
-7. Run `build-package`, and give the package a new version in `facts.json`: its indexes and its pin change.
-8. For the BWB, name each edition [as the BWB does](#the-name-of-an-edition-in-the-bwb), and leave `until` out of `shown` where it says `9999-12-31`. This core refuses both.
-9. Commit everything you changed in one commit, with `source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
+Then set `status` in your `found` cases to what the file says, and update the rows in `outline.json` if you have them. Run `check-inputs` again: its `status` lines count the articles and paragraphs for each status. With `status` for one reading only, it gives `status_differs_from_second_reading`.
 
 ### The edition a file names
 
-When a file states its own law and edition, the reader returns them, and `check-inputs` refuses the file if they differ from `facts.json`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, leave `work` and `edition` out of `reader.conf`, or return `null`. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
+When a file states its own law and edition, the reader returns them, and `check-inputs` refuses the file if they differ from `Source.toml`. This catches a publisher who puts the wrong text under the right name, with digests that agree. When the file states no edition, leave `work` and `edition` out of `[reader.edition]`, or return `null` from your own reader. `check-inputs` then reports `names no edition`, and only the publisher's list ties the text to its edition.
 
 #### The name of an edition in the BWB
 
 The BWB names an edition by its first day and a number, such as `2025-01-01_0`. For this register the Engine makes the address in a citation from that name. With `2025-01-01` alone, the publisher sends a reader on to another edition, which can say something else. So `check-inputs` compares the address with the file in the publisher's list and with the `url` you downloaded from, and refuses a difference as `cited_address_differs`. That `url` has to be the whole address in the register, with `http` or `https`. A mirror or a missing `url` is refused too. The core can't see whether you wrote down the address you really used.
 
-Take the name from the list with `list.edition = @label` in `reader.conf`, and use the same name in `facts.json` and `cases.json`. Leave the line `edition` out: the file itself states only the day. This applies to `"jurisdiction": "nl"` with `"register": "BWB"`. In every other register an edition is called what its own publisher calls it, which can be a day.
+Take the name from the list with `edition = "@label"` in `[reader.list]`, and use the same name in `Source.toml` and `tests/cases.toml`. Leave `edition` out of `[reader.edition]`: the file itself states only the day. This applies to `jurisdiction = "nl"` with `register = "BWB"`. In every other register an edition is called what its own publisher calls it, which can be a day.
 
 ### Two editions for the same day
 
-A publisher can replace an edition by another one for the same days, for instance to correct a mistake. Both stay in `facts.json`, each with its own `shown`: the days on which the publisher showed that edition. `lookup` answers from the edition that was in force on the day you ask about and shown on the day in `--as-known-on`. Without that option it takes the day in `generated_at`, when the publisher made its list. The day of the change belongs to the new edition, so `shown` of the old one ends the day before. A case in `cases.json` can state `as_known_on` too, and needs it for an edition that was replaced.
+A publisher can replace an edition by another one for the same days, for instance to correct a mistake. Both stay in `Source.toml`, each with its own `shown`: the days on which the publisher showed that edition. `lookup` answers from the edition that was in force on the day you ask about and shown on the day in `--as-known-on`. Without that option it takes the day in `generated_at`, when the publisher made its list. The day of the change belongs to the new edition, so `shown` of the old one ends the day before. A case in `tests/cases.toml` can state `as_known_on` too, and needs it for an edition that was replaced.
 
-The days in `shown` and `--as-known-on` are days in Amsterdam, because the Engine counts them there. When your publisher is in another time zone, work out the day in Amsterdam from the time it states. Then write `"shown_in": "Europe/Amsterdam"` next to `generated_at`. Without it, `check-inputs` refuses a list from another zone as `shown_clock_not_stated` when an edition within your coverage was replaced or withdrawn. A time in UTC counts as another zone too. `check-inputs` can't check the conversion, so it prints `shown days rest on your conversion`. It also can't see that a country shares Amsterdam's offset for part of the year only, so convert those days yourself.
+The days in `shown` and `--as-known-on` are days in Amsterdam, because the Engine counts them there. When your publisher is in another time zone, work out the day in Amsterdam from the time it states. Then write `shown_in = "Europe/Amsterdam"` next to `generated_at`. Without it, `check-inputs` refuses a list from another zone as `shown_clock_not_stated` when an edition within your coverage was replaced or withdrawn. A time in UTC counts as another zone too. `check-inputs` can't check the conversion, so it prints `shown days rest on your conversion`. It also can't see that a country shares Amsterdam's offset for part of the year only, so convert those days yourself.
 
 Leave `until` out of `shown` while the publisher still shows the edition. Some publishers write a day far ahead then, such as `9999-12-31`. The core refuses every `until` after the day the list was made: the Engine would tell readers that the edition was replaced.
 
@@ -281,22 +264,22 @@ Leave `until` out of `shown` while the publisher still shows the edition. Some p
 | `outside_knowledge` | The day in `--as-known-on` ends after the publisher made its list |
 | `not_confirmed` | The edition was registered after the day in `--as-known-on`, and the register was already live at the end of that day. Or nobody knows when the publisher showed it |
 
-A register is live from the moment the publisher adds each edition to it on publication. When you know that moment, state it for the law in `facts.json` as `register_live_from`, and how you know it as `register_live_from_basis`: `publisher_stated` or `inferred_from_register`. Without it, `lookup` only answers `not_confirmed` for an edition with an unknown `shown`.
+A register is live from the moment the publisher adds each edition to it on publication. When you know that moment, state it for the law, next to `coverage`, as `register_live_from`, and how you know it as `register_live_from_basis`: `publisher_stated` or `inferred_from_register`. Without it, `lookup` only answers `not_confirmed` for an edition with an unknown `shown`.
 
-When the publisher states neither when it showed an edition nor when it registered it, write `null` for both `shown` and `registered_at`. Any question with `--as-known-on` then gets `not_confirmed`. A question without it gets its normal answer from `lookup`. The Engine only does the same when `generated_at_basis` is `http_date`, and otherwise answers `not_confirmed` too. When the publisher gives a registration time without a time zone, that's no moment you can compare: write `null` too, and quote the time as it stands in `inputs/PROVENANCE.md`. A withdrawn edition can't have `null` here, because the Engine refuses it.
+When the publisher states neither when it showed an edition nor when it registered it, leave out both `shown` and `registered_at`. Any question with `--as-known-on` then gets `not_confirmed`. A question without it gets its normal answer from `lookup`. The Engine only does the same when `generated_at_basis` is `http_date`, and otherwise answers `not_confirmed` too. When the publisher gives a registration time without a time zone, that's no moment you can compare: leave out both then too, and quote the time as it stands in `inputs/PROVENANCE.md`. A withdrawn edition needs both, because the Engine refuses it without them.
 
-With a `shown` of `null`, the Engine only gives a text when it knows the one download the file came from. The core writes that into the package as an observation, with the `url` and `retrieved_at` from the file's row in `RETRIEVAL.tsv`. It names the publisher as the origin, so don't let it do that for a copy you got from someone else. `check-inputs` refuses a row without a full address and a time such as `2026-12-02T10:00:00Z` as `no_single_download`.
+Without a `shown`, the Engine only gives a text when it knows the one download the file came from. The core writes that into the package as an observation, with the `url` and `retrieved_at` from the file's entry in `inputs/retrieval.toml`. It names the publisher as the origin, so don't let it do that for a copy you got from someone else. `check-inputs` refuses an entry without a full address and a time such as `2026-12-02T10:00:00Z` as `no_single_download`.
 
 The observation also says how that address follows from the publisher's list. For [a file from an archive](#a-file-from-an-archive) that's the address of the ZIP, so keep the ZIP in `inputs/` with a full address. An observation follows one of two ways, never both:
 
-- The list states the address. The reader returns it as `address`, as the list writes it, and the observation has it as `catalogue_item`. It can only differ from the `url` in `RETRIEVAL.tsv` by `http` or `https`. When the publisher redirected you from it, put it in a column `redirected_from`, in the row of the file you downloaded.
-- The list states no address, but you can work it out from what the list does state. Say how with `address_pattern`, next to `publisher_manifest` in `facts.json`:
+- The list states the address. The reader returns it as `address`, as the list writes it, and the observation has it as `catalogue_item`. It can only differ from the `url` in `inputs/retrieval.toml` by `http` or `https`. When the publisher redirected you from it, put it in `redirected_from`, in the entry of the file you downloaded.
+- The list states no address, but you can work it out from what the list does state. Say how with `address_pattern`, next to the law's `coverage` in `Source.toml`:
 
-```json
-"address_pattern": "https://laws.example/{identifier}/{date}/text.html"
+```toml
+address_pattern = "https://laws.example/{identifier}/{date}/text.html"
 ```
 
-`{identifier}` is the law's identifier and `{date}` the edition's first day. When the publisher gives each edition a number of its own and uses that in its addresses, write `{edition}`, as in `https://laws.example/act/{edition}/xml`. A pattern has `{edition}`, or both of the others, and can have all three. The core takes the number from the `edition` in the publisher's row, so that has to be the `edition` in `facts.json` too. It has to be in one row only. A row of another law with the same number counts as well, in any publisher's list of your Source, unless the pattern has `{identifier}`.
+`{identifier}` is the law's identifier and `{date}` the edition's first day. When the publisher gives each edition a number of its own and uses that in its addresses, write `{edition}`, as in `https://laws.example/act/{edition}/xml`. A pattern has `{edition}`, or both of the others, and can have all three. The core takes the number from the `edition` in the publisher's row, so that has to be the `edition` in `Source.toml` too. It has to be in one row only. A row of another law with the same number counts as well, in any publisher's list of your Source, unless the pattern has `{identifier}`.
 
 The core fills in the pattern and compares it with the `url` you downloaded from, which has to be exactly the same. The observation then has a `derived_address` instead, with the address, the pattern, the identifier, the date and the path of the list, and with `{edition}` the edition too. A derived address doesn't show that the publisher confirms the bytes, or that a missing article isn't there. Write in `inputs/PROVENANCE.md` where the pattern comes from.
 
@@ -310,24 +293,39 @@ The core fills in the pattern and compares it with the `url` you downloaded from
 | `derived_edition_not_in_list` | The reader returns an edition that isn't in the list's own bytes |
 | `address_listed_and_derived` | There's an `address_pattern`, but the list states the address |
 | `observation_with_another_address` | An observation you wrote yourself names another address than the core finds |
+| `observation_of_another_file` | An observation you wrote yourself isn't of the file that the edition holds |
 
-Observations you write in `facts.json` yourself stay as they are. Exactly one of them can have `publisher` as its `origin`. It has to be the download of these bytes, with the same `catalogue_item` or `derived_address` that the core would write.
+You can write an observation yourself, below the edition it's about. Do that when you want to state `member`, the name of the file inside its ZIP, because the core leaves it out:
 
-`generated_at` can be the time of the answer itself, from its `Date` header, when the publisher states no time for its list. Say so with `"generated_at_basis": "http_date"` in `publisher_manifest`. No edition can then have a `shown`, because the time of an answer doesn't say what the publisher showed before.
-
-`check-inputs` refuses two editions that were in force and shown on the same days within your coverage, unless the publisher withdrew one and you mark it in `facts.json`. A withdrawn edition has `"held": false` and a `withdrawn` object:
-
-```json
-"withdrawn": {"how": "item_deleted", "last_seen_generated_at": "2026-11-01T09:00:00+00:00"}
+```toml
+[[works.editions.observations]]
+observed_at = "2026-12-02T10:00:00Z"
+origin = "publisher"
+url = "https://laws.example/files/DOC_1"
+member = "act.xml"
+catalogue_item = "https://laws.example/files/DOC_1"
+verified = false
+file = { path = "inputs/DOC_1/act.xml", sha256 = "<its SHA-256>" }
 ```
 
-The publisher's list has to mark that edition as withdrawn, and your reader of the list has to return the mark: [`list.withdrawn`](rust/README.md#describe-a-format-in-readerconf) in `reader.conf`, or `withdrawn` from your own reader. Without the mark, `check-inputs` refuses the claim as `withdrawal_not_in_publisher_list`. The other way round, it refuses a marked edition without `withdrawn` as `withdrawn_in_publisher_list`. An edition that is missing from the list doesn't prove a withdrawal, because the list doesn't say whether it was ever there, when it left or why. The shared core therefore doesn't accept the Engine's third value for `how`, `removed_from_manifest`.
+It can only be of the file that the edition holds. Exactly one observation can have `publisher` as its `origin`. It has to be the download of these bytes, with the same `catalogue_item` or `derived_address` that the core would write. The core adds the file's size and `reading`, `index` or `unreadable` itself. The last three aren't keys in `Source.toml`.
 
-`last_seen_generated_at` is the `generated_at` of the last publisher's list that showed the edition as live, or `null` when you never saw such a list. `how` is `item_deleted` with such a time, and `deleted_unseen` with `null`. Nothing checks that time, so write one only when you kept that earlier list. `last_seen_generated_at` has to be before `generated_at`. If it isn't, `check-inputs` refuses the edition as `withdrawn_edition_still_shown`, and you need a later list.
+`generated_at` can be the time of the answer itself, from its `Date` header, when the publisher states no time for its list. Say so with `generated_at_basis = "http_date"` in `[works.publisher_manifest]`. No edition can then have a `shown`, because the time of an answer doesn't say what the publisher showed before.
 
-`shown` of a withdrawn edition has to run as long as an older edition was shown: until the older one's last day, or at least until the day in `generated_at` when the publisher still shows it. An edition is older when it was in force earlier or shown earlier. Otherwise the Engine gives the older text without naming the withdrawn edition, and `check-inputs` refuses it as `edition_passed_over`. Give the older edition its `found` case on a day when it was the only one: start `coverage` earlier, or add an `as_known_on`. On the days when a withdrawn edition and another one were both shown, `lookup` stops and names them, because only the Engine can weigh a withdrawn edition. The Engine can answer with the other edition, also when that is the older one, and names the withdrawn one. `check-inputs` prints each such pair as `withdrawn edition`. Only write `withdrawn` when the publisher shows that it took the edition back. A publisher that moves the start of an edition replaces it: leave `withdrawn` out, and end `shown` of the old one the day before the change. When you miss the file or doubt it, write only `"held": false`. A lookup that reaches that edition then gives no text.
+`check-inputs` refuses two editions that were in force and shown on the same days within your coverage, unless the publisher withdrew one and you mark it in `Source.toml`. A withdrawn edition has `held = false` and `withdrawn`:
 
-Give an edition `"held": false` while no question can reach it, for instance because it began after your coverage. It can't have a `found` case, and `build-package` refuses a readable edition without one. When `shown` begins after `generated_at` and an edition you hold was in force on the same days, `check-inputs` refuses it as `edition_passed_over`, because a lookup would give the older text. End `coverage` before the new edition began.
+```toml
+held = false
+withdrawn = { how = "item_deleted", last_seen_generated_at = "2026-11-01T09:00:00+00:00" }
+```
+
+The publisher's list has to mark that edition as withdrawn, and your reader of the list has to return the mark: [`withdrawn`](rust/README.md#describe-a-format-in-sourcetoml) in `[reader.list]`, or `withdrawn` from your own reader. Without the mark, `check-inputs` refuses the claim as `withdrawal_not_in_publisher_list`. The other way round, it refuses a marked edition without `withdrawn` as `withdrawn_in_publisher_list`. An edition that is missing from the list doesn't prove a withdrawal, because the list doesn't say whether it was ever there, when it left or why. The shared core therefore doesn't accept the Engine's third value for `how`, `removed_from_manifest`.
+
+`last_seen_generated_at` is the `generated_at` of the last publisher's list that showed the edition as live. Leave it out when you never saw such a list. `how` is `item_deleted` with such a time, and `deleted_unseen` without one. Nothing checks that time, so write one only when you kept that earlier list. `last_seen_generated_at` has to be before `generated_at`. If it isn't, `check-inputs` refuses the edition as `withdrawn_edition_still_shown`, and you need a later list.
+
+`shown` of a withdrawn edition has to run as long as an older edition was shown: until the older one's last day, or at least until the day in `generated_at` when the publisher still shows it. An edition is older when it was in force earlier or shown earlier. Otherwise the Engine gives the older text without naming the withdrawn edition, and `check-inputs` refuses it as `edition_passed_over`. Give the older edition its `found` case on a day when it was the only one: start `coverage` earlier, or add an `as_known_on`. On the days when a withdrawn edition and another one were both shown, `lookup` stops and names them, because only the Engine can weigh a withdrawn edition. The Engine can answer with the other edition, also when that is the older one, and names the withdrawn one. `check-inputs` prints each such pair as `withdrawn edition`. Only write `withdrawn` when the publisher shows that it took the edition back. A publisher that moves the start of an edition replaces it: leave `withdrawn` out, and end `shown` of the old one the day before the change. When you miss the file or doubt it, write only `held = false`. A lookup that reaches that edition then gives no text.
+
+Give an edition `held = false` while no question can reach it, for instance because it began after your coverage. It can't have a `found` case, and `build-package` refuses a readable edition without one. When `shown` begins after `generated_at` and an edition you hold was in force on the same days, `check-inputs` refuses it as `edition_passed_over`, because a lookup would give the older text. End `coverage` before the new edition began.
 
 ### Editions without an end date
 
@@ -335,14 +333,17 @@ Some publishers state when an edition starts, but not when it ends. Then only it
 
 What you can do depends on that explanation:
 
-- Without one, only the first day counts. CELLAR, the EU's repository, gives each consolidation a date and no end. Give each consolidation a Source of its own, with the publisher's full list, only that edition in `facts.json`, and `coverage` from and until its date. A question about that day gets the edition's text, and any other day gets `outside_coverage`. Leave the files of the other editions out of `inputs/`: a file that belongs to no edition leaves every absence unproven until you mention it. For each earlier edition without an end, `check-inputs` prints `end not known`, because it may still have been in force.
-- When the publisher says that an edition without an end is still in force, quote that in `facts.json`, next to the law's `coverage`, with its source and the day you checked it:
+- Without one, only the first day counts. CELLAR, the EU's repository, gives each consolidation a date and no end. Give each consolidation a Source of its own, with the publisher's full list, only that edition in `Source.toml`, and `coverage` from and until its date. A question about that day gets the edition's text, and any other day gets `outside_coverage`. Leave the files of the other editions out of `inputs/`: a file that belongs to no edition leaves every absence unproven until you mention it. For each earlier edition without an end, `check-inputs` prints `end not known`, because it may still have been in force.
+- When the publisher says that an edition without an end is still in force, quote that for the law in `Source.toml`, with its source and the day you checked it:
 
-  ```json
-  "open_end": {"statement": "<what the publisher says>", "source": "<where it says so>", "checked_on": "2026-12-22"}
+  ```toml
+  [works.open_end]
+  statement = "<what the publisher says>"
+  source = "<where it says so>"
+  checked_on = "2026-12-22"
   ```
 
-  `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on the publisher's word`. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless the publisher showed the two on different days and `shown` says so. When the statement is refused, remove `open_end` and give each edition a Source of its own with one day, as above.
+  `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on the publisher's word`. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless the publisher showed the two on different days and `shown` says so. When the statement is refused, remove `[works.open_end]` and give each edition a Source of its own with one day, as above.
 
 The core can't see that a list is incomplete, so freeze the publisher's whole list. A day in `coverage` on which no edition was in force is refused as `day_without_edition`.
 
@@ -352,12 +353,16 @@ Some publishers write a far day, such as `9999-12-31`, when they know no end. A 
 
 `check-inputs` refuses a later end of `coverage` as `end_not_proven`, or as `end_not_stated` for an edition without an end date. It accepts later days in three cases:
 
-- The list has an edition that begins the day after the end date, and the publisher already showed it when it made the list. Add that edition to `facts.json` with its own `shown`, also when you don't hold it. When the publisher doesn't say since when it shows the edition, `null` counts too, because the list itself has it. A withdrawn edition proves nothing. `coverage` can then run until the end date.
+- The list has an edition that begins the day after the end date, and the publisher already showed it when it made the list. Add that edition to `Source.toml` with its own `shown`, also when you don't hold it. When the publisher doesn't say since when it shows the edition, it counts without a `shown` too, because the list itself has it. A withdrawn edition proves nothing. `coverage` can then run until the end date.
 - An edition begins after the list was made. Its first day counts, and later days need one of the other two cases.
-- You state that the end date is real, because the publisher says so, for instance in an act that expires. Quote that in `facts.json`, next to `coverage`:
+- You state that the end date is real, because the publisher says so, for instance in an act that expires. Quote that for the law in `Source.toml`:
 
-  ```json
-  "stated_end": {"day": "2027-06-30", "statement": "<what the publisher says>", "source": "<where it says so>", "checked_on": "2026-12-22"}
+  ```toml
+  [works.stated_end]
+  day = "2027-06-30"
+  statement = "<what the publisher says>"
+  source = "<where it says so>"
+  checked_on = "2026-12-22"
   ```
 
   It only counts for an edition that ends on `day`. The core can't check your statement: it only prints it as `days rest on your statement`, and a reviewer has to compare it with the source. Never use it for a day that means "no end known".
@@ -368,39 +373,41 @@ The list can be made on one day for the publisher and on another in Amsterdam, w
 
 ### Two digests
 
-Your SHA-256 in `RETRIEVAL.tsv` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `facts.json` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
+Your SHA-256 in `inputs/retrieval.toml` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `Source.toml` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-`check-inputs` compares each edition in `facts.json` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. The reader of that list must return what each row states and nothing you worked out yourself.
+`check-inputs` compares each edition in `Source.toml` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. The reader of that list must return what each row states and nothing you worked out yourself.
 
-If the publisher states no SHA-512, write `null`. Never fill in your own. `check-inputs` then reports `own digest only` with the file's SHA-256, and the package says that the publisher states none. Someone who changes the file can change its row in `RETRIEVAL.tsv` too, so compare that SHA-256 with one you noted somewhere else. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
+If the publisher states no SHA-512, leave `publisher_sha512` out. Never fill in your own. `check-inputs` then reports `own digest only` with the file's SHA-256, and the package says that the publisher states none. Someone who changes the file can change its entry in `inputs/retrieval.toml` too, so compare that SHA-256 with one you noted somewhere else. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart.
 
 A catalogue can list one edition more than once, for instance once for each of its files. That's fine when the days are the same in every row and exactly one row names your file. Otherwise it's `edition_twice_in_publisher_list`.
 
 ### Digests in a list of their own
 
-Some publishers state the days of their editions in one list and the digests of their files in another. CVDR, the Dutch register of local law, does. Freeze both, and name the second one next to `publisher_manifest`:
+Some publishers state the days of their editions in one list and the digests of their files in another. CVDR, the Dutch register of local law, does. Freeze both, and name the second one next to `[works.publisher_manifest]`:
 
-```json
-"digest_list": {"path": "inputs/<law>/digests.xml", "url": "<its address>"}
+```toml
+[works.digest_list]
+path = "inputs/<law>/digests.xml"
+url = "<its address>"
 ```
 
-The core looks up the file's name from the first list in the second, and then treats the digest as if both came from one list. It refuses a name with two digests as `file_ambiguous_in_digest_list`, and two lists that disagree as `digests_differ_between_lists`. A digest in a list of its own shows which bytes have that name, and not which edition they are, so a file name that two editions share is still refused. `reader.conf` can't describe this list. It needs a [reader in Rust or a program](rust/README.md#write-a-reader-in-python-or-another-language).
+The core looks up the file's name from the first list in the second, and then treats the digest as if both came from one list. It refuses a name with two digests as `file_ambiguous_in_digest_list`, and two lists that disagree as `digests_differ_between_lists`. A digest in a list of its own shows which bytes have that name, and not which edition they are, so a file name that two editions share is still refused. No table under `[reader]` can describe this list. It needs a [reader in Rust or a program](rust/README.md#write-a-reader-in-python-or-another-language).
 
 ### A file from an archive
 
-When the list only names a ZIP, such as `DOC_1`, keep the file you took out of it in a folder with that name: `inputs/DOC_1/act.xml`. Keep the ZIP in `inputs/` too, and record it with the address it came from in the `url` column, or under the name in the list. `check-inputs` then unpacks the ZIP and compares the bytes: `same bytes in its archive`, or a refusal. Without the ZIP it says `archive not found`, because nothing shows where the file came from. When the list states a digest, that's the ZIP's: leave `publisher_sha512` at `null`, and the core compares the digest with the ZIP.
+When the list only names a ZIP, such as `DOC_1`, keep the file you took out of it in a folder with that name: `inputs/DOC_1/act.xml`. Keep the ZIP in `inputs/` too, and record it with the address it came from as its `url`, or under the name in the list. `check-inputs` then unpacks the ZIP and compares the bytes: `same bytes in its archive`, or a refusal. Without the ZIP it says `archive not found`, because nothing shows where the file came from. When the list states a digest, that's the ZIP's: leave `publisher_sha512` out, and the core compares the digest with the ZIP.
 
 ### Official status
 
-Some publishers say which form of a text is the official one, such as a PDF that a register authorised. You can record that for each file in two more columns of `RETRIEVAL.tsv`, and leave them out when you don't:
+Some publishers say which form of a text is the official one, such as a PDF that a register authorised. You can record that for each file with two more keys in `inputs/retrieval.toml`, and leave them out when you don't:
 
 | `official_status` | Meaning |
 | --- | --- |
 | `authorised`, `not_authorised` | What the publisher says about this very file |
 | `derived` | Taken or made from another file, such as the HTML inside an EPUB. The publisher didn't judge this form itself |
-| `unknown` or empty | Nobody showed it |
+| `unknown` or left out | Nobody showed it |
 
-Except for `unknown`, `official_status_in` has the path of the recorded file that shows it: the register's own answer, or for `derived` the file it came from. The core checks that this file is there, and doesn't read the status in it. The status is what the publisher says about the text. It gives nobody permission to use it: that's what `rights` in `facts.json` is about.
+Except for `unknown`, `official_status_in` has the path of the recorded file that shows it: the register's own answer, or for `derived` the file it came from. The core checks that this file is there, and doesn't read the status in it. The status is what the publisher says about the text. It gives nobody permission to use it: that's what `[rights]` in `Source.toml` is about.
 
 ### XML, PDF and other formats
 
@@ -429,7 +436,7 @@ So you have to [show which words are the law](#show-which-words-are-the-law) you
 
 A PDF rarely stores an article as one run of readable bytes. You can still hold PDFs and check their digests. A file called `.pdf` without the mark of a PDF near its start, such as an error page, is refused as `not_a_pdf`. A damaged PDF with that mark still passes as `not read`.
 
-A text that was never in force on a day, such as a decision or a code of conduct, isn't a law here. Describe it with [`"profile": "document"`](PROFILES.md).
+A text that was never in force on a day, such as a decision or a code of conduct, isn't a law here. Describe it with [`profile = "document"`](PROFILES.md).
 
 The Engine is Checkable Law's program that installs Sources and answers lookups. It isn't public. It comes with a separate digest check, which expects each unit to start with `<` and end with `>`.
 
@@ -439,40 +446,86 @@ The Engine is Checkable Law's program that installs Sources and answers lookups.
 core build-package <empty-folder>
 ```
 
-This writes the files, an index for each edition the reader can read, and `source.json`. The format is `checkablelaw.source-manifest/0.1`, with the index `checkablelaw.source-index/0.3-trial`. With `unit = sibling_elements` in `reader.conf`, the index also says `"unit_shape": "sibling_elements"`. When your own reader states [more about each article](rust/README.md#days-references-and-other-texts), the index is `checkablelaw.source-index/0.4-trial.2`. An Engine that doesn't know this index refuses the package. Next to `status`, the index has a field `repealed`, which the core works out from it: `true` for `repealed`, `null` for `unknown` and `false` for the other two.
+This writes the files, an index for each edition the reader can read, and `source.json`. The format is `checkablelaw.source-manifest/0.1`, with the index `checkablelaw.source-index/0.3-trial`. With `unit = "sibling_elements"` in `[reader]`, the index also says `"unit_shape": "sibling_elements"`. When your own reader states [more about each article](rust/README.md#days-references-and-other-texts), the index is `checkablelaw.source-index/0.4-trial.2`. An Engine that doesn't know this index refuses the package. Next to `status`, the index has a field `repealed`, which the core works out from it: `true` for `repealed`, `null` for `unknown` and `false` for the other two.
 
-The core reads every file once, checks it and packs those same bytes. A file that changes or appears while it runs doesn't get into the package. It only reads regular files. A link, a named pipe or anything else in `inputs/`, or in the place of `inputs/`, `facts.json`, `cases.json`, `outline.json` or `reader.conf`, is refused as `not_a_regular_file`. What the pin of `source.json` covers:
+The core reads every file once, checks it and packs those same bytes. A file that changes or appears while it runs doesn't get into the package. It only reads regular files. A link, a named pipe or anything else in `inputs/`, or in the place of `inputs/`, `Source.toml`, `tests/cases.toml` or `outline.json`, is refused as `not_a_regular_file`. What the pin of `source.json` covers:
 
 | From | In the package |
 | --- | --- |
-| Every file recorded in `inputs/RETRIEVAL.tsv` | Byte for byte, with its size and SHA-256 in `source.json` |
-| `inputs/RETRIEVAL.tsv` and `inputs/PROVENANCE.md` | The same. The core checks the rows of the first. In the second it only looks for the text that [names the publisher](#name-the-publisher) |
-| `facts.json` | Every value stands in `source.json`, but the file itself isn't in the package. The core adds `files`, and per edition its size and how it was read |
+| Every file recorded in `inputs/retrieval.toml` | Byte for byte, with its size and SHA-256 in `source.json` |
+| `inputs/retrieval.toml` and `inputs/PROVENANCE.md` | The same. The core checks the entries of the first. In the second it only looks for the text that [names the publisher](#name-the-publisher) |
+| `Source.toml`, except `[reader]` | Every value stands in `source.json`, but the file itself isn't in the package. The core adds `files`, and per edition its size and how it was read. It writes `null` for `shown`, `registered_at` and `publisher_sha512` when you leave them out |
 | `outline.json` | What was proven absent stands in the index of the edition |
-| `cases.json` and `reader.conf` | Not in the package |
+| `tests/cases.toml` and `[reader]` | Not in the package |
 
-The core copies a field in `facts.json` that it doesn't know without a warning. The pin says nothing about whether the publisher really gave you these files.
+The pin says nothing about whether the publisher really gave you these files.
 
-The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `cases.json`. `build-package` does.
+The Engine isn't public, so you can't install the package yourself. `lookup` only tries your reader. It refuses when the reader differs from `outline.json`, but doesn't compare the answer with `tests/cases.toml`. `build-package` does.
+
+## Several packages in one repository
+
+One repository can hold several packages, for instance to share a reader. The `Source.toml` in the root then only names their folders:
+
+```toml
+[workspace]
+members = ["packages/en", "packages/pt"]
+```
+
+Each member is a whole package, with its own `Source.toml`, `tests/` and `inputs/`. It's a folder below the root and can't be a workspace itself. Two members can't have the same jurisdiction and name. There's one `Source.lock`, in the root, and Checkable Law's CLI writes it.
+
+Run `check-inputs`, `lookup` and `build-package` in the member's folder:
+
+```sh
+cd packages/en
+../../rust/target/release/checkable-source check-inputs
+```
+
+A program in `[reader.programs]` starts in that folder too, so a shared reader is `../../reader/target/release/reader`. In the root, [`manifest`](rust/README.md#check-sourcetoml-by-itself) checks the `Source.toml` of every member at once.
 
 ## Known limitations
 
 - `check-inputs` works in stages: damaged files first, then differences with the publisher's list, then problems in the text. Run it again after each repair.
 - When the second reading stops with an error, repair that first. Other findings about the text appear only afterwards.
-- A second reading that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`. A cut-off article is still refused, because a unit has to be one whole element. With `unit = sibling_elements`, an article that misses a whole paragraph isn't. There, only a case, an outline made by another route or a reviewer can catch it.
+- A second reading that copies the reader's rules repeats its mistakes. `check-inputs` then says `read twice`. A cut-off article is still refused, because a unit has to be one whole element. With `unit = "sibling_elements"`, an article that misses a whole paragraph isn't. There, only a case, an outline made by another route or a reviewer can catch it.
 - No command notices an annex in a separate file that isn't in `inputs/`, even when the law refers to it. Check whether the publisher keeps annexes apart before you state an absence.
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
-- `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
+- `publisher_digest_mismatch` can also mean that `Source.toml` gives the wrong path for an edition.
 - The core reads XML in UTF-8 only. A file in another encoding is `not read`.
-- The only condition that `rights` can state is [naming the publisher](#name-the-publisher). Quote any other condition in `rights.evidence` and in `inputs/PROVENANCE.md`, and write `unknown` for the right it limits.
+- The only condition that `[rights]` can state is [naming the publisher](#name-the-publisher). Quote any other condition in `[[rights.evidence]]` and in `inputs/PROVENANCE.md`, and write `unknown` for the right it limits.
 
-[The core's page](rust/README.md#limits) lists the limits of `reader.conf`.
+[The core's page](rust/README.md#limits) lists the limits of a description in `[reader]`.
 
 ## What doesn't update by itself
 
-- The law. Nothing fetches new editions or notices a correction by the publisher. You retrieve the files and update `RETRIEVAL.tsv`, `facts.json`, `cases.json` and `outline.json`.
+- The law. Nothing fetches new editions or notices a correction by the publisher. You retrieve the files and update `inputs/retrieval.toml`, `Source.toml`, `tests/cases.toml` and `outline.json`.
 - The rights statement. Check it again when you add files.
 - This template. Your repository is a copy and doesn't receive later changes. That includes the core in `rust/` and the actions in `.github/workflows/ci.yml`.
+
+## Move from an older core
+
+An older core read other files:
+
+| Old file | New file |
+| --- | --- |
+| `facts.json` | `Source.toml`. `jurisdiction`, `register`, `language` and `profile` move into `[package]`. Leave out what was `null` |
+| `reader.conf` | `[reader]` in `Source.toml`. [The core's page](rust/README.md#describe-a-format-in-sourcetoml) has the keys |
+| `cases.json` | `tests/cases.toml`, with a `[[cases]]` for each case. Write `false` for `null` |
+| `inputs/RETRIEVAL.tsv` | `inputs/retrieval.toml`, with a `[[files]]` for each row. Leave out what was `unknown` |
+| `outline.json` | The same file. Remove it when it's `{}` |
+| `source.lock` | `Source.lock`. Checkable Law's CLI writes it |
+
+Remove the first four once you've moved what they say: the core refuses each of them as `former_file`. Also put the new names in `inputs/PROVENANCE.md`.
+
+A core older than that had `repealed`, with `true`, `false` or `null`, where this one has `status`. If your Source still has it:
+
+1. Describe `status` in `[reader.edition]` and `[reader.second]`, with every word your publisher uses, as [the example for the BWB](#when-a-bwb-text-has-no-status) does. `repealed = @status vervallen` named only the word for repealed. With a word missing, `check-inputs` prints `edition not read` with `unsupported_status` and the place, or only `outline_for_unreadable_file` when that edition has an outline.
+2. Read the `status` lines of `check-inputs` and compare them with the files.
+3. In every `found` case, replace `repealed` with `status`. `true` becomes `"repealed"`. Look up the word for the others in the file: `false` also covered text that isn't in force yet, and text without a mark.
+4. Do the same for the third value in each row of `outline.json`.
+5. Let a reader of your own return `status` in place of `repealed`, in both readings. When you made your Source from the earlier Python template, put its two files in `python/`, and move the pattern `ARTICLE` to `article_looks_like`.
+6. For the BWB, name each edition [as the BWB does](#the-name-of-an-edition-in-the-bwb), and leave `until` out of `shown` where it says `9999-12-31`. This core refuses both.
+
+Then run `build-package`, and give the package a new `version`, because its pin changes. Commit everything in one commit, with `Source.lock` if you have one. To go back, use `git revert` on that commit, so that the core and the files it reads return together.
 
 ## Ask for a review
 
@@ -481,46 +534,43 @@ There is no command or form to submit a Source. Open an issue in [checkablelaw/.
 A package that builds doesn't make a Source Verified. It shows that your files are unchanged and that your reader gives the answers you wrote down. A mistake that both readings make can still pass. Nothing ever checks `path` and `parents`. Someone else has to check your answers against the publisher, and also:
 
 - whether `inputs/PROVENANCE.md` [shows which words are the law](#show-which-words-are-the-law) in every edition the reader reads
-- whether the publisher means by each mark what `reader.conf` says, and marks nothing in another place
+- whether the publisher means by each mark what `[reader]` says, and marks nothing in another place
 - whether the second reading takes another route than the reader
 - whether each part with `no_law` holds nothing anyone could ask about
-- whether `article.looks_like` fits only the number of one article
+- whether `article_looks_like` fits only the number of one article
 - whether the reason in each mention is true for the bytes or the file it points at
 - whether the publisher says what `open_end` quotes, and whether its list is complete
 - whether the mark that the reader of the list returns as `withdrawn` means that the publisher took the edition back, and whether the time in `last_seen_generated_at` comes from an earlier list
 - whether the end date in `stated_end` is real: the maker states it, and no check confirms it
 - whether each `shown` was worked out for Amsterdam when `shown_in` says so
 - whether a list with the same offset as Amsterdam comes from another country, whose clock can differ in another season
-- whether an edition without an end date in `facts.json` has none in the publisher's list either
+- whether an edition without an end date in `Source.toml` has none in the publisher's list either
 - whether `generated_at` is when the publisher made its list, in its own time zone, and not later than you retrieved it
 
 ### Name the publisher
 
-A licence such as CC BY lets others use the files if they name the publisher. State that in `facts.json`, with the text they have to repeat:
+A licence such as CC BY lets others use the files if they name the publisher. State that in `Source.toml`, with the text they have to repeat:
 
-```json
-"rights": {
-  "retain": "permitted",
-  "redistribute": "permitted",
-  "attribution": "required",
-  "evidence": [
-    {
-      "statement": "Reuse is allowed under CC BY 4.0, provided the source is acknowledged.",
-      "source": "https://law.example.invalid/terms",
-      "checked_on": "2026-12-22",
-      "attribution": "Source: Examplia Gazette, https://law.example.invalid, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), unchanged."
-    }
-  ]
-}
+```toml
+[rights]
+retain = "permitted"
+redistribute = "permitted"
+attribution = "required"
+
+[[rights.evidence]]
+statement = "Reuse is allowed under CC BY 4.0, provided the source is acknowledged."
+source = "https://law.example.invalid/terms"
+checked_on = "2026-12-22"
+attribution = "Source: Examplia Gazette, https://law.example.invalid, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), unchanged."
 ```
 
 `statement` quotes the publisher's condition, and `attribution` is the text to repeat. The core refuses the Source unless:
 
-- exactly one item in `rights.evidence` has an `attribution`. That item also has a `statement` and a `source` that aren't only spaces, and a real day in `checked_on`
+- exactly one `[[rights.evidence]]` has an `attribution`. That item also has a `statement` and a `source` that aren't only spaces, and a real day in `checked_on`
 - the text is one line with a letter or digit in it, without tabs or other control characters and without spaces around it, and has at most 1000 bytes in UTF-8. The Engine sends it in an HTTP header, and programs refuse one that is too long
 - `inputs/PROVENANCE.md` has the same text, letter by letter, without a line break in it. It may be part of a longer line
 
-`rights.evidence` has to be a list, and an `attribution` in it while `rights.attribution` isn't `required` is refused too. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare the text with the licence, and look at the page the way a reader does.
+`rights.evidence` is a list, so it has double brackets, also with one item. An `attribution` in it is refused too while the one in `[rights]` isn't `required`. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare the text with the licence, and look at the page the way a reader does.
 
 `required` gives nobody a right to the files. Whether someone may pass them on depends only on `redistribute`, and whether someone may keep them only on `retain`.
 
@@ -534,7 +584,7 @@ A new Source needs this evidence in `inputs/PROVENANCE.md` before a review can a
 2. Which elements hold the words of the law, with one place in a file for each.
 3. That the articles and paragraphs you index hold no HTML written as text, no elements that look like HTML without a namespace, no notes by an editor and nothing else that isn't law. Say how you searched every file, and what you found.
 
-When you can't show this for an edition, refuse it in your reader with [`unreadable`](rust/README.md#write-a-reader-in-python-or-another-language) and a reason. It then answers `unsupported_format`, and the other editions still answer. `reader.conf` has no setting for this, so it takes a reader in code.
+When you can't show this for an edition, refuse it in your reader with [`unreadable`](rust/README.md#write-a-reader-in-python-or-another-language) and a reason. It then answers `unsupported_format`, and the other editions still answer. `[reader]` has no setting for this, so it takes a reader in code.
 
 This evidence doesn't excuse a wrong answer. When a Source gives a definite answer about something it covers, such as `found` or `absent_in_edition`, and the files don't support it, the review still stops there.
 

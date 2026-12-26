@@ -1,9 +1,10 @@
 [package]
 name = "checkable-source"
-version = "0.18.0-trial.10"
+version = "0.19.0-trial.1"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
+toml = { version = "1.2.3", default-features = false, features = ["parse"] }

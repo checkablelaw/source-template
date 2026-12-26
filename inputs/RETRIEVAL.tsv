@@ -1,5 +1,0 @@
-path	url	retrieved_at	bytes	sha256
-inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	https://law.example.invalid/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	2026-12-02T10:00:00Z	867	66a6adabd02545adcdc79b17bccad84b9001c9222c43671d5db1e8bf04f335c1
-inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	https://law.example.invalid/EX-LANTERN/EX-LANTERN_2024-01-01.xml	2026-12-02T10:00:00Z	537	8ce7f0651d8e27a2298df675edac46d6fdc7dc976c5c7da8c18d362415453fe4
-inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	https://law.example.invalid/EX-LANTERN/EX-LANTERN_2025-01-01.xml	2026-12-02T10:00:00Z	852	a1f2c17288112e010b61e86545a2d3369f9b7087e6f57f25551b824e87ba2595
-inputs/EX-LANTERN/manifest.xml	https://law.example.invalid/EX-LANTERN/manifest.xml	2026-12-02T10:00:00Z	1146	5d018c3d55e2c70f3f83cbdbbe2c6643754337dc85bf6efadc8465c3c0eed5cc

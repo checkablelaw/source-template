@@ -1,4 +1,4 @@
-//! SHA-256 and SHA-512 (FIPS 180-4), because the core has no dependencies.
+//! SHA-256 and SHA-512 (FIPS 180-4).
 
 /// SHA-512's constants. SHA-256 takes the first 32 bits of each, and only the first 64 rounds.
 const ROUND: [u64; 80] = [

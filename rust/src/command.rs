@@ -2,11 +2,12 @@
 
 use crate::Readers;
 use crate::answer::{digests_json, edition_json, list_json, parts_json};
-use crate::conf::Settings;
 use crate::date::is_day;
 use crate::inputs::{Inputs, read_path};
+use crate::manifest::{preview, preview_of};
 use crate::records;
 use crate::source::{Source, one_line};
+use crate::tree::LARGEST;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -22,9 +23,9 @@ Run it in the Source's folder.
   build-package <empty-folder>
       write the package
   read edition|list|parts|digests [<file>]
-      print what reader.conf makes of one file, or of standard input, without any check
+      print what [reader] makes of one file, or of standard input, without any check
 
-With \"profile\": \"document\" or \"relation\" in facts.json, where nothing has a day in force:
+With profile = \"document\" or \"relation\" in Source.toml, where nothing has a day in force:
 
   lookup <id> [<number>...] [--kind <kind>] [--language <code>] [--snapshot <sha256>] [--text]
       one document, or one passage of it (document)
@@ -35,6 +36,10 @@ With \"profile\": \"document\" or \"relation\" in facts.json, where nothing has 
   history <id> [--kind <kind>] [--language <code>]
       what changed between the snapshots held
 
+  manifest
+      check what Source.toml, and that of each member of a workspace, says by itself, and print it
+  manifest --stdin
+      the same for one Source.toml from standard input, with any error as JSON too
   version
       this core's version and the profiles it knows";
 
@@ -46,14 +51,28 @@ pub enum Failure {
     Source(String),
 }
 
-/// The whole program. `own` replaces the readers that `reader.conf` describes, so a reader of your
+/// The whole program. `own` replaces the readers that `[reader]` describes, so a reader of your
 /// own only changes how a file is read and never what is checked.
 pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let done = command(Path::new("."), &arguments, own).and_then(|answer| {
+    let print = |answer: String| {
         let written = std::io::stdout().write_all(format!("{answer}\n").as_bytes());
         written.map_err(|error| Failure::Source(format!("standard output: {error}")))
-    });
+    };
+    // The only answer that refuses on standard output, because a machine reads it.
+    if arguments == ["manifest", "--stdin"] {
+        let answer = standard_input(LARGEST + 1).map(|data| preview_of(&data));
+        let (answer, code) = match answer {
+            Ok(Ok(answer)) => (answer, ExitCode::SUCCESS),
+            Ok(Err(refused)) => (refused, ExitCode::FAILURE),
+            Err(problem) => {
+                eprintln!("{problem}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return print(answer.line()).map_or(ExitCode::FAILURE, |_| code);
+    }
+    let done = command(Path::new("."), &arguments, own).and_then(print);
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Source(problem)) => {
@@ -84,6 +103,14 @@ pub fn command(
             "checkable-source {version}\tlaw, document, relation"
         ));
     }
+    if command == "manifest" {
+        return match arguments {
+            [] => preview(root)
+                .map(|answer| answer.line())
+                .map_err(Failure::Source),
+            _ => Err(usage("manifest takes nothing, or --stdin alone.")),
+        };
+    }
     let inputs = Inputs::settings(root).map_err(Failure::Source)?;
     if let Some(answer) = records::command(root, &inputs, command, arguments, &mut own)? {
         return Ok(answer);
@@ -110,10 +137,14 @@ pub fn command(
         *option = Some(value.as_str());
     }
     let settings = || {
-        let text = inputs.bytes("reader.conf").map_err(Failure::Source)?;
-        let settings = String::from_utf8(text.to_vec()).map_err(|error| error.to_string());
-        let settings = settings.and_then(|text| Settings::new(&text));
-        settings.map_err(|problem| Failure::Source(format!("reader.conf: {}", one_line(&problem))))
+        let manifest = inputs.manifest().map_err(Failure::Source)?;
+        let wrong = |problem: String| format!("wrong_reader\tSource.toml\t{problem}");
+        let settings = manifest
+            .settings()
+            .map_err(wrong)
+            .map_err(Failure::Source)?;
+        // `records::command` has already answered for a Source that isn't a law.
+        Ok(settings.unwrap_or_default())
     };
     let source = |own: Box<dyn FnOnce(&mut Readers) + '_>| {
         let mut settings = settings()?;
@@ -176,12 +207,7 @@ pub fn command(
             own(&mut readers);
             let data = match file {
                 [path] => read_path(root, path),
-                _ => {
-                    let mut data = Vec::new();
-                    let read = std::io::stdin().read_to_end(&mut data);
-                    read.map(|_| data)
-                        .map_err(|error| format!("standard input: {error}"))
-                }
+                _ => standard_input(usize::MAX),
             };
             let data = data.map_err(Failure::Source)?;
             let answer = match *kind {
@@ -199,4 +225,11 @@ pub fn command(
             "{command} doesn't take these arguments, or isn't a command."
         ))),
     }
+}
+
+fn standard_input(most: usize) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    let read = std::io::stdin().take(most as u64).read_to_end(&mut data);
+    read.map(|_| data)
+        .map_err(|error| format!("standard input: {error}"))
 }

@@ -2,9 +2,14 @@ Checkable Law source template
 Copyright 2026 The Checkable Law contributors
 
 The code is under the Apache License, Version 2.0, in LICENSE: rust/ except
-rust/README.md, python/, reader.conf, .github/workflows/, facts.json,
-cases.json, outline.json, .gitignore, .gitattributes, and the facts.json and
-cases.json in each folder of profiles/.
+rust/README.md, rust/THIRD-PARTY-LICENSES.txt and the texts in rust/notices/,
+python/, .github/workflows/, Source.toml, tests/cases.toml, outline.json,
+.gitignore, .gitattributes, and the Source.toml and tests/cases.toml in each
+folder of profiles/.
+
+rust/THIRD-PARTY-LICENSES.txt and the texts in rust/notices/ are those of
+others, unchanged, each under its own terms. They cover the parts of a released
+core that others wrote.
 
 The documentation and the example's files are under Creative Commons
 Attribution 4.0 International (CC BY 4.0), in LICENSE-docs.txt: README.md,

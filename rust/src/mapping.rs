@@ -1,6 +1,6 @@
-//! Reads simple XML formats from a description in `reader.conf`, without code per format.
+//! Reads simple XML formats from a description in `Source.toml`, without code per format.
 
-use crate::conf::{Conf, Marks};
+use crate::conf::{Marks, Section, is_name};
 use crate::xml::{Element, parse};
 use crate::{Listed, Reading, Status, Unit, Unreadable, sha512, unreadable};
 use std::borrow::Cow;
@@ -57,41 +57,39 @@ pub struct ListMapping {
 }
 
 impl Mapping {
-    /// The lines about an edition, taken out of the configuration. `None` when there are none.
-    pub fn new(conf: &mut Conf) -> Result<Option<Self>, String> {
-        let Some(format) = conf.take("format") else {
-            return Ok(None);
-        };
-        let paragraph = match (conf.take("paragraph"), conf.take("paragraph.number")) {
-            (None, None) => None,
-            (Some(at), Some(number)) => Some((place(&at)?, values(&number)?)),
-            _ => return Err("'paragraph' and 'paragraph.number' go together".into()),
-        };
-        let path = conf.take("path").map(|line| {
-            let name = line.strip_prefix('@').map(str::to_string);
-            name.ok_or("'path' is an attribute, such as '@path'")
+    /// `[reader.edition]`.
+    pub fn new(own: &Section) -> Result<Self, String> {
+        let article = own.need_section("article")?;
+        let paragraph = own.section("paragraph");
+        let paragraph = paragraph.map(|at| Ok::<_, String>((place(&at)?, values(&at)?)));
+        let path = own.text("path").map(|path| {
+            let name = path.strip_prefix('@').filter(|name| is_name(name));
+            name.map(str::to_string).ok_or(format!(
+                "'{}.path' is an attribute, such as \"@path\"",
+                own.name
+            ))
         });
-        Ok(Some(Mapping {
-            format,
-            root: conf.need("root")?,
-            work: conf.take("work").as_deref().map(value).transpose()?,
-            edition: conf.take("edition").as_deref().map(value).transpose()?,
-            article: place(&conf.need("article")?)?,
-            article_number: values(&conf.need("article.number")?)?,
-            paragraph,
+        Ok(Mapping {
+            format: own.need("format")?.into(),
+            root: own.need_name("root")?,
+            work: optional(own, "work")?,
+            edition: optional(own, "edition")?,
+            article: place(&article)?,
+            article_number: values(&article)?,
+            paragraph: paragraph.transpose()?,
             path: path.transpose()?,
-            marks: conf.marks("status")?,
-            skip: conf.words("skip"),
-            other: other(conf.take("other"))?,
-        }))
+            marks: own.marks()?,
+            skip: own.names("skip")?,
+            other: other(own)?,
+        })
     }
 
     /// Why an article can have no status, and what to do about it.
     pub fn without_status(&self) -> String {
         match &self.marks {
-            None => "reader.conf doesn't describe the publisher's marks: give their attribute and words in 'status' and 'second.status'".into(),
+            None => "[reader] doesn't describe the publisher's marks: give their attribute and words in 'status' of [reader.edition] and [reader.second]".into(),
             Some(marks) => format!(
-                "the file has no '@{}' on the article itself: correct 'status' and 'second.status' if that name is wrong, and never fill in a mark the publisher left out",
+                "the file has no '@{}' on the article itself: correct 'status' in [reader.edition] and [reader.second] if that name is wrong, and never fill in a mark the publisher left out",
                 marks.attribute
             ),
         }
@@ -237,47 +235,29 @@ impl Mapping {
 }
 
 impl ListMapping {
-    /// The lines about the publisher's list. `None` when there are none.
-    pub fn new(conf: &mut Conf) -> Result<Option<Self>, String> {
-        let Some(row) = conf.take("list.row") else {
-            return Ok(None);
-        };
-        Ok(Some(ListMapping {
-            row: place(&row)?,
-            work: value(&conf.need("list.work")?)?,
-            edition: value(&conf.need("list.edition")?)?,
-            from: value(&conf.need("list.from")?)?,
-            until: conf.take("list.until").as_deref().map(value).transpose()?,
-            file: conf.take("list.file").as_deref().map(value).transpose()?,
-            address: conf
-                .take("list.address")
-                .as_deref()
-                .map(value)
-                .transpose()?,
-            sha512: conf.take("list.sha512").as_deref().map(value).transpose()?,
-            withdrawn: match conf.take("list.withdrawn") {
-                None => None,
-                Some(at) => {
-                    let mut words = |key| -> Result<Vec<String>, String> {
-                        let line = conf.need(key)?;
-                        Ok(line.split('|').map(|word| word.trim().into()).collect())
-                    };
-                    let words = [words("list.withdrawn.yes")?, words("list.withdrawn.no")?];
-                    let mut known = HashSet::new();
-                    if !words
-                        .iter()
-                        .flatten()
-                        .all(|word| !word.is_empty() && known.insert(word))
-                    {
-                        return Err(
-                            "'list.withdrawn' has an empty word, or one that's given twice".into(),
-                        );
-                    }
-                    Some((value(&at)?, words))
-                }
-            },
-            other: other(conf.take("list.other"))?,
-        }))
+    /// `[reader.list]`.
+    pub fn new(own: &Section) -> Result<Self, String> {
+        let withdrawn = own.section("withdrawn").map(|at| {
+            let words = [at.need_texts("yes")?, at.need_texts("no")?];
+            let mut known = HashSet::new();
+            match words.iter().flatten().all(|word| known.insert(word)) {
+                true => Ok((value(at.need("at")?, &at.name, "at")?, words)),
+                false => Err(format!("[{}] gives one of its words twice", at.name)),
+            }
+        });
+        let need = |key| value(own.need(key)?, &own.name, key);
+        Ok(ListMapping {
+            row: place(&own.need_section("row")?)?,
+            work: need("work")?,
+            edition: need("edition")?,
+            from: need("from")?,
+            until: optional(own, "until")?,
+            file: optional(own, "file")?,
+            address: optional(own, "address")?,
+            sha512: optional(own, "sha512")?,
+            withdrawn: withdrawn.transpose()?,
+            other: other(own)?,
+        })
     }
 
     /// Every row of the publisher's list, or why it can't be read in full.
@@ -401,50 +381,56 @@ fn first(elements: &[Element], at: usize, values: &[Value]) -> Result<Option<Str
     Ok(None)
 }
 
-fn place(line: &str) -> Result<Place, String> {
-    match &line
-        .split_whitespace()
-        .map(str::to_string)
-        .collect::<Vec<_>>()[..]
-    {
-        [element, within, parents @ ..] if within == "in" && !parents.is_empty() => Ok(Place {
-            element: element.clone(),
-            parents: parents.to_vec(),
+/// `{ element = "para", in = ["article"] }`.
+fn place(own: &Section) -> Result<Place, String> {
+    let parents = own.names("in")?;
+    match parents.is_empty() {
+        true => Err(format!("[{}] lacks 'in'", own.name)),
+        false => Ok(Place {
+            element: own.need_name("element")?,
+            parents,
         }),
-        _ => Err(format!("'{line}' isn't written as 'para in article'")),
     }
 }
 
-fn value(line: &str) -> Result<Value, String> {
+fn value(line: &str, section: &str, key: &str) -> Result<Value, String> {
     let mut elements: Vec<String> = line.split('/').map(str::to_string).collect();
     let attribute = elements
         .pop_if(|last| last.starts_with('@'))
         .map(|name| name[1..].to_string());
-    let whole = elements
-        .iter()
-        .chain(&attribute)
-        .all(|name| !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == '@'));
-    match whole {
+    match elements.iter().chain(&attribute).all(|name| is_name(name)) {
         true => Ok(Value {
             elements,
             attribute,
         }),
         false => Err(format!(
-            "'{line}' isn't written as '@number' or 'head/number'"
+            "'{section}.{key}': '{line}' isn't written as \"@number\" or \"head/number\""
         )),
     }
 }
 
-fn values(line: &str) -> Result<Vec<Value>, String> {
-    line.split('|').map(|one| value(one.trim())).collect()
+fn optional(own: &Section, key: &str) -> Result<Option<Value>, String> {
+    let stated = own.text(key).map(|line| value(line, &own.name, key));
+    stated.transpose()
 }
 
-fn other(line: Option<String>) -> Result<Other, String> {
-    match line.as_deref() {
-        None => Ok(Other::Only(Vec::new())),
+/// The places of a number, of which the first that isn't empty counts.
+fn values(own: &Section) -> Result<Vec<Value>, String> {
+    let places = own.need_texts("number")?;
+    let places = places.iter().map(|line| value(line, &own.name, "number"));
+    places.collect()
+}
+
+fn other(own: &Section) -> Result<Other, String> {
+    match own.text("other") {
         Some("any") => Ok(Other::Any),
-        Some(line) => {
-            let places: Result<_, _> = line.split(',').map(|one| place(one.trim())).collect();
+        Some(_) => Err(format!(
+            "'{}.other' is \"any\" or a list of elements, each with the ones it stands in",
+            own.name
+        )),
+        None => {
+            let places = own.sections("other");
+            let places: Result<_, _> = places.iter().map(place).collect();
             Ok(Other::Only(places?))
         }
     }

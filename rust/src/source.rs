@@ -23,7 +23,22 @@ use std::rc::Rc;
 /// A problem with the Source: its code, and the place.
 pub type Finding = (&'static str, String);
 
-pub const OUR_RECORDS: [&str; 2] = ["inputs/PROVENANCE.md", "inputs/RETRIEVAL.tsv"];
+pub const OUR_RECORDS: [&str; 2] = ["inputs/PROVENANCE.md", "inputs/retrieval.toml"];
+/// The keys of a case about a law, besides `DAYS`.
+const CASE: [&str; 12] = [
+    "title",
+    "work",
+    "article",
+    "paragraph",
+    "as_of",
+    "as_known_on",
+    "outcome",
+    "edition",
+    "text",
+    "start",
+    "end",
+    "status",
+];
 const LAST_DAY: &str = "9999-12-31";
 /// Where the Engine's citations of the Dutch register `BWB` start. It fills in the rest with the
 /// names of the law and the edition, and makes no address for any other register.
@@ -65,7 +80,7 @@ impl Period {
     }
 }
 
-struct Work {
+pub struct Work {
     id: String,
     list: String,
     /// The list that states the digests, when it's another one than the list of editions.
@@ -319,7 +334,7 @@ impl Work {
         let name = one_line(&format!("{} {}", self.id, edition.label));
         let made_on = self.made_on();
         let why = format!(
-            "the publisher made its list on that day, and facts.json has no next edition, shown by then on every \
+            "the publisher made its list on that day, and Source.toml has no next edition, shown by then on every \
              clock, that makes {end} a real end. End coverage on that day, use a later list, or see 'Days after the \
              list was made' in the README"
         );
@@ -346,7 +361,7 @@ struct File {
     publisher_sha512: Option<String>,
 }
 
-/// A file that `facts.json` says was seen for an edition, with its SHA-256.
+/// A file that `Source.toml` says was seen for an edition, with its SHA-256.
 struct Seen {
     path: String,
     sha256: String,
@@ -551,10 +566,10 @@ pub fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String
     }
 }
 
-/// What `facts.json` states once for the whole package. The Registry joins jurisdiction and name
+/// What `Source.toml` states once for the whole package. The Registry joins jurisdiction and name
 /// into its own name, and the Engine refuses a package without the rest.
-pub fn check_header(facts: &Value) -> Result<(), String> {
-    let place = "facts.json";
+pub fn check_package(facts: &Value) -> Result<(), String> {
+    let place = "Source.toml";
     let country = need_text(facts, "jurisdiction", place)?;
     if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_lowercase()) {
         return Err(format!(
@@ -597,7 +612,7 @@ pub fn check_header(facts: &Value) -> Result<(), String> {
             "{place}: write 'register' as BWB, in capitals. The Engine gives no citation under another spelling"
         ));
     }
-    check_rights(facts)
+    Ok(())
 }
 
 /// In bytes of UTF-8. The Engine sends the text in an HTTP header, where each byte can take three, and
@@ -605,7 +620,7 @@ pub fn check_header(facts: &Value) -> Result<(), String> {
 const LONGEST_ATTRIBUTION: usize = 1000;
 
 /// The Engine refuses a package with any other value.
-fn check_rights(facts: &Value) -> Result<(), String> {
+pub fn check_rights(facts: &Value) -> Result<(), String> {
     let stated = |key| facts.get("rights").and_then(|rights| rights.get(key));
     let required = stated("attribution").and_then(Value::text) == Some("required");
     for (key, known) in [
@@ -619,12 +634,12 @@ fn check_rights(facts: &Value) -> Result<(), String> {
         );
         if !fits && !(key == "attribution" && required) {
             return Err(format!(
-                "facts.json: rights.{key} is {known}. Put another condition in rights.evidence"
+                "Source.toml: rights.{key} is {known}. Put another condition in rights.evidence"
             ));
         }
     }
     if stated("evidence").is_some_and(|evidence| evidence.array().is_none()) {
-        return Err("facts.json: rights.evidence is a list of items".into());
+        return Err("Source.toml: rights.evidence is a list of items".into());
     }
     let named: Vec<&Value> = attributions(facts).collect();
     match named[..] {
@@ -640,7 +655,7 @@ fn check_rights(facts: &Value) -> Result<(), String> {
             match text.is_some_and(usable) {
                 true => Ok(()),
                 false => Err(
-                    "facts.json: rights.evidence has an 'attribution' that isn't one line with a letter or \
+                    "Source.toml: rights.evidence has an 'attribution' that isn't one line with a letter or \
                      digit in it, without tabs or other control characters, without spaces around it and with at most \
                      1000 bytes in UTF-8"
                         .into(),
@@ -648,12 +663,12 @@ fn check_rights(facts: &Value) -> Result<(), String> {
             }
         }
         _ if !required => Err(
-            "facts.json: rights.evidence has an 'attribution', the text to repeat, so rights.attribution has \
+            "Source.toml: rights.evidence has an 'attribution', the text to repeat, so rights.attribution has \
              to be required"
                 .into(),
         ),
         _ => Err(
-            "facts.json: rights.attribution is required, so exactly one item in rights.evidence needs an \
+            "Source.toml: rights.attribution is required, so exactly one item in rights.evidence needs an \
              'attribution' with the text to repeat, beside its 'statement', 'source' and 'checked_on'"
                 .into(),
         ),
@@ -677,7 +692,7 @@ pub fn check_provenance(facts: &Value, inputs: &Inputs) -> Result<(), String> {
     match page.windows(text.len()).any(|own| own == text.as_bytes()) {
         true => Ok(()),
         false => Err(format!(
-            "facts.json: rights.evidence has an 'attribution' that {} doesn't repeat letter by letter on one line",
+            "Source.toml: rights.evidence has an 'attribution' that {} doesn't repeat letter by letter on one line",
             OUR_RECORDS[0]
         )),
     }
@@ -694,8 +709,18 @@ fn evidence_gap(item: &Value) -> Option<&'static str> {
         })
 }
 
+/// Whether each item in `rights.evidence` has what a person needs to weigh it.
+pub fn evidence_state(facts: &Value) -> &'static str {
+    let evidence = facts.get("rights").and_then(|r| r.get("evidence"));
+    match evidence.and_then(Value::array).unwrap_or_default() {
+        [] => "missing",
+        items if items.iter().any(|item| evidence_gap(item).is_some()) => "incomplete",
+        _ => "complete",
+    }
+}
+
 fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
-    let place = format!("facts.json, {}", one_line(work));
+    let place = format!("Source.toml, {}", one_line(work));
     let label = need_name(stated, "edition", &place)?;
     let name = one_line(&label);
     let held = need(stated, "held", &place)?.bool();
@@ -704,10 +729,9 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     let mut last_seen = None;
     if let Some(withdrawn) = withdrawn {
         let seen = withdrawn.get("last_seen_generated_at");
-        if held || seen.is_none() {
+        if held {
             return Err(format!(
-                "{place}: {name} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
-                     'withdrawn', which may be null"
+                "{place}: {name} is withdrawn, so it needs held = false"
             ));
         }
         if seen != Some(&Value::Null) {
@@ -721,7 +745,7 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
         if how != Some(fits) {
             return Err(format!(
                 "{place}: 'how' in 'withdrawn' of {name} is item_deleted with a last_seen_generated_at, and \
-                     deleted_unseen with null. That an edition is missing from a list never shows that it was withdrawn"
+                     deleted_unseen without one. That an edition is missing from a list never shows that it was withdrawn"
             ));
         }
     }
@@ -736,7 +760,7 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
             let whole = digest.text().filter(|text| text.len() == 128).filter(lower);
             if whole.is_none() && *digest != Value::Null {
                 return Err(format!(
-                    "{shown}: publisher_sha512 must be null or 128 lowercase hex digits"
+                    "{shown}: publisher_sha512 is 128 lowercase hex digits: leave it out when the publisher gives none"
                 ));
             }
             let publisher_sha512 = whole.map(str::to_string);
@@ -750,8 +774,8 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     let (shown, registered_at) = match (unknown("shown")?, unknown("registered_at")?) {
         (true, true) if withdrawn.is_some() => {
             return Err(format!(
-                "{place}: {name} is withdrawn, so 'shown' and 'registered_at' can't be null, because the Engine \
-                 refuses that"
+                "{place}: {name} is withdrawn, so it needs 'shown' and 'registered_at', because the Engine \
+                 refuses it without them"
             ));
         }
         (true, true) => (None, None),
@@ -761,7 +785,7 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
         ),
         _ => {
             return Err(format!(
-                "{place}: 'shown' and 'registered_at' of {name} are both stated or both null, because the Engine \
+                "{place}: 'shown' and 'registered_at' of {name} are both stated or both left out, because the Engine \
                  takes no other"
             ));
         }
@@ -769,7 +793,7 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     if stated.get("in_force").is_none() {
         return Err(format!(
             "{place}: {name} lacks 'in_force', the days it was in force. A text without such days isn't a law here: \
-             use \"profile\": \"document\""
+             use profile = \"document\""
         ));
     }
     let mut seen = Vec::new();
@@ -841,15 +865,15 @@ fn load_pattern(pattern: &str) -> Option<String> {
 }
 
 fn load_work(stated: &Value) -> Result<Work, String> {
-    let id = need_name(stated, "work", "facts.json")?;
-    let place = format!("facts.json, {}", one_line(&id));
+    let id = need_name(stated, "work", "Source.toml")?;
+    let place = format!("Source.toml, {}", one_line(&id));
     let manifest = need(stated, "publisher_manifest", &place)?;
     let mut editions: Vec<Edition> = Vec::new();
     for edition in need_list(stated, "editions", &place)? {
         let edition = load_edition(edition, &id)?;
         if editions.iter().any(|other| other.label == edition.label) {
             return Err(format!(
-                "facts.json lists {} more than once",
+                "Source.toml lists {} more than once",
                 one_line(&format!("{id} {}", edition.label))
             ));
         }
@@ -873,7 +897,7 @@ fn load_work(stated: &Value) -> Result<Work, String> {
     if basis == Some("http_date") && editions.iter().any(|edition| edition.shown.is_some()) {
         return Err(format!(
             "{place}: generated_at is only the time of an answer (http_date), so it says nothing about when an \
-             edition was shown. Give null for 'shown' and 'registered_at'"
+             edition was shown. Leave 'shown' and 'registered_at' out"
         ));
     }
     let start = stated.get("register_live_from");
@@ -918,20 +942,41 @@ fn load_work(stated: &Value) -> Result<Work, String> {
         open_end: match stated.get("open_end") {
             None => None,
             Some(open_end) => Some(load_word(open_end, 3).ok_or(format!(
-                "{place}: 'open_end' isn't {{\"statement\": \"...\", \"source\": \"...\", \"checked_on\": \
-                 \"YYYY-MM-DD\"}}"
+                "{place}: 'open_end' needs a statement, a source and checked_on, a day such as 2024-05-01"
             ))?),
         },
         stated_end: match stated.get("stated_end") {
             None => None,
             Some(end) => Some(load_stated_end(end).ok_or(format!(
-                "{place}: 'stated_end' isn't {{\"day\": \"YYYY-MM-DD\", \"statement\": \"...\", \"source\": \
-                 \"...\", \"checked_on\": \"YYYY-MM-DD\"}}"
+                "{place}: 'stated_end' needs a day, a statement, a source and checked_on, with days such as 2024-05-01"
             ))?),
         },
         editions,
         id,
     })
+}
+
+pub fn load_works(facts: &Value) -> Result<Vec<Work>, String> {
+    need_text(facts, "language", "Source.toml")?;
+    for other in ["documents", "link_sets", "lists"] {
+        if facts.get(other).is_some() {
+            return Err(format!(
+                "Source.toml: '{other}' belongs to the profiles document and relation, and this is a law"
+            ));
+        }
+    }
+    let mut works: Vec<Work> = Vec::new();
+    for work in need_list(facts, "works", "Source.toml")? {
+        let work = load_work(work)?;
+        if works.iter().any(|other| other.id == work.id) {
+            return Err(format!(
+                "Source.toml lists {} more than once; put all its editions in one entry",
+                one_line(&work.id)
+            ));
+        }
+        works.push(work);
+    }
+    Ok(works)
 }
 
 fn load_mention(stated: &Value) -> Option<Mention> {
@@ -1131,48 +1176,39 @@ impl Row {
     }
 }
 
-/// The rows of `inputs/RETRIEVAL.tsv` by path.
-pub fn retrieval(record: &[u8]) -> Result<BTreeMap<String, Row>, String> {
-    let name = "inputs/RETRIEVAL.tsv";
-    let text = std::str::from_utf8(record).map_err(|_| format!("{name}: isn't UTF-8"))?;
-    let mut lines = text.lines();
-    let columns: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
-    let column = |wanted: &str| {
-        let at = columns.iter().position(|column| *column == wanted);
-        at.ok_or(format!("{name}: the first line has no column '{wanted}'"))
-    };
-    let (path, bytes, sha256) = (column("path")?, column("bytes")?, column("sha256")?);
+/// The rows of `inputs/retrieval.toml` by path.
+pub fn retrieval(files: &[Value]) -> Result<BTreeMap<String, Row>, String> {
+    let name = OUR_RECORDS[1];
     let mut rows = BTreeMap::new();
-    for (number, line) in (2..).zip(lines).filter(|(_, line)| !line.is_empty()) {
-        let cells: Vec<&str> = line.split('\t').collect();
-        if cells.len() != columns.len() {
-            return Err(format!(
-                "{name}: line {number} has another number of columns"
-            ));
-        }
-        let row = Row {
-            bytes: cells[bytes].into(),
-            sha256: cells[sha256].into(),
-            url: column("url").ok().map(|at| cells[at].into()),
-            retrieved_at: column("retrieved_at").ok().map(|at| cells[at].into()),
-            redirected_from: column("redirected_from").ok().map(|at| cells[at].into()),
+    for file in files {
+        let path = need_text(file, "path", name)?;
+        let place = format!("{name}, {}", one_line(&path));
+        let text = |key| file.get(key).and_then(Value::text).map(str::to_string);
+        let known = |key: &'static str| match text(key) {
+            Some(own) if own == "unknown" || own.is_empty() => Err(format!(
+                "{place}: leave '{key}' out when nobody recorded it"
+            )),
+            own => Ok(own),
         };
-        if rows.insert(cells[path].into(), row).is_some() {
-            return Err(format!("{name}: line {number} records a file again"));
+        let row = Row {
+            bytes: need(file, "bytes", &place)?.line(),
+            sha256: need_text(file, "sha256", &place)?,
+            url: known("url")?,
+            retrieved_at: known("retrieved_at")?,
+            redirected_from: known("redirected_from")?,
+        };
+        if rows.insert(path, row).is_some() {
+            return Err(format!("{place}: this file is recorded twice"));
         }
     }
-    let cell = |line: &str, wanted| {
-        let at = column(wanted).ok();
-        let cell = at.and_then(|at| line.split('\t').nth(at));
-        cell.unwrap_or_default().to_string()
-    };
-    for (number, line) in (2..).zip(text.lines().skip(1)) {
-        let place = format!("{name}: line {number}");
-        let shown_in = cell(line, "official_status_in");
-        match cell(line, "official_status").as_str() {
+    for file in files {
+        let text = |key| file.get(key).and_then(Value::text).unwrap_or_default();
+        let place = format!("{name}, {}", one_line(text("path")));
+        let shown_in = text("official_status_in");
+        match text("official_status") {
             "" | "unknown" if shown_in.is_empty() => {}
             "authorised" | "not_authorised" | "derived" => {
-                if shown_in == cell(line, "path") || !rows.contains_key(&shown_in) {
+                if shown_in == text("path") || !rows.contains_key(shown_in) {
                     return Err(format!(
                         "{place}: official_status_in isn't another recorded file. Without a file that shows the \
                          status, it's unknown"
@@ -1269,23 +1305,10 @@ pub fn write_package(
 
 impl Source {
     pub fn load(settings: &Inputs, readers: Readers, shapes: Vec<String>) -> Result<Self, String> {
-        let facts = settings.json("facts.json")?;
-        check_header(&facts)?;
-        need_text(&facts, "language", "facts.json")?;
-        if facts.get("contract").is_some() {
-            return Err("facts.json: leave out 'contract', because build-package writes it".into());
-        }
-        let mut works: Vec<Work> = Vec::new();
-        for work in need_list(&facts, "works", "facts.json")? {
-            let work = load_work(work)?;
-            if works.iter().any(|other| other.id == work.id) {
-                return Err(format!(
-                    "facts.json lists {} more than once; put all its editions in one entry",
-                    one_line(&work.id)
-                ));
-            }
-            works.push(work);
-        }
+        let facts = settings.manifest()?.facts;
+        check_package(&facts)?;
+        check_rights(&facts)?;
+        let works = load_works(&facts)?;
         let inputs = settings.checked(&readers)?;
         check_provenance(&facts, &inputs)?;
         Ok(Source {
@@ -1372,7 +1395,7 @@ impl Source {
         if let Some(outlines) = self.outlines.get() {
             return Ok(outlines);
         }
-        let stated = self.inputs.json("outline.json")?;
+        let stated = self.inputs.outlines()?.unwrap_or(object([]));
         let shape = "outline.json holds an object per law, with an outline per edition";
         let mut outlines = BTreeMap::new();
         for (work, editions) in stated.object().ok_or(shape)? {
@@ -1441,12 +1464,27 @@ impl Source {
             };
             if !single {
                 let detail = format!(
-                    "{}\t'shown' is null, so the Engine needs the one download from the publisher these bytes came \
-                     from. Give its url and its time, such as 2026-12-02T10:00:00Z, in inputs/RETRIEVAL.tsv, or one \
-                     observation in facts.json",
+                    "{}\t'shown' is left out, so the Engine needs the one download from the publisher these bytes came \
+                     from. Give its url and its time, such as 2026-12-02T10:00:00Z, in inputs/retrieval.toml, or one \
+                     observation in Source.toml",
                     one_line(&file.path)
                 );
                 findings.push(("no_single_download", detail));
+            }
+        }
+        for (work, edition) in self.works.iter().flat_map(|work| {
+            let editions = work.editions.iter();
+            editions.map(move |edition| (work, edition))
+        }) {
+            let held = edition.file.as_ref().map(|file| &file.path);
+            for seen in edition.seen.iter().filter(|seen| Some(&seen.path) != held) {
+                let detail = format!(
+                    "{}\tan observation of {} can only be of the file it holds, because this core reads no other copy \
+                     and the Engine needs that reading",
+                    one_line(&seen.path),
+                    one_line(&format!("{} {}", work.id, edition.label))
+                );
+                findings.push(("observation_of_another_file", detail));
             }
         }
         for (_, _, file) in self
@@ -1552,7 +1590,7 @@ impl Source {
             if work.shown_on_another_clock() && !work.shown_converted {
                 let detail = format!(
                     "{}\tthe publisher's list has another time zone than Amsterdam, where a lookup counts the days in \
-                     'shown'. Work each of them out for Amsterdam, and then write \"shown_in\": \"Europe/Amsterdam\" in \
+                     'shown'. Work each of them out for Amsterdam, and then write shown_in = \"Europe/Amsterdam\" in \
                      publisher_manifest",
                     one_line(&work.id)
                 );
@@ -1571,7 +1609,7 @@ impl Source {
                 let undated = work.editions.iter().any(undated);
                 let way = match edition.withdrawn && begun {
                     true if undated => {
-                        "The other one has no 'shown', so nothing tells which was first. Give that one \"held\": false"
+                        "The other one has no 'shown', so nothing tells which was first. Give that one held = false"
                     }
                     true => {
                         "Let its 'shown' run as long as that of the other one, and then the Engine names it as withdrawn"
@@ -1618,7 +1656,7 @@ impl Source {
         }
         for name in self.readers.unmet.borrow().iter().flatten() {
             let detail = format!(
-                "reader.conf\t'{name}' in second.no_law is no element in any file. Take it out, because a loose \
+                "Source.toml\t'{name}' in reader.second.no_law is no element in any file. Take it out, because a loose \
                  word can also be the name of a part with law"
             );
             findings.push(("no_law_name_in_no_file", detail));
@@ -1719,7 +1757,7 @@ impl Source {
     }
 
     /// The address that a held file, or the archive it came out of, was fetched for, or why nobody
-    /// can say. An observation in `facts.json` can state another `url` for a loose file.
+    /// can say. An observation in `Source.toml` can state another `url` for a loose file.
     fn origin(
         &self,
         work: &Work,
@@ -1752,8 +1790,8 @@ impl Source {
         let Some((item, Some(url))) = item else {
             return refuse(
                 "no_catalogue_item",
-                "'shown' is null, so the Engine needs the address of the archive this file came out of. Keep the \
-                 archive in inputs/, with its url in RETRIEVAL.tsv",
+                "'shown' is left out, so the Engine needs the address of the archive this file came out of. Keep the \
+                 archive in inputs/, with its url in retrieval.toml",
             );
         };
         let address = row.address.as_deref().filter(|a| a.contains("://"));
@@ -1761,11 +1799,11 @@ impl Source {
             (None, None) => refuse(
                 "no_catalogue_item",
                 "the reader of the publisher's list gives no full address for this edition. When the list states \
-                 none, give address_pattern in facts.json, so the address is marked as derived",
+                 none, give address_pattern in Source.toml, so the address is marked as derived",
             ),
             (Some(_), Some(_)) => refuse(
                 "address_listed_and_derived",
-                "the publisher's list states the address, so leave address_pattern out of facts.json",
+                "the publisher's list states the address, so leave address_pattern out of Source.toml",
             ),
             (Some(pattern), None) => {
                 let numbered = pattern.contains("{edition}");
@@ -1822,7 +1860,7 @@ impl Source {
                 if !written.iter().any(|written| text.contains(written)) {
                     let why = format!(
                         "the reader gives the address {}, and it isn't in {}. When you worked it out yourself, use \
-                         address_pattern in facts.json",
+                         address_pattern in Source.toml",
                         one_line(address),
                         one_line(&work.list)
                     );
@@ -1836,7 +1874,7 @@ impl Source {
                 if !same_address(address, url) && !redirected {
                     let why = format!(
                         "the publisher's list gives {}, and the download came from {}. When the first address \
-                         redirects to the second, record it in the column redirected_from of RETRIEVAL.tsv",
+                         redirects to the second, record it as redirected_from in retrieval.toml",
                         one_line(address),
                         one_line(url)
                     );
@@ -1847,7 +1885,7 @@ impl Source {
         }
     }
 
-    /// Whether an observation in `facts.json` names the address that the core finds itself.
+    /// Whether an observation in `Source.toml` names the address that the core finds itself.
     fn check_observed(
         &self,
         work: &Work,
@@ -1863,7 +1901,7 @@ impl Source {
         let path = one_line(&file.path);
         let item = seen.catalogue_item.as_ref();
         if item.and_then(Value::text).is_none_or(str::is_empty) && seen.derived_address.is_none() {
-            let why = "the observation in facts.json has no catalogue_item. Give the address as the publisher's list \
+            let why = "the observation in Source.toml has no catalogue_item. Give the address as the publisher's list \
                        writes it";
             return Ok(Some(("no_catalogue_item", format!("{path}\t{why}"))));
         }
@@ -1877,7 +1915,7 @@ impl Source {
         };
         Ok((own != Some(&value)).then(|| {
             let detail = format!(
-                "{path}\tthe observation in facts.json has to say \"{name}\": {}",
+                "{path}\tthe observation in Source.toml has to say \"{name}\": {}",
                 one_line(&value.line())
             );
             ("observation_with_another_address", detail)
@@ -1945,7 +1983,7 @@ impl Source {
                     format!("same bytes in its archive\t{path}\t{}", one_line(archive))
                 }
                 [] => format!(
-                    "archive not found\t{path}\tthe list names {}, and no file has that path or url in RETRIEVAL.tsv, so nothing shows that this file came out of it",
+                    "archive not found\t{path}\tthe list names {}, and no file has that path or url in retrieval.toml, so nothing shows that this file came out of it",
                     one_line(row.file.as_deref().unwrap_or_default())
                 ),
             });
@@ -1953,7 +1991,7 @@ impl Source {
         Ok(lines)
     }
 
-    /// Asks for the ground under `rights` when `facts.json` doesn't give it. Only a person can weigh
+    /// Asks for the ground under `rights` when `Source.toml` doesn't give it. Only a person can weigh
     /// that ground, so this never stops a command.
     pub fn rights(&self) -> Vec<String> {
         let evidence = self.facts.get("rights").and_then(|r| r.get("evidence"));
@@ -1963,7 +2001,7 @@ impl Source {
             .filter_map(|(at, item)| Some((at, evidence_gap(item)?)));
         if let Some((at, key)) = lacking.next() {
             return vec![format!(
-                "no ground for the rights\trights.evidence in facts.json\tnumber {at} has no usable '{key}'. Each needs a \
+                "no ground for the rights\trights.evidence in Source.toml\tnumber {at} has no usable '{key}'. Each needs a \
                  'statement', a 'source' and the day you checked it in 'checked_on', such as 2026-12-22"
             )];
         }
@@ -1971,7 +2009,7 @@ impl Source {
             return Vec::new();
         }
         vec![
-            "no ground for the rights\trights.evidence in facts.json\tstate the licence or other legal ground for the \
+            "no ground for the rights\trights.evidence in Source.toml\tstate the licence or other legal ground for the \
              publisher's files, where it says so and the day you checked it. The licence of the code doesn't cover \
              those files"
                 .into(),
@@ -1988,13 +2026,13 @@ impl Source {
             (None, Some(_)) => Some("`readers.inputs` in main.rs".into()),
         };
         lines.push(match own_check {
-            None => "no check of its own\tonly facts.json says which language the files are in, when the list was \
+            None => "no check of its own\tonly Source.toml says which language the files are in, when the list was \
                      made, when each edition was shown and what an edition without an end means. Compare those with \
                      the publisher"
                 .into(),
             Some(check) => format!(
                 "own check, not reviewed\t{check} accepted the files. Whoever wrote it has to be right, so compare \
-                 facts.json with the publisher too"
+                 Source.toml with the publisher too"
             ),
         });
         for (work, edition, file) in self.held() {
@@ -2041,7 +2079,7 @@ impl Source {
         Ok(lines)
     }
 
-    /// Compares the edition a file names with `facts.json`, and what the reader made of the file
+    /// Compares the edition a file names with `Source.toml`, and what the reader made of the file
     /// with `outline.json`.
     fn check_reading(
         &self,
@@ -2258,7 +2296,7 @@ impl Source {
         let editions = || work.editions.iter().filter(|e| e.in_force.holds(as_of));
         if editions().next().is_none() {
             return Err(format!(
-                "facts.json lists no edition of {} in force on {as_of}, a day it covers",
+                "Source.toml lists no edition of {} in force on {as_of}, a day it covers",
                 one_line(&work.id)
             ));
         }
@@ -2390,15 +2428,23 @@ impl Source {
         Ok(answer)
     }
 
-    /// Every answer that differs from `cases.json`, and every case that differs from the frozen
+    /// Every answer that differs from `tests/cases.toml`, and every case that differs from the frozen
     /// file itself.
     pub fn check_cases(&self) -> Result<Vec<Finding>, String> {
-        let cases = self.inputs.json("cases.json")?;
+        let cases = self.inputs.cases()?;
         let (mut findings, mut proven) = (Vec::new(), HashSet::new());
         let mut asked = HashSet::new();
-        for case in cases.array().ok_or("cases.json isn't a list")? {
-            let title = one_line(&need_text(case, "title", "cases.json")?);
-            let place = format!("cases.json, {title}");
+        for case in &cases {
+            let title = one_line(&need_text(case, "title", "tests/cases.toml")?);
+            let place = format!("tests/cases.toml, {title}");
+            let known = |name: &str| CASE.contains(&name) || DAYS.contains(&name);
+            let mut names = case.object().unwrap_or_default().iter();
+            if let Some((name, _)) = names.find(|(name, _)| !known(name)) {
+                return Err(format!(
+                    "unknown_key\t{place} has no key '{}'",
+                    one_line(name)
+                ));
+            }
             for field in ["as_of", "as_known_on"] {
                 let day = case.get(field);
                 if let Some(day) = day.filter(|day| !day.text().is_some_and(is_day)) {
@@ -2540,9 +2586,9 @@ impl Source {
         for (key, value) in self.facts.object().unwrap_or_default() {
             manifest.set(key, value.clone());
         }
-        let mut works = need_list(&self.facts, "works", "facts.json")?.to_vec();
+        let mut works = need_list(&self.facts, "works", "Source.toml")?.to_vec();
         for (stated, work) in works.iter_mut().zip(&self.works) {
-            let mut editions = need_list(stated, "editions", "facts.json")?.to_vec();
+            let mut editions = need_list(stated, "editions", "Source.toml")?.to_vec();
             for (stated, edition) in editions.iter_mut().zip(&work.editions) {
                 if let Some(file) = &edition.file {
                     self.pack_edition(work, edition, file, stated, &mut package)?;
@@ -2552,6 +2598,11 @@ impl Source {
                         let seen =
                             origin.and_then(|origin| observation(work, file, row, origin, stated));
                         stated.set("observations", Value::Array(Vec::from_iter(seen)));
+                    } else if !edition.seen.is_empty() {
+                        let own = need_list(stated, "observations", "Source.toml")?.to_vec();
+                        let own = own.into_iter().map(|own| with_reading(own, stated));
+                        let own = Value::Array(own.collect());
+                        stated.set("observations", own);
                     }
                 }
             }
@@ -2570,7 +2621,7 @@ impl Source {
         package: &mut BTreeMap<String, Bytes>,
     ) -> Result<(), String> {
         let held = self.file(&file.path)?;
-        let mut record = need(stated, "file", "facts.json")?.clone();
+        let mut record = need(stated, "file", "Source.toml")?.clone();
         record.set("size", held.data.len().into());
         stated.set("file", record);
         let reading = match self.reading(&held)? {
@@ -2789,8 +2840,8 @@ impl Source {
     }
 
     pub fn name(&self) -> Result<String, String> {
-        let package = need(&self.facts, "package", "facts.json")?;
-        let text = |key| need_text(package, key, "facts.json");
+        let package = need(&self.facts, "package", "Source.toml")?;
+        let text = |key| need_text(package, key, "Source.toml");
         let name = format!("{} {}", text("name")?, text("version")?);
         Ok(one_line(&name))
     }
@@ -2829,15 +2880,34 @@ fn observation(
         seen.set("manifest", list.as_str().into());
     }
     let mut own = object([("path", file.path.as_str().into())]);
-    own.set("size", edition.get("file")?.get("size")?.clone());
     own.set("sha256", row.sha256.as_str().into());
     seen.set("file", own);
+    Some(with_reading(seen, edition))
+}
+
+/// The Engine refuses an observation that lacks the size or the reading of its file.
+fn with_reading(mut seen: Value, edition: &Value) -> Value {
+    let size = edition.get("file").and_then(|own| own.get("size"));
+    if let (Some(stated), Some(size)) = (seen.get("file"), size) {
+        let mut file = object([]);
+        for key in ["path", "size", "sha256"] {
+            let own = if key == "size" {
+                Some(size)
+            } else {
+                stated.get(key)
+            };
+            if let Some(own) = own {
+                file.set(key, own.clone());
+            }
+        }
+        seen.set("file", file);
+    }
     for key in ["reading", "index", "unreadable"] {
         if let Some(value) = edition.get(key) {
             seen.set(key, value.clone());
         }
     }
-    Some(seen)
+    seen
 }
 
 /// Compares an edition's days, file name and digest with one row of the publisher's list, so rows
@@ -2882,7 +2952,7 @@ fn check_edition(
         (false, true) => findings.push((
             "withdrawn_in_publisher_list",
             format!(
-                "{name}\tthe publisher's list marks it as withdrawn. Give it \"held\": false and 'withdrawn'"
+                "{name}\tthe publisher's list marks it as withdrawn. Give it held = false and 'withdrawn'"
             ),
         )),
         _ => {}
@@ -2909,7 +2979,7 @@ fn check_edition(
                 "a citation would send readers to {own}. The publisher's list names {listed}, and the \
                  file came from {}. Name the edition in full, as the publisher's list does. See 'The name of an \
                  edition in the BWB' in the README",
-                downloaded.unwrap_or("an address that RETRIEVAL.tsv doesn't give")
+                downloaded.unwrap_or("an address that retrieval.toml doesn't give")
             ));
             findings.push(("cited_address_differs", format!("{path}\t{detail}")));
         }

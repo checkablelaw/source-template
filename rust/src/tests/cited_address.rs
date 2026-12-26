@@ -6,11 +6,11 @@ use super::*;
 const LABELS: [&str; 2] = ["2025-01-01_0", "2026-01-01_0"];
 const PUBLISHER: &str = "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0047640";
 
-/// The Dutch interest rate decree, invented words, as `facts.json` and `reader.conf` label it.
+/// The Dutch interest rate decree, invented words, as `Source.toml` labels it.
 struct Rate {
     register: &'static str,
     country: &'static str,
-    /// Where `reader.conf` takes the label from: `@label`, or the day in `@from`.
+    /// Where `[reader.list]` takes the label from: `@label`, or the day in `@from`.
     label_from: &'static str,
     label: fn(&str) -> String,
     /// A change to a file in the Source.
@@ -51,15 +51,11 @@ impl Rate {
         };
         let root = law.write("");
         let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
-        let mut record = String::from("path\turl\tbytes\tsha256\n");
+        let mut record = String::new();
         let list = read("inputs/list.xml").replace("TIDE", "BWBR0047640");
         let list = list.replace("file='", "file='BWBR0047640_");
         fs::write(root.join("inputs/list.xml"), &list).unwrap();
-        record += &format!(
-            "inputs/list.xml\t\t{}\t{}\n",
-            list.len(),
-            sha256(list.as_bytes())
-        );
+        record += &row("inputs/list.xml", list.as_bytes(), "");
         for label in LABELS {
             let old = root.join(format!("inputs/{label}.xml"));
             let text = fs::read_to_string(&old).unwrap();
@@ -70,14 +66,14 @@ impl Rate {
             fs::remove_file(old).unwrap();
             let name = format!("BWBR0047640_{label}.xml");
             fs::write(root.join("inputs").join(&name), &text).unwrap();
-            record += &format!(
-                "inputs/{name}\t{PUBLISHER}/{label}/xml/{name}\t{}\t{}\n",
-                text.len(),
-                sha256(text.as_bytes())
+            record += &row(
+                &format!("inputs/{name}"),
+                text.as_bytes(),
+                &format!("url = \"{PUBLISHER}/{label}/xml/{name}\"\n"),
             );
         }
-        fs::write(root.join("inputs/RETRIEVAL.tsv"), record).unwrap();
-        for file in ["facts.json", "cases.json"] {
+        fs::write(root.join("inputs/retrieval.toml"), record).unwrap();
+        for file in ["Source.toml", "tests/cases.toml"] {
             let mut text = read(file).replace("TIDE\"", "BWBR0047640\"");
             for (label, own) in LABELS.iter().zip([&first, &second]) {
                 text = text
@@ -86,28 +82,28 @@ impl Rate {
                         &format!("inputs/BWBR0047640_{label}"),
                     )
                     .replace(
-                        &format!(r#""edition": "{label}""#),
-                        &format!(r#""edition": "{own}""#),
+                        &format!(r#"edition = "{label}""#),
+                        &format!(r#"edition = "{own}""#),
                     );
             }
             fs::write(root.join(file), text).unwrap();
         }
         let made = "2026-07-01T12:00:00+02:00";
-        swap(&root, "facts.json", "2025-01-01T12:00:00+01:00", made);
+        swap(&root, "Source.toml", "2025-01-01T12:00:00+01:00", made);
         swap(
             &root,
-            "facts.json",
+            "Source.toml",
             r#""TIDES""#,
             &format!("\"{}\"", self.register),
         );
         swap(
             &root,
-            "facts.json",
+            "Source.toml",
             r#""xx""#,
             &format!("\"{}\"", self.country),
         );
-        let label = format!("list.edition = {}", self.label_from);
-        swap(&root, "reader.conf", "list.edition = @label", &label);
+        let label = format!("edition = \"{}\"", self.label_from);
+        swap(&root, "Source.toml", r#"edition = "@label""#, &label);
         rebound(&root);
         if let Some((file, old, new)) = self.change {
             swap(&root, file, old, new);
@@ -128,20 +124,29 @@ impl Rate {
     }
 }
 
-/// Works the byte offsets in `cases.json` out again, now that the file's first line changed.
+/// Works the byte offsets in the cases out again, now that the files' first line changed.
 fn rebound(root: &Path) {
-    let cases = fs::read(root.join("cases.json")).unwrap();
-    let cases = Value::parse(&cases).unwrap();
-    let mut own = cases.array().unwrap().to_vec();
-    for (case, label) in own.iter_mut().zip(LABELS) {
+    let path = root.join("tests/cases.toml");
+    let mut cases = fs::read_to_string(&path).unwrap();
+    let stated = Value::from(crate::tree::parse(cases.as_bytes()).unwrap());
+    for (case, label) in stated
+        .get("cases")
+        .unwrap()
+        .array()
+        .unwrap()
+        .iter()
+        .zip(LABELS)
+    {
         let law = root.join(format!("inputs/BWBR0047640_{label}.xml"));
         let law = fs::read_to_string(law).unwrap();
-        let text = case.get("text").and_then(Value::text).unwrap().to_string();
-        let start = law.find(&text).unwrap();
-        case.set("start", start.into());
-        case.set("end", (start + text.len()).into());
+        let text = case.get("text").and_then(Value::text).unwrap();
+        let place =
+            |start: usize| format!("{text}\", start = {start}, end = {},", start + text.len());
+        let old = case.get("start").and_then(Value::offset).unwrap();
+        assert!(cases.contains(&place(old)));
+        cases = cases.replace(&place(old), &place(law.find(text).unwrap()));
     }
-    fs::write(root.join("cases.json"), Value::Array(own).page()).unwrap();
+    fs::write(path, cases).unwrap();
 }
 
 #[test]
@@ -172,7 +177,7 @@ fn a_label_that_cites_another_address_than_the_publishers_is_refused() {
 fn the_download_has_to_come_from_the_cited_address_too() {
     let other = Rate {
         change: Some((
-            "inputs/RETRIEVAL.tsv",
+            "inputs/retrieval.toml",
             "/2025-01-01_0/xml/",
             "/2023-01-01_0/xml/",
         )),
@@ -195,7 +200,7 @@ fn the_download_has_to_come_from_the_cited_address_too() {
     ] {
         let from = Rate {
             change: Some((
-                "inputs/RETRIEVAL.tsv",
+                "inputs/retrieval.toml",
                 "https://repository.officiele-overheidspublicaties.nl/bwb/BWBR0047640/2025-01-01_0",
                 Box::leak(address.clone().into_boxed_str()),
             )),
@@ -213,14 +218,14 @@ fn the_download_has_to_come_from_the_cited_address_too() {
 fn an_edition_still_shown_has_no_last_day() {
     let far = Rate {
         change: Some((
-            "facts.json",
-            r#""shown": {"from": "2011-01-01"}"#,
-            r#""shown": {"from": "2011-01-01", "until": "9999-12-31"}"#,
+            "Source.toml",
+            r#"shown = {from = "2011-01-01"}"#,
+            r#"shown = {from = "2011-01-01", until = "9999-12-31"}"#,
         )),
         ..RATE
     };
     let problem = far.build("check-inputs").unwrap_err();
-    let start = "facts.json, BWBR0047640: leave 'until' out of 'shown' of 2025-01-01_0.";
+    let start = "Source.toml, BWBR0047640: leave 'until' out of 'shown' of 2025-01-01_0.";
     assert!(problem.starts_with(start), "{problem}");
 }
 
@@ -231,7 +236,7 @@ fn another_spelling_of_the_register_is_refused() {
         ..RATE
     };
     let problem = small.build("check-inputs").unwrap_err();
-    let start = "facts.json: write 'register' as BWB";
+    let start = "Source.toml: write 'register' as BWB";
     assert!(problem.starts_with(start), "{problem}");
 }
 

@@ -13,6 +13,7 @@ mod digest;
 mod inputs;
 mod json;
 mod law_format;
+mod manifest;
 mod mapping;
 mod more;
 mod program;
@@ -24,6 +25,7 @@ mod scan;
 mod source;
 #[cfg(test)]
 mod tests;
+mod tree;
 pub mod xml;
 mod zip;
 
@@ -205,7 +207,7 @@ pub struct Readers {
     /// The names in `second.no_law` that no file read so far has. `None` for a second reading that
     /// something else makes.
     unmet: Rc<RefCell<Option<Vec<String>>>>,
-    /// Why an article can have no status, from the description in `reader.conf`. `None` for a
+    /// Why an article can have no status, from the description in `[reader]`. `None` for a
     /// reading that something else makes.
     without_status: Rc<RefCell<Option<String>>>,
 }
@@ -227,7 +229,7 @@ impl Readers {
         }
     }
 
-    /// The readers that `reader.conf` describes. With `programs` off, the ones it leaves to a
+    /// The readers that `[reader]` describes. With `programs` off, the ones it leaves to a
     /// program are read from the description too.
     pub fn new(settings: Settings, programs: bool) -> Self {
         let [edition, list, parts, digests, inputs] = settings
@@ -272,7 +274,7 @@ impl Readers {
                     *described.borrow_mut() = Some(mapping.without_status());
                     Ok(mapping.read(data))
                 }),
-                _ => Box::new(|_| Err("reader.conf doesn't say how to read an edition".into())),
+                _ => Box::new(|_| Err("Source.toml has no [reader.edition], and no program that reads an edition".into())),
             },
             list: match (list, settings.list) {
                 (Some(command), _) => {
@@ -280,7 +282,7 @@ impl Readers {
                 }
                 (None, Some(mapping)) => Box::new(move |data| Ok(mapping.read(data))),
                 _ => Box::new(|_| {
-                    Err("reader.conf doesn't say how to read the publisher's list".into())
+                    Err("Source.toml has no [reader.list], and no program that reads the publisher's list".into())
                 }),
             },
             digests: match digests {
@@ -289,7 +291,7 @@ impl Readers {
                 }
                 None => {
                     Box::new(|_| {
-                        Err("reader.conf names no program in digests.program to read the 'digest_list'".into())
+                        Err("Source.toml names no 'digests' in [reader.programs] to read the 'digest_list'".into())
                     })
                 }
             },

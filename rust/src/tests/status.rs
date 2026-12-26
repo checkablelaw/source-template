@@ -3,9 +3,14 @@
 use super::*;
 
 /// The configuration without what it says about marks, in the first reading, the second or both.
-fn without_marks(prefixes: &[&str]) -> String {
-    let marks = |line: &&str| prefixes.iter().any(|own| line.trim().starts_with(own));
-    let lines = CONF.lines().filter(|line| !marks(line));
+fn without_marks(tables: &[&str]) -> String {
+    let mut table = "";
+    let lines = CONF.lines().filter(|line| {
+        if line.starts_with('[') {
+            table = line;
+        }
+        !(line.starts_with("status = ") && tables.contains(&table))
+    });
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -33,10 +38,13 @@ fn statuses(tide: Tide) -> Result<Vec<String>, String> {
 
 fn in_sections(add: &str) -> Tide {
     let tide = Tide::with(add);
-    let conf = tide.conf.replace("in act\n", "in act section\n");
+    let conf = tide.conf.replace(
+        r#""article", in = ["act"]"#,
+        r#""article", in = ["act", "section"]"#,
+    );
     let conf = conf.replace(
-        "other = title in act,",
-        "other = title in act, section in act section, i in para,",
+        "other = [",
+        r#"other = [{ element = "section", in = ["act", "section"] }, { element = "i", in = ["para"] },"#,
     );
     Tide { conf, ..tide }
 }
@@ -97,7 +105,7 @@ fn a_status_is_what_the_file_marks_and_never_more() {
         let found = statuses(in_sections(add)).unwrap_or_else(|problem| vec![problem]);
         assert_eq!(found, [&first[..], &expected].concat(), "{add}");
     }
-    let conf = without_marks(&["status", "second.status"]);
+    let conf = without_marks(&["[reader.edition]", "[reader.second]"]);
     let open = statuses(Tide {
         conf,
         ..Tide::default()
@@ -124,11 +132,9 @@ fn a_mark_that_reader_conf_does_not_know_is_never_guessed() {
 
         // A first reading that takes any mark for valid is stopped by the second.
         let tide = in_sections(add);
-        let conf = tide.conf.replace("\n    status.current = valid", "");
-        let first = "\n    status = @other\n    status.current = valid";
-        let conf = conf.replace("\n    status = @status", first);
+        let conf = tide.conf.replacen("@status", "@other", 1);
         let problem = Tide { conf, ..tide }.build().problem;
-        let stopped = "the second reading stopped: a status reader.conf doesn't have";
+        let stopped = "the second reading stopped: a status [reader.second] doesn't have";
         assert!(problem.starts_with(stopped), "{add}: {problem}");
     }
 }
@@ -142,7 +148,7 @@ fn a_status_counts_only_when_both_readings_give_it() {
         assert!(built.index.is_none());
         built.problem
     };
-    for left_out in ["status", "second.status"] {
+    for left_out in ["[reader.edition]", "[reader.second]"] {
         let conf = without_marks(&[left_out]);
         differs(
             Tide {
@@ -169,7 +175,7 @@ fn a_status_counts_only_when_both_readings_give_it() {
 
 #[test]
 fn an_article_inside_another_never_borrows_its_mark() {
-    let second = Settings::new(CONF).unwrap().second.unwrap();
+    let second = settings(CONF).unwrap().second.unwrap();
     let law =
         b"<act><article number='1' status='valid'><article number='2'>A.</article></article></act>";
     let parts = second.parts(law).unwrap();
@@ -233,21 +239,21 @@ fn the_bwb_has_no_unknown_status() {
         assert!(own.ends_with(&format!("\t{names}")), "{own}");
     };
     let unmarked = "<article number='3'><para number='1'>A.</para></article>";
-    let not_described = "reader.conf doesn't describe the publisher's marks";
+    let not_described = "[reader] doesn't describe the publisher's marks";
     let not_marked = "the file has no '@status' on the article itself";
     let all = "all articles and paragraphs";
     refused(bwb(unmarked), None, "2 of 6", not_marked, "3, 3(1)");
 
-    let conf = without_marks(&["status", "second.status"]);
+    let conf = without_marks(&["[reader.edition]", "[reader.second]"]);
     let tide = Tide { conf, ..bwb("") };
     refused(tide, None, "4 of 4", not_described, all);
 
-    let conf = CONF.replace("status = @status", "status = @statuss");
+    let conf = CONF.replace("@status", "@statuss");
     let misspelt = "the file has no '@statuss' on the article itself";
     let tide = Tide { conf, ..bwb("") };
     refused(tide, None, "4 of 4", misspelt, all);
 
-    // What reader.conf describes says nothing about a reader that replaces it.
+    // What [reader] describes says nothing about a reader that replaces it.
     let change: Change = Box::new(|reading| reading.units[0].status = Status::Unknown);
     let own = "your own reader returns 'unknown'";
     refused(bwb(""), Some(change), "1 of 4", own, "1");

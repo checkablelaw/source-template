@@ -74,10 +74,16 @@ fn an_index_is_complete_only_when_both_readings_account_for_everything() {
 #[test]
 fn law_in_an_attribute_an_instruction_or_a_comment_keeps_an_index_from_being_complete() {
     let conf = CONF
-        .replace("para in article", "para in article item paras")
         .replace(
-            "title in act,",
-            "title in act section article item, item in article item, paras in article, section in act,",
+            r#""para", in = ["article"]"#,
+            r#""para", in = ["article", "item", "paras"]"#,
+        )
+        .replace(
+            r#"{ element = "title", in = ["act"] },"#,
+            r#"{ element = "title", in = ["act", "section", "article", "item"] },
+  { element = "item", in = ["article", "item"] },
+  { element = "paras", in = ["article"] },
+  { element = "section", in = ["act"] },"#,
         );
     let table = Value::parse(include_bytes!("hidden_law_cases.json")).unwrap();
     let act = table.get("act").and_then(Value::text);
@@ -382,13 +388,14 @@ fn both_readings_have_to_find_the_same_and_by_another_command() {
     assert!(fewer.starts_with("only the second reading has"), "{fewer}");
 
     let program = |second: &str| {
-        let conf = format!("{CONF}\nedition.program = a b\n{second}\n");
-        Readers::new(Settings::new(&conf).unwrap(), true)
+        let conf =
+            format!("{CONF}\n[reader.programs]\nedition = [\"a\", \"b\"]\nparts = {second}\n");
+        Readers::new(settings(&conf).unwrap(), true)
     };
-    assert!(program("parts.program = a b").one_program);
-    assert!(!program("parts.program = a c").one_program);
-    let conf = format!("{CONF}\nunit = sibling_elements\n");
-    assert!(Readers::new(Settings::new(&conf).unwrap(), true).runs);
+    assert!(program(r#"["a", "b"]"#).one_program);
+    assert!(!program(r#"["a", "c"]"#).one_program);
+    let conf = CONF.replacen("[reader]", "[reader]\nunit = \"sibling_elements\"", 1);
+    assert!(Readers::new(settings(&conf).unwrap(), true).runs);
 
     let said = |change: fn(&mut Readers)| {
         one_day(&[], |_, readers| {
@@ -472,9 +479,9 @@ fn a_question_in_another_spelling_isnt_answered_with_an_absence() {
 /// A day left out isn't a day that the file doesn't give.
 #[test]
 fn a_case_with_null_needs_a_reader_that_states_the_days() {
-    let null = r#""status": "current", "effective_from": null"#;
+    let null = r#"status = "current", effective_from = false"#;
     let problem = one_day(&[], |root, _| {
-        swap(root, "cases.json", r#""status": "current""#, null);
+        swap(root, "tests/cases.toml", r#"status = "current""#, null);
     });
     let problem = problem.unwrap_err();
     let wanted = "effective_from: your reader doesn't state it";

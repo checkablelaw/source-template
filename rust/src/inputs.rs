@@ -1,7 +1,8 @@
 //! The bytes that one command works on.
 
 use crate::Readers;
-use crate::json::Value;
+use crate::json::{Json, JsonKind, Value};
+use crate::manifest::{Fault, Manifest, lines, members, rows};
 use crate::source::{OUR_RECORDS, Row, files_below, one_line, retrieval};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
@@ -11,7 +12,15 @@ use std::rc::Rc;
 
 pub type Bytes = Rc<Vec<u8>>;
 
-const SETTINGS: [&str; 4] = ["facts.json", "cases.json", "outline.json", "reader.conf"];
+const SETTINGS: [&str; 3] = ["Source.toml", "tests/cases.toml", "outline.json"];
+
+/// What a Source had before `Source.toml`. Beside it, nobody could tell which of the two counts.
+const FORMER: [&str; 4] = [
+    "facts.json",
+    "reader.conf",
+    "cases.json",
+    "inputs/RETRIEVAL.tsv",
+];
 
 /// A Source's files as they were when the command started. Each is read once and never again, so
 /// the bytes that were checked are the bytes in the package, whatever happens on disk.
@@ -25,6 +34,7 @@ pub struct Inputs {
 impl Inputs {
     /// Only the files beside `inputs/`.
     pub(crate) fn settings(root: &Path) -> Result<Self, String> {
+        only_new_files(root)?;
         let mut files = BTreeMap::new();
         for name in SETTINGS {
             let data = read_file(root, name);
@@ -53,9 +63,12 @@ impl Inputs {
         for name in OUR_RECORDS.iter().filter(|name| present.contains(**name)) {
             files.insert(name.to_string(), Ok(Rc::new(read_file(&self.root, name)?)));
         }
-        let recorded = match files.get("inputs/RETRIEVAL.tsv") {
-            Some(record) => record.clone().and_then(|record| retrieval(&record)),
-            None => Err("inputs/RETRIEVAL.tsv isn't there".into()),
+        let recorded = match files.get(OUR_RECORDS[1]) {
+            Some(record) => record.clone().and_then(|record| {
+                let rows = rows(toml(OUR_RECORDS[1], &record)?, OUR_RECORDS[1])?;
+                retrieval(&rows)
+            }),
+            None => Err(format!("{} isn't there", OUR_RECORDS[1])),
         };
         for path in recorded.iter().flat_map(BTreeMap::keys) {
             if present.contains(path) && !files.contains_key(path) {
@@ -74,8 +87,8 @@ impl Inputs {
         Ok(inputs)
     }
 
-    /// One file by its path from the Source's folder, such as `facts.json` or `inputs/act.xml`.
-    /// `None` when it isn't there, or when `inputs/RETRIEVAL.tsv` doesn't record it.
+    /// One file by its path from the Source's folder, such as `Source.toml` or `inputs/act.xml`.
+    /// `None` when it isn't there, or when `inputs/retrieval.toml` doesn't record it.
     pub fn get(&self, path: &str) -> Option<&[u8]> {
         let data = self.files.get(path)?.as_ref().ok()?;
         Some(data)
@@ -104,8 +117,45 @@ impl Inputs {
         self.files.get(path).ok_or_else(missing)?.clone()
     }
 
-    pub(crate) fn json(&self, name: &str) -> Result<Value, String> {
-        Value::parse(&self.bytes(name)?).map_err(|problem| format!("{name}: {problem}"))
+    /// What `outline.json` states, `None` without that file.
+    pub(crate) fn outlines(&self) -> Result<Option<Value>, String> {
+        let name = "outline.json";
+        let Some(data) = self.get(name) else {
+            return Ok(None);
+        };
+        let stated = Value::parse(data).map_err(|problem| format!("{name}: {problem}"));
+        stated.map(Some)
+    }
+
+    /// The facts and the reader in `Source.toml`.
+    pub(crate) fn manifest(&self) -> Result<Manifest, String> {
+        let name = "Source.toml";
+        let data = self.bytes(name)?;
+        let source = toml(name, &data)?;
+        let all = |faults: Vec<Fault>| lines(&faults, name, &data);
+        if members(&source).map_err(all)?.is_some() {
+            return Err(
+                "Source.toml is the one of a workspace. Run this in the folder of one of its members".into(),
+            );
+        }
+        Manifest::new(source).map_err(all)
+    }
+
+    /// The cases in `tests/cases.toml`, with `null` where they say `false`: TOML has no null, and no
+    /// answer that a case can ask for is true or false.
+    pub(crate) fn cases(&self) -> Result<Vec<Value>, String> {
+        let name = "tests/cases.toml";
+        let source = toml(name, &self.bytes(name)?)?;
+        let JsonKind::Object(members) = source.kind else {
+            return Ok(Vec::new());
+        };
+        match <[_; 1]>::try_from(members) {
+            Ok([(key, cases)]) if key == "cases" => match with_null(cases.into()) {
+                Value::Array(cases) => Ok(cases),
+                _ => Err(format!("{name}: 'cases' isn't a list of tables")),
+            },
+            _ => Err(format!("{name} has [[cases]] and nothing else")),
+        }
     }
 
     /// Every path below `inputs/`, recorded or not.
@@ -113,9 +163,47 @@ impl Inputs {
         &self.present
     }
 
-    /// The rows of `inputs/RETRIEVAL.tsv` by path.
+    /// The rows of `inputs/retrieval.toml` by path.
     pub(crate) fn recorded(&self) -> Result<&BTreeMap<String, Row>, String> {
         self.recorded.as_ref().map_err(String::clone)
+    }
+}
+
+fn toml(name: &str, data: &[u8]) -> Result<Json, String> {
+    crate::tree::parse(data).map_err(|fault| fault.line(name, data))
+}
+
+fn with_null(own: Value) -> Value {
+    match own {
+        Value::Bool(false) => Value::Null,
+        Value::Array(items) => Value::Array(items.into_iter().map(with_null).collect()),
+        Value::Object(members) => {
+            let members = members.into_iter();
+            Value::Object(members.map(|(key, own)| (key, with_null(own))).collect())
+        }
+        own => own,
+    }
+}
+
+/// macOS and Windows open `source.toml` as `Source.toml`, and Linux doesn't.
+pub(crate) fn only_new_files(folder: &Path) -> Result<(), String> {
+    let wrong = |error: Error| format!("{}: {error}", one_line(&folder.to_string_lossy()));
+    for entry in std::fs::read_dir(folder).map_err(wrong)? {
+        let name = entry.map_err(wrong)?.file_name();
+        if name != "Source.toml" && name.eq_ignore_ascii_case("Source.toml") {
+            return Err(format!(
+                "wrong_name\t{}\twrite it as Source.toml",
+                one_line(&name.to_string_lossy())
+            ));
+        }
+    }
+    let former = |name: &&&str| std::fs::symlink_metadata(folder.join(name)).is_ok();
+    match FORMER.iter().find(former) {
+        Some(name) => Err(format!(
+            "former_file\t{name}\tthis core reads Source.toml, tests/cases.toml and inputs/retrieval.toml instead. Move \
+             what it says there and remove it"
+        )),
+        None => Ok(()),
     }
 }
 

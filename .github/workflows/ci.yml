@@ -20,9 +20,9 @@ jobs:
       - name: The oldest Rust that Cargo.toml allows
         run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
       - name: Tests of the core
-        run: cargo test --locked --offline --manifest-path rust/Cargo.toml
+        run: cargo test --locked --manifest-path rust/Cargo.toml
       - name: Build the core
-        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --bins
       - name: Frozen files and both readings
         run: rust/target/release/checkable-source check-inputs
       - name: Every case, and the package
@@ -46,21 +46,39 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Build
-        run: cargo build --release --locked --offline --manifest-path rust/Cargo.toml --bins --examples
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --bins --examples
       - name: The examples of documents and links
         run: |
           (cd profiles/document && ../../rust/target/release/examples/document build-package "$RUNNER_TEMP/documents")
           (cd profiles/relation && ../../rust/target/release/examples/relation build-package "$RUNNER_TEMP/links")
       - name: Tests of the Python reader
         run: python3 -m unittest discover python
-      - name: The same package from reader.conf, Rust and Python
+      - name: The same package from Source.toml, Rust and Python
         run: |
           rust/target/release/checkable-source build-package "$RUNNER_TEMP/described"
           rust/target/release/examples/own_reader build-package "$RUNNER_TEMP/rust"
-          cp python/reader.conf reader.conf
+          cp python/Source.toml Source.toml
           rust/target/release/checkable-source build-package "$RUNNER_TEMP/python"
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/rust"
           diff -r "$RUNNER_TEMP/described" "$RUNNER_TEMP/python"
-          git checkout reader.conf
+          git checkout Source.toml
       - name: The same answers for damaged files
         run: python3 rust/compare_readers.py
+
+  licences:
+    name: Licence texts
+    if: github.repository == 'checkablelaw/source-template'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Rust that a release is built with
+        run: >
+          rustup toolchain install 1.88.0 --profile minimal --component rust-src
+          --target x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - name: The text of every part of the core
+        run: |
+          cargo +1.88.0 fetch --locked --manifest-path rust/Cargo.toml
+          python3 -I rust/licences.py --check

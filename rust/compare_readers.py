@@ -2,8 +2,9 @@
 need it.
 
 Usage: python3 rust/compare_readers.py [<count>]
-It compares reader.conf, the reader written in Rust and the one in python/. A damaged file that one refuses and another
-reads is only counted. Two that read the same file differently are a mistake, also when only a status differs.
+It compares the description in Source.toml, the reader written in Rust and the one in python/. A damaged file that one
+refuses and another reads is only counted. Two that read the same file differently are a mistake, also when only a
+status differs.
 """
 
 import json
@@ -69,7 +70,7 @@ def main():
             # The core leaves this out where Python says null. Both mean that the list doesn't say.
             if row["withdrawn"] is None:
                 del row["withdrawn"]
-        for name, program in (("reader.conf", CORE), ("own reader", OWN)):
+        for name, program in (("Source.toml", CORE), ("own reader", OWN)):
             result = subprocess.run([program, "read", kind], input=data, cwd=ROOT, **PIPES)
             found = json.loads(result.stdout.decode("utf-8")) if result.returncode == 0 else result.stderr
             if found == wanted:

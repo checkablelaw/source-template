@@ -36,14 +36,18 @@ impl Copy {
 
     /// Records the inputs as they are now, as a maintainer would after fetching them again.
     fn record_again(&self) -> &Self {
-        let record = self.root.join("inputs/RETRIEVAL.tsv");
+        let record = self.root.join("inputs/retrieval.toml");
         let text = fs::read_to_string(&record).unwrap();
+        let mut data = None;
         let line = |line: &str| {
-            let mut cells: Vec<String> = line.split('\t').map(str::to_string).collect();
-            if let Ok(data) = fs::read(self.root.join(&cells[0])) {
-                (cells[3], cells[4]) = (data.len().to_string(), sha256(&data));
+            if let Some(path) = line.strip_prefix("path = ") {
+                data = fs::read(self.root.join(path.trim_matches('"'))).ok();
             }
-            cells.join("\t") + "\n"
+            match (&data, line.split_once(" = ")) {
+                (Some(data), Some(("bytes", _))) => format!("bytes = {}\n", data.len()),
+                (Some(data), Some(("sha256", _))) => format!("sha256 = \"{}\"\n", sha256(data)),
+                _ => line.to_string() + "\n",
+            }
         };
         fs::write(record, text.lines().map(line).collect::<String>()).unwrap();
         self
@@ -109,9 +113,10 @@ fn no_date_becomes_a_day_in_force() {
     ] {
         assert!(papers.run(words).is_err(), "{words:?}");
     }
-    let period = r#""kind": "paper", "in_force": {"from": "2031-03-04"}"#;
-    papers.change("facts.json", r#""kind": "paper""#, period);
-    papers.refuses("belongs to the profile law");
+    let period = "kind = \"paper\"\nin_force = { from = \"2031-03-04\" }";
+    papers.change("Source.toml", "kind = \"paper\"", period);
+    papers.refuses("unknown_key");
+    papers.refuses("has no key 'in_force'");
 }
 
 #[test]
@@ -121,9 +126,9 @@ fn a_translation_never_answers_for_another_language() {
     let portuguese = ["lookup", "AT.90077", "1", "--language", "pt", "--text"];
     papers.says(&portuguese, "lanternas");
     papers
-        .change("facts.json", "AT.90077.en.xml", "swap")
-        .change("facts.json", "AT.90077.pt.xml", "AT.90077.en.xml")
-        .change("facts.json", "swap", "AT.90077.pt.xml")
+        .change("Source.toml", "AT.90077.en.xml", "swap")
+        .change("Source.toml", "AT.90077.pt.xml", "AT.90077.en.xml")
+        .change("Source.toml", "swap", "AT.90077.pt.xml")
         .refuses("file_in_another_language");
 
     let silent = Copy::of("document");
@@ -138,7 +143,7 @@ fn a_translation_never_answers_for_another_language() {
 #[test]
 fn a_paper_and_its_annex_can_have_one_number() {
     let papers = Copy::of("document");
-    for file in ["facts.json", "inputs/list.xml", "inputs/blg-700001.xml"] {
+    for file in ["Source.toml", "inputs/list.xml", "inputs/blg-700001.xml"] {
         papers.change(file, r#""blg-700001""#, r#""kst-90001-7""#);
     }
     papers
@@ -148,7 +153,7 @@ fn a_paper_and_its_annex_can_have_one_number() {
     let annex = ["lookup", "kst-90001-7", "1", "--kind", "annex", "--text"];
     papers.says(&annex, "A list of harbours.");
     papers
-        .change("facts.json", r#""annex""#, r#""paper""#)
+        .change("Source.toml", r#""annex""#, r#""paper""#)
         .refuses("this kind and id are there twice");
 }
 
@@ -207,19 +212,19 @@ fn a_text_that_was_taken_back_is_not_given_or_packed() {
     fs::create_dir(papers.root.join("inputs/later")).unwrap();
     let without = text[..start].to_string() + &text[end..];
     fs::write(papers.root.join(new), without).unwrap();
-    let record = papers.root.join("inputs/RETRIEVAL.tsv");
+    let record = papers.root.join("inputs/retrieval.toml");
     let rows = fs::read_to_string(&record).unwrap();
-    let row =
-        format!("{new}\thttps://register.example.invalid/later\t2027-01-02T09:00:00Z\t0\t0\n");
+    let row = format!(
+        "\n[[files]]\npath = \"{new}\"\nurl = \"https://register.example.invalid/later\"\nretrieved_at = \"2027-01-02T09:00:00Z\"\nbytes = 0\nsha256 = \"0\"\n"
+    );
     fs::write(&record, rows + &row).unwrap();
     papers
         .change("inputs/list.xml", "sha256=", "unread=")
         .record_again()
         .change(
-            "facts.json",
-            r#""inputs/kst-90001-7.xml"
-            ]"#,
-            r#""inputs/kst-90001-7.xml"], ["inputs/later/kst-90001-7.xml"]"#,
+            "Source.toml",
+            r#"["inputs/kst-90001-7.xml"]"#,
+            r#"["inputs/kst-90001-7.xml"], ["inputs/later/kst-90001-7.xml"]"#,
         );
     let digest = sha256(text.as_bytes());
     for words in [
@@ -272,29 +277,29 @@ fn a_link_is_never_put_on_the_name_of_another_register() {
     let answer = fs::read_to_string(links.root.join("inputs/answer.json")).unwrap();
     let other = renamed(&answer);
     fs::write(links.root.join("inputs/other.json"), other).unwrap();
-    let record = links.root.join("inputs/RETRIEVAL.tsv");
+    let record = links.root.join("inputs/retrieval.toml");
     let rows = fs::read_to_string(&record).unwrap();
     fs::write(
         &record,
-        rows + "inputs/other.json\tunknown\tunknown\t0\t0\n",
+        rows + "\n[[files]]\npath = \"inputs/other.json\"\nbytes = 0\nsha256 = \"0\"\n",
     )
     .unwrap();
     links.record_again().change(
-        "facts.json",
-        "\"link_sets\": [",
-        "\"link_sets\": [{\"id\": \"court\", \"kind\": \"links\", \"snapshots\": [[\"inputs/other.json\"]]},",
+        "Source.toml",
+        "[[link_sets]]\n",
+        "[[link_sets]]\nid = \"court\"\nkind = \"links\"\nsnapshots = [[\"inputs/other.json\"]]\n\n[[link_sets]]\n",
     );
     links.refuses("each needs its own 'register'");
     links
         .change(
-            "facts.json",
-            "\"id\": \"court\",",
-            "\"id\": \"court\", \"register\": \"COURT\",",
+            "Source.toml",
+            "id = \"court\"\n",
+            "id = \"court\"\nregister = \"COURT\"\n",
         )
         .change(
-            "facts.json",
-            "\"id\": \"harbour-links\",",
-            "\"id\": \"harbour-links\", \"register\": \"HARBOUR\",",
+            "Source.toml",
+            "id = \"harbour-links\"\n",
+            "id = \"harbour-links\"\nregister = \"HARBOUR\"\n",
         );
     for (id, own, not) in [
         ("ECLI:XX:HC:2031:13", "COURT", "HARBOUR"),
@@ -304,11 +309,10 @@ fn a_link_is_never_put_on_the_name_of_another_register() {
         let by = |name| answer.contains(&format!("\"passed_on_by\": \"{name}\""));
         assert!(by(own) && !by(not), "{answer}");
     }
-    let cases = links.root.join("cases.json");
+    let cases = links.root.join("tests/cases.toml");
     let own = fs::read_to_string(&cases).unwrap();
     let other = renamed(&own);
-    let both = own.trim_end().trim_end_matches(']').to_string() + "," + &other[1..];
-    fs::write(&cases, both).unwrap();
+    fs::write(&cases, own + "\n" + &other).unwrap();
     assert_eq!(registers(&links), ["COURT", "HARBOUR"]);
     assert_eq!(registers(&Copy::of("relation")), ["EXAMPLIA-LINKS"]);
 }
@@ -331,15 +335,16 @@ fn registers(links: &Copy) -> Vec<String> {
 fn what_a_profile_does_not_support_is_refused() {
     let papers = Copy::of("document");
     papers.change(
-        "facts.json",
-        r#""rendition": "xml""#,
-        r#""rendition": "xml", "pages": 3"#,
+        "Source.toml",
+        "rendition = \"xml\"\n",
+        "rendition = \"xml\"\npages = 3\n",
     );
-    papers.refuses("this core doesn't support 'pages'");
-    papers.change(
-        "facts.json",
-        r#""profile": "document""#,
-        r#""profile": "treaty""#,
+    papers.refuses("unknown_key");
+    papers.refuses("has no key 'pages'");
+    papers.change("Source.toml", "pages = 3\n", "").change(
+        "Source.toml",
+        r#"profile = "document""#,
+        r#"profile = "treaty""#,
     );
     papers.refuses("knows the profiles law, document and relation");
 
@@ -351,11 +356,11 @@ fn what_a_profile_does_not_support_is_refused() {
 /// Whoever installs the package has to see that the text was taken back, and where that stands.
 #[test]
 fn a_case_without_an_extent_expects_a_whole_element() {
-    let start = r#""start": 150,"#;
+    let start = "start = 150\n";
     for (extent, fits) in [("whole", true), ("opening_only", false), ("all", false)] {
         let papers = Copy::of("document");
-        let stated = format!(r#"{start} "extent": "{extent}","#);
-        papers.change("cases.json", start, &stated);
+        let stated = format!("{start}extent = \"{extent}\"\n");
+        papers.change("tests/cases.toml", start, &stated);
         let built = papers.run(&["build-package", "package"]);
         match built {
             Ok(_) => assert!(fits, "{extent}"),
@@ -385,14 +390,14 @@ fn a_package_keeps_the_status_of_a_text_that_it_leaves_out() {
         .change("inputs/list.xml", "sha256=", "unread=")
         .record_again()
         .change(
-            "cases.json",
-            "\"id\": \"kst-90001-7\",\n    \"outcome\": \"record\",\n    \"status\": \"published\"",
-            "\"id\": \"kst-90001-7\",\n    \"outcome\": \"record\",\n    \"status\": \"withdrawn\"",
+            "tests/cases.toml",
+            "id = \"kst-90001-7\"\noutcome = \"record\"\nstatus = \"published\"",
+            "id = \"kst-90001-7\"\noutcome = \"record\"\nstatus = \"withdrawn\"",
         )
         .change(
-            "cases.json",
-            &format!("\"outcome\": \"found\",\n    \"file\": \"{paper}\""),
-            &format!("\"outcome\": \"withdrawn\",\n    \"file\": \"{paper}\""),
+            "tests/cases.toml",
+            &format!("outcome = \"found\"\nfile = \"{paper}\""),
+            &format!("outcome = \"withdrawn\"\nfile = \"{paper}\""),
         );
     let start = fs::read_to_string(papers.root.join(paper)).unwrap();
     let start = start.find(words).unwrap();
@@ -431,9 +436,9 @@ fn a_day_with_a_dutch_month_name_is_understood() {
             )
             .change("inputs/list.xml", "sha256=", "unread=")
             .change(
-                "facts.json",
-                "\"id\": \"kst-90001-7\",\n      \"kind\": \"paper\",\n      \"versions\": [\n        {\n          \"language\": \"en\"",
-                "\"id\": \"kst-90001-7\",\n      \"kind\": \"paper\",\n      \"versions\": [\n        {\n          \"language\": \"nl\"",
+                "Source.toml",
+                "id = \"kst-90001-7\"\nkind = \"paper\"\n\n[[documents.versions]]\nlanguage = \"en\"",
+                "id = \"kst-90001-7\"\nkind = \"paper\"\n\n[[documents.versions]]\nlanguage = \"nl\"",
             )
             .record_again();
         papers
@@ -455,9 +460,9 @@ fn a_first_day_in_words_is_compared_with_the_day_in_facts() {
     let from = |day: &str, written: &str| {
         let papers = Copy::of("document");
         let stated = format!(
-            r#""kind": "paper", "application": {{"first_day": [{{"from": "{day}", "as_written": "{written}", "condition": "new boats"}}], "note": "Invented"}},"#
+            "kind = \"paper\"\napplication = {{ first_day = [{{ from = \"{day}\", as_written = \"{written}\", condition = \"new boats\" }}], note = \"Invented\" }}\n"
         );
-        papers.change("facts.json", r#""kind": "paper","#, &stated);
+        papers.change("Source.toml", "kind = \"paper\"\n", &stated);
         papers
     };
     from("2039-05-05", "1 January 2032").refuses("isn't the day written");
@@ -469,23 +474,19 @@ fn a_first_day_in_words_is_compared_with_the_day_in_facts() {
 fn a_document_that_nobody_names_is_refused_with_the_reason_of_the_reader() {
     let papers = Copy::of("document");
     papers
-        .change(
-            "facts.json",
-            "\"lists\": [\n    \"inputs/list.xml\"\n  ],",
-            "",
-        )
+        .change("Source.toml", "lists = [\"inputs/list.xml\"]\n", "")
         .change(
             "inputs/blg-700001.xml",
             "</document>",
             "<other/></document>",
         );
     fs::remove_file(papers.root.join("inputs/list.xml")).unwrap();
-    let record = papers.root.join("inputs/RETRIEVAL.tsv");
+    let record = papers.root.join("inputs/retrieval.toml");
     let rows = fs::read_to_string(&record).unwrap();
     let rows = rows
-        .lines()
-        .filter(|row| !row.starts_with("inputs/list.xml"));
-    fs::write(&record, rows.collect::<Vec<_>>().join("\n") + "\n").unwrap();
+        .split("\n\n")
+        .filter(|row| !row.contains("path = \"inputs/list.xml\""));
+    fs::write(&record, rows.collect::<Vec<_>>().join("\n\n") + "\n").unwrap();
     papers
         .record_again()
         .refuses("document_not_named_by_publisher");
@@ -574,14 +575,14 @@ fn an_older_passage_is_never_compared_with_an_uncertain_end() {
     fs::write(papers.root.join("inputs/newer.xml"), &new).unwrap();
     papers
         .change(
-            "inputs/RETRIEVAL.tsv",
-            "inputs/blg-700001.xml\t",
-            "inputs/newer.xml\tunknown\t2026-12-25T09:00:00Z\t0\t0\ninputs/blg-700001.xml\t",
+            "inputs/retrieval.toml",
+            "[[files]]\npath = \"inputs/blg-700001.xml\"\n",
+            "[[files]]\npath = \"inputs/newer.xml\"\nretrieved_at = \"2026-12-25T09:00:00Z\"\nbytes = 0\nsha256 = \"0\"\n\n[[files]]\npath = \"inputs/blg-700001.xml\"\n",
         )
         .change(
-            "facts.json",
-            "\"inputs/kst-90001-7.xml\"\n            ]",
-            "\"inputs/kst-90001-7.xml\"\n            ],\n            [\"inputs/newer.xml\"]",
+            "Source.toml",
+            "[\"inputs/kst-90001-7.xml\"]]",
+            "[\"inputs/kst-90001-7.xml\"], [\"inputs/newer.xml\"]]",
         )
         .record_again();
     let older = sha256(&fs::read(&old).unwrap());
@@ -629,9 +630,9 @@ fn a_passage_names_the_languages_of_the_passages_in_it() {
         )
         .change("inputs/list.xml", "sha256=", "unread=")
         .record_again();
-    let facts = fs::read_to_string(papers.root.join("facts.json")).unwrap();
-    let facts = facts.replacen("\"language\": \"en\"", "\"language\": \"nl\"", 1);
-    fs::write(papers.root.join("facts.json"), facts).unwrap();
+    let facts = fs::read_to_string(papers.root.join("Source.toml")).unwrap();
+    let facts = facts.replacen("language = \"en\"", "language = \"nl\"", 1);
+    fs::write(papers.root.join("Source.toml"), facts).unwrap();
     let passage = |number| {
         let answer = asked(&papers, &["lookup", "kst-90001-7", number]);
         answer.get("passage").unwrap().clone()
@@ -696,19 +697,19 @@ fn a_date_in_the_publishers_list_is_in_the_answer_with_its_own_place() {
 fn with_second_set(id: &str, answer: &str) -> Copy {
     let links = Copy::of("relation");
     fs::write(links.root.join("inputs/second.json"), answer).unwrap();
-    let record = links.root.join("inputs/RETRIEVAL.tsv");
+    let record = links.root.join("inputs/retrieval.toml");
     let rows = fs::read_to_string(&record).unwrap();
-    let row = "inputs/second.json\thttps://links.example.invalid/2\t2031-05-01T09:00:00Z\t0\t0\n";
+    let row = "\n[[files]]\npath = \"inputs/second.json\"\nurl = \"https://links.example.invalid/2\"\nretrieved_at = \"2031-05-01T09:00:00Z\"\nbytes = 0\nsha256 = \"0\"\n";
     fs::write(&record, rows + row).unwrap();
     let set = format!(
-        r#""link_sets": [{{"id": "{id}", "kind": "answer", "register": "EXAMPLIA-LINKS", "snapshots": [["inputs/second.json"]]}},"#
+        "[[link_sets]]\nid = \"{id}\"\nkind = \"answer\"\nregister = \"EXAMPLIA-LINKS\"\nsnapshots = [[\"inputs/second.json\"]]\n\n[[link_sets]]\n"
     );
     links
-        .change("facts.json", r#""link_sets": ["#, &set)
+        .change("Source.toml", "[[link_sets]]\n", &set)
         .change(
-            "facts.json",
-            r#""id": "harbour-links","#,
-            r#""id": "harbour-links", "register": "EXAMPLIA-LINKS","#,
+            "Source.toml",
+            "id = \"harbour-links\"\n",
+            "id = \"harbour-links\"\nregister = \"EXAMPLIA-LINKS\"\n",
         )
         .record_again();
     links
@@ -759,9 +760,9 @@ fn a_link_in_two_answers_of_one_register_is_one_link_with_both_places() {
     }
     // Another register that says the same says it a second time.
     links.change(
-        "facts.json",
-        r#""kind": "answer", "register": "EXAMPLIA-LINKS""#,
-        r#""kind": "answer", "register": "COURT""#,
+        "Source.toml",
+        "kind = \"answer\"\nregister = \"EXAMPLIA-LINKS\"",
+        "kind = \"answer\"\nregister = \"COURT\"",
     );
     let answer = asked(&links, &["links", "ECLI:XX:HC:2031:12"]);
     assert_eq!(answer.get("from_here").unwrap().items().len(), 4);
@@ -844,11 +845,11 @@ fn a_case_states_the_details_of_its_links() {
     links.record_again();
     let case = |details: &str| {
         let own = Copy::of("relation");
-        let cases = fs::read_to_string(own.root.join("cases.json")).unwrap();
-        let end = "\"mentions\",\n        \"machine\"";
+        let cases = fs::read_to_string(own.root.join("tests/cases.toml")).unwrap();
+        let end = "\"mentions\", \"machine\"";
         assert!(cases.contains(end));
         let cases = cases.replace(end, &format!("{end}{details}"));
-        fs::write(links.root.join("cases.json"), cases).unwrap();
+        fs::write(links.root.join("tests/cases.toml"), cases).unwrap();
         let _ = fs::remove_dir_all(links.root.join("out"));
         links.run(&["build-package", "out"])
     };
@@ -965,27 +966,27 @@ fn a_package_needs_a_case_for_the_paragraphs_of_a_text() {
         "</text>",
     ]
     .map(start);
-    papers.change("cases.json", "\"start\": 150", &format!("\"start\": {one}"));
+    papers.change("tests/cases.toml", "start = 150", &format!("start = {one}"));
     papers.change(
-        "cases.json",
-        "\"end\": 213",
-        &format!("\"end\": {}", one + 63),
+        "tests/cases.toml",
+        "end = 213",
+        &format!("end = {}", one + 63),
     );
     let problem = papers.run(&["build-package", "out"]).unwrap_err();
     assert!(problem.contains("paragraphs_without_case"), "{problem}");
     let case = |shift: usize| {
         let gap = "\n    ".len();
         format!(
-            "[{{\"title\": \"All paragraphs\", \"id\": \"kst-90001-7\", \"outcome\": \"paragraphs\", \"paragraphs\": [[{one}, {}], [{plain}, {}], [{two}, {}]]}},",
+            "[[cases]]\ntitle = \"All paragraphs\"\nid = \"kst-90001-7\"\noutcome = \"paragraphs\"\nparagraphs = [[{one}, {}], [{plain}, {}], [{two}, {}]]\n\n",
             plain - gap,
             two - gap,
             end - "\n  ".len() - shift,
         )
     };
-    let own = fs::read_to_string(papers.root.join("cases.json")).unwrap();
+    let own = fs::read_to_string(papers.root.join("tests/cases.toml")).unwrap();
     let write = |shift| {
-        let text = case(shift) + &own.trim_start()[1..];
-        fs::write(papers.root.join("cases.json"), text).unwrap();
+        let text = case(shift) + &own;
+        fs::write(papers.root.join("tests/cases.toml"), text).unwrap();
     };
     write(1);
     let problem = papers.run(&["build-package", "out"]).unwrap_err();

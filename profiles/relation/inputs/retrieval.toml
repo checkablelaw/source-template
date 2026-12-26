@@ -1,0 +1,6 @@
+[[files]]
+path = "inputs/answer.json"
+url = "https://register.example.invalid/answer.json"
+retrieved_at = "2026-12-24T09:00:00Z"
+bytes = 1620
+sha256 = "db7896df6db1a64a0347f639955d6d5814160f5a62da46c875f371a028dc0ad1"

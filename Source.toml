@@ -1,0 +1,108 @@
+[package]
+name = "examplia"
+version = "0.1.0"
+jurisdiction = "xx"
+language = "en"
+register = "EXAMPLIA"
+
+[rights]
+retain = "permitted"
+redistribute = "permitted"
+attribution = "permitted"
+
+[[rights.evidence]]
+statement = "Every text here was invented for this template and is under CC BY 4.0."
+source = "NOTICE"
+checked_on = "2026-12-22"
+
+# How Examplia's invented XML names its parts.
+[reader]
+# 9 stands for digits and a for lowercase letters or none. Nothing else can be stated absent.
+article_looks_like = ["9a"]
+
+[reader.edition]
+format = "examplia_xml"
+root = "act"
+work = "@id"
+edition = "@edition"
+article = { element = "article", in = ["act"], number = ["@number"] }
+paragraph = { element = "para", in = ["article"], number = ["@number"] }
+status = { attribute = "@status", current = ["valid"], not_yet_in_force = ["planned"], repealed = ["gone"] }
+other = [{ element = "title", in = ["act"] }]
+
+# The second reading walks over the tags by itself and shares nothing with the tables above.
+[reader.second]
+article = { element = "article", number = ["@number"] }
+paragraph = { element = "para", number = ["@number"] }
+status = { attribute = "@status", current = ["valid"], not_yet_in_force = ["planned"], repealed = ["gone"] }
+no_law = ["title"]
+
+[reader.list]
+row = { element = "edition", in = ["editions"] }
+work = "@work"
+edition = "@label"
+from = "@in-force"
+until = "@until"
+file = "@file"
+sha512 = "@sha512"
+withdrawn = { at = "@withdrawn", yes = ["yes"], no = ["no"] }
+
+[[works]]
+work = "EX-LANTERN"
+title = "Paper Lantern Act (invented)"
+coverage = { from = "2022-01-01", until = "2025-12-31" }
+
+[works.publisher_manifest]
+path = "inputs/EX-LANTERN/manifest.xml"
+url = "https://law.example.invalid/EX-LANTERN/manifest.xml"
+generated_at = "2026-12-01T09:00:00+00:00"
+retrieved = "2026-12-02"
+
+[works.open_end]
+statement = "The register lists every edition and states the last day of each one that has ended."
+source = "inputs/PROVENANCE.md"
+checked_on = "2026-12-22"
+
+[[works.editions]]
+edition = "2022-01-01"
+publication_status = "consolidation"
+in_force = { from = "2022-01-01", until = "2022-12-31" }
+shown = { from = "2022-01-01" }
+registered_at = "2022-01-01T08:00:00+00:00"
+held = false
+
+[[works.editions]]
+edition = "2023-01-01"
+publication_status = "consolidation"
+in_force = { from = "2023-01-01", until = "2023-12-31" }
+shown = { from = "2023-01-01" }
+registered_at = "2023-01-01T08:00:00+00:00"
+held = true
+
+[works.editions.file]
+path = "inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf"
+publisher_sha512 = "a3bccee8ec4c234991f6c349bc207212e5662635c4464ecc573aebdeb5efc2d9c94d40794a84eb08d0524de3de19d06c2b42717cf67906502dc21ce3737c1470"
+
+[[works.editions]]
+edition = "2024-01-01"
+publication_status = "consolidation"
+in_force = { from = "2024-01-01", until = "2024-12-31" }
+shown = { from = "2024-01-01" }
+registered_at = "2024-01-01T08:00:00+00:00"
+held = true
+
+[works.editions.file]
+path = "inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml"
+publisher_sha512 = "fa93dcc27dea2152462a52ee2c77e8944013af70444ddd7bf3a2b0c1acc9f8c500c8d8628d5751799c836a77298ac01c09b0ee555b73a95435358df614e4f7b5"
+
+[[works.editions]]
+edition = "2025-01-01"
+publication_status = "consolidation"
+in_force = { from = "2025-01-01" }
+shown = { from = "2025-01-01" }
+registered_at = "2025-01-01T08:00:00+00:00"
+held = true
+
+[works.editions.file]
+path = "inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml"
+publisher_sha512 = "50c78400195332fa056032ccdacd8350bdd4a22e4498696f0a4f9b0490e5e9d2ea178f12c4428b6fc690e96c1df91535de00ed4d5d43c2c9bb897753221f880a"

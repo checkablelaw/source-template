@@ -4,9 +4,9 @@ The core also builds Sources that hold no law: papers, rulings, codes and other 
 
 This is a trial. The contracts below end in `-trial`, they can still change, and no released Engine installs these packages yet.
 
-| `profile` in `facts.json` | For | Your reader |
+| `profile` in `Source.toml` | For | Your reader |
 | --- | --- | --- |
-| absent, or `law` | Laws, by article and day | `reader.conf`, Rust, Python or another language |
+| left out, or `law` | Laws, by article and day | A description in `Source.toml`, Rust, Python or another language |
 | `document` | Documents, by identifier and passage | Rust |
 | `relation` | Links that a publisher serves as one set | Rust |
 
@@ -17,7 +17,7 @@ Any other profile is refused. The rules for laws are the same as without these p
 You need the same Rust and C linker as for the main example.
 
 ```sh
-cargo build --release --locked --offline --manifest-path rust/Cargo.toml --examples
+cargo build --release --locked --manifest-path rust/Cargo.toml --examples
 cd profiles/document
 ../../rust/target/release/examples/document check-inputs
 ../../rust/target/release/examples/document lookup kst-90001-7 1 --text
@@ -38,7 +38,7 @@ Keep the core out of your repository and pin it by commit:
 checkable-source = { git = "https://github.com/checkablelaw/source-template", rev = "<commit>" }
 ```
 
-Your repository then holds `Cargo.toml`, `Cargo.lock`, `src/main.rs`, `facts.json`, `cases.json` and `inputs/`. A later core is another `rev`: build again and compare the two packages before you keep it.
+Your repository then holds `Cargo.toml`, `Cargo.lock`, `src/main.rs`, `Source.toml`, `tests/cases.toml` and `inputs/`. A later core is another `rev`: build again and compare the two packages before you keep it.
 
 Your `main.rs` gives the core one function, which gets the bytes of a file and returns its records:
 
@@ -135,25 +135,25 @@ A link has `from`, `kind` and `to`, each in the publisher's own words, and every
 - A link is stored in the direction the file states. The way back is marked as derived.
 - `no_link_held` never means that there is no link.
 
-## `facts.json`
+## `Source.toml`
 
-`package`, `jurisdiction`, `register` and `rights` are the same as for laws. A member the core doesn't know is refused, and so are `in_force`, `coverage` and `shown`.
+`[package]` and `[rights]` are the same as for laws, with `profile = "document"` or `profile = "relation"` in `[package]` and without `language`. Leave out `[reader]`, because your reader is Rust. A key the core doesn't know is refused, and so are `in_force`, `coverage` and `shown`.
 
 For `document`:
 
-- `documents` has for each one an `id`, a `kind`, an optional `edition`, and `versions`.
+- Each `[[documents]]` has an `id`, a `kind`, an optional `edition`, and one or more `[[documents.versions]]`.
 - A version has a `language`, an optional `rendition` (`xml`, `html`, `json`, `pdf` or `text`), and `snapshots`, the oldest first. Each snapshot is a list of files.
 - `id_given_by` is `this_source` when the publisher gives no identifier.
-- `lists` names the publisher's own lists. Leave it out when there are none. `inputs/RETRIEVAL.tsv` is your own record and never counts as the publisher's.
-- `application` is for a document that says itself when it starts to apply. `first_day` is `"unknown"`, or a list of `{from, as_written, condition}` with a day for each group it names. `note` says what isn't settled. It's quoted, and it never answers a question about a day.
+- `lists` names the publisher's own lists. Put it at the top of the file, above `[package]`. Leave it out when there are none. `inputs/retrieval.toml` is your own record and never counts as the publisher's.
+- `[documents.application]` is for a document that says itself when it starts to apply. `first_day` is `"unknown"`, or a list of `{ from = "...", as_written = "...", condition = "..." }` with a day for each group it names. `note` says what isn't settled. It's quoted, and it never answers a question about a day.
 
-For `relation`, `link_sets` has for each set an `id`, a `kind` and `snapshots`. With more than one set, each also needs its own `register`: the publisher that serves it. Otherwise the core would name one publisher for another's link. The package gives the `register` of every set, also when there's only one.
+For `relation`, each `[[link_sets]]` has an `id`, a `kind` and `snapshots`. With more than one set, each also needs its own `register`: the publisher that serves it. Otherwise the core would name one publisher for another's link. The package gives the `register` of every set, also when there's only one.
 
-In both profiles, `inputs/RETRIEVAL.tsv` may say `unknown` for a url or time that nobody recorded. When no publisher's list gives a digest for a file, `check-inputs` prints `own digest only` with its SHA-256. Compare that with one you noted somewhere else, because whoever changes the file can change its row too.
+In both profiles, leave `url` or `retrieved_at` out of `inputs/retrieval.toml` when nobody recorded it. When no publisher's list gives a digest for a file, `check-inputs` prints `own digest only` with its SHA-256. Compare that with one you noted somewhere else, because whoever changes the file can change its entry too.
 
-## `cases.json`
+## `tests/cases.toml`
 
-A case is an answer you worked out yourself from the publisher's file. `build-package` refuses the Source when the reader gives another one.
+A case is an answer you worked out yourself from the publisher's file. `build-package` refuses the Source when the reader gives another one. TOML has no null, so write `false` where the answer has `null`.
 
 In a case about links, each link is `[<other end>, <kind>, <made by>]`. A link with details needs a fourth member that states all of them, such as `[["to", "edition", "2030-01-01"]]`. A wrong edition can stand in the file too, so nothing but a case catches it.
 
@@ -177,9 +177,9 @@ The core only compares the reader's value with yours. It doesn't read the page t
 | --- | --- |
 | `source.json` | Contract `checkablelaw.document-manifest/0.1-trial` or `checkablelaw.relation-manifest/0.1-trial`, package name and version, rights, and every other file with its size and SHA-256 |
 | `records.json` | Format `checkablelaw.document-index/0.3-trial` or `checkablelaw.relation-index/0.3-trial`: where each file came from, and every record, passage and link with its places |
-| `inputs/` | The publisher's files, `RETRIEVAL.tsv` and `PROVENANCE.md`, byte for byte |
+| `inputs/` | The publisher's files, `retrieval.toml` and `PROVENANCE.md`, byte for byte |
 
-The core reads every file once, checks it and packs those same bytes. From `facts.json`, `source.json` takes `package`, `profile`, `jurisdiction`, `register`, `rights` and `lists`. The documents and links stand in `records.json`. `facts.json` and `cases.json` themselves aren't in the package. A check of your own goes in [`readers.inputs`](rust/README.md#check-the-files-yourself-first).
+The core reads every file once, checks it and packs those same bytes. From `Source.toml`, `source.json` takes what stands in `[package]`, `[rights]` and `lists`. The documents and links stand in `records.json`. `Source.toml` and `tests/cases.toml` themselves aren't in the package. A check of your own goes in [`readers.inputs`](rust/README.md#check-the-files-yourself-first).
 
 `source.json` keeps `publisher_lists` apart from `own_file_list`. An index is never complete: `passages_complete` and `links_complete` are always `false`.
 
@@ -187,7 +187,7 @@ A text that the publisher took back isn't in the package. Its record stays, with
 
 ## Not supported yet
 
-- A reader in Python, or a description in `reader.conf`.
+- A reader in Python, or a description in `Source.toml`.
 - A passage that is a run of several elements, without one element around it.
 - XML with a DOCTYPE.
 - HTML that isn't also well-formed XML, apart from `br`, `meta`, `link` and other elements that HTML never closes.

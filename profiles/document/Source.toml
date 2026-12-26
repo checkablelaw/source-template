@@ -1,0 +1,50 @@
+lists = ["inputs/list.xml"]
+
+[package]
+name = "examplia-papers"
+version = "0.1.0"
+profile = "document"
+jurisdiction = "xx"
+register = "EXAMPLIA-PAPERS"
+
+[rights]
+retain = "permitted"
+redistribute = "permitted"
+attribution = "permitted"
+
+[[rights.evidence]]
+statement = "Every text here was invented for this template and is under CC BY 4.0."
+source = "NOTICE"
+checked_on = "2026-12-24"
+
+[[documents]]
+id = "kst-90001-7"
+kind = "paper"
+
+[[documents.versions]]
+language = "en"
+rendition = "xml"
+snapshots = [["inputs/kst-90001-7.xml"]]
+
+[[documents]]
+id = "blg-700001"
+kind = "annex"
+
+[[documents.versions]]
+language = "en"
+rendition = "xml"
+snapshots = [["inputs/blg-700001.xml"]]
+
+[[documents]]
+id = "AT.90077"
+kind = "decision"
+
+[[documents.versions]]
+language = "en"
+rendition = "xml"
+snapshots = [["inputs/AT.90077.en.xml"]]
+
+[[documents.versions]]
+language = "pt"
+rendition = "xml"
+snapshots = [["inputs/AT.90077.pt.xml"]]

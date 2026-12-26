@@ -167,7 +167,7 @@ impl Records {
             });
             let rests = match day_of(&day.as_written) {
                 Some(_) => "the file itself",
-                None => "facts.json, which turns the words of the file into a day",
+                None => "Source.toml, which turns the words of the file into a day",
             };
             let at = applies.last().map(|(held, own)| {
                 Value::Array(vec![
@@ -650,7 +650,7 @@ impl Records {
         let mut lines = Vec::new();
         if self.profile == Profile::Document && self.lists.is_empty() {
             lines.push(
-                "no publisher list\tinputs/RETRIEVAL.tsv is this Source's own record, so nothing says which \
+                "no publisher list\tinputs/retrieval.toml is this Source's own record, so nothing says which \
                  editions or files are missing"
                     .into(),
             );
@@ -758,21 +758,21 @@ impl Records {
     }
 
     pub fn name(&self) -> Result<String, String> {
-        let package = need(&self.facts, "package", "facts.json")?;
-        let text = |key| need_text(package, key, "facts.json");
+        let package = need(&self.facts, "package", "Source.toml")?;
+        let text = |key| need_text(package, key, "Source.toml");
         Ok(one_line(&format!("{} {}", text("name")?, text("version")?)))
     }
 
-    /// Every answer that differs from `cases.json`, and everything no case is about.
+    /// Every answer that differs from `tests/cases.toml`, and everything no case is about.
     fn check_cases(&self) -> Result<Vec<Finding>, String> {
-        let cases = self.inputs.json("cases.json")?;
+        let cases = self.inputs.cases()?;
         let mut findings: Vec<Finding> = Vec::new();
         let (mut described, mut found, mut linked) =
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut paragraphs = BTreeSet::new();
-        for case in cases.array().ok_or("cases.json isn't a list")? {
-            let title = one_line(&need_text(case, "title", "cases.json")?);
-            let place = format!("cases.json, {title}");
+        for case in &cases {
+            let title = one_line(&need_text(case, "title", "tests/cases.toml")?);
+            let place = format!("tests/cases.toml, {title}");
             let id = need_text(case, "id", &place)?;
             let outcome = need_text(case, "outcome", &place)?;
             let mut differs = |what: &str| {
@@ -1060,11 +1060,11 @@ impl Records {
         package.insert("records.json".into(), Rc::new(index.into_bytes()));
         let mut manifest = object([("contract", self.profile.contract().into())]);
         for key in ["package", "profile", "jurisdiction", "register", "rights"] {
-            manifest.set(key, need(&self.facts, key, "facts.json")?.clone());
+            manifest.set(key, need(&self.facts, key, "Source.toml")?.clone());
         }
         // Our own record of what we fetched never counts as the publisher's list.
         manifest.set("publisher_lists", self.lists.clone().into());
-        manifest.set("own_file_list", "inputs/RETRIEVAL.tsv".into());
+        manifest.set("own_file_list", "inputs/retrieval.toml".into());
         manifest.set("records", "records.json".into());
         write_package(out, manifest, package)
     }

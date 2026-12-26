@@ -1,0 +1,228 @@
+[
+  {
+    "crate": "toml",
+    "version": "1.2.3+spec-1.1.0",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/toml-rs/toml",
+    "commit": "23bd8f1290ba88362568a322c21725986a67d37e",
+    "files": {
+      "LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+      "crates/toml/LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "crates/toml/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+    },
+    "added": []
+  },
+  {
+    "crate": "serde_spanned",
+    "version": "1.1.3",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/toml-rs/toml",
+    "commit": "563cb1a5d133e39d1008d4d4148ef35d3bba379f",
+    "files": {
+      "LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+      "crates/serde_spanned/LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "crates/serde_spanned/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+    },
+    "added": []
+  },
+  {
+    "crate": "toml_datetime",
+    "version": "1.1.3+spec-1.1.0",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/toml-rs/toml",
+    "commit": "563cb1a5d133e39d1008d4d4148ef35d3bba379f",
+    "files": {
+      "LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+      "crates/toml_datetime/LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "crates/toml_datetime/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+    },
+    "added": []
+  },
+  {
+    "crate": "toml_parser",
+    "version": "1.1.7+spec-1.1.0",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/toml-rs/toml",
+    "commit": "23bd8f1290ba88362568a322c21725986a67d37e",
+    "files": {
+      "LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+      "crates/toml_parser/LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+      "crates/toml_parser/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+    },
+    "added": []
+  },
+  {
+    "crate": "winnow",
+    "version": "1.0.5",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/winnow-rs/winnow",
+    "commit": "21b3ab2535a675768a170a851efda83253b9eb21",
+    "files": {
+      "COPYRIGHT": "472ecdadaee65c564f323a4fcb3f1ef21a23bd51dddb6d8d336f32122a680cd1",
+      "LICENSE-MIT": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d"
+    },
+    "added": [
+      {
+        "from": "COPYRIGHT",
+        "file": "winnow-1.0.5-COPYRIGHT.txt",
+        "sha256": "472ecdadaee65c564f323a4fcb3f1ef21a23bd51dddb6d8d336f32122a680cd1"
+      }
+    ]
+  },
+  {
+    "crate": "addr2line",
+    "version": "0.24.2",
+    "part_of": "the standard library",
+    "repository": "https://github.com/gimli-rs/addr2line",
+    "commit": "621a3abe985b32f43dd1e8c10e003abe902c68e2",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "e99d88d232bf57d70f0fb87f6b496d44b6653f99f8a63d250a54c61ea4bcde40"
+    },
+    "added": []
+  },
+  {
+    "crate": "adler2",
+    "version": "2.0.0",
+    "part_of": "the standard library",
+    "repository": "https://github.com/oyvindln/adler2",
+    "commit": "8f1f7897870fae9825a92c578a5adbd02f09830e",
+    "files": {
+      "LICENSE-0BSD": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17",
+      "LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
+      "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "added": []
+  },
+  {
+    "crate": "memchr",
+    "version": "2.7.4",
+    "part_of": "the standard library",
+    "repository": "https://github.com/BurntSushi/memchr",
+    "commit": "8ad339524d857a2dd9e7231b497ed92aa0f5c334",
+    "files": {
+      "COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+      "LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+      "UNLICENSE": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+    },
+    "added": []
+  },
+  {
+    "crate": "miniz_oxide",
+    "version": "0.8.8",
+    "part_of": "the standard library",
+    "repository": "https://github.com/Frommi/miniz_oxide",
+    "commit": "f177ab233c9e38cec03f7b35b9e642246c893312",
+    "files": {
+      "LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+      "miniz/LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
+      "miniz_oxide/LICENSE": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
+      "miniz_oxide/LICENSE-APACHE.md": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "miniz_oxide/LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+      "miniz_oxide/LICENSE-ZLIB.md": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
+    },
+    "added": [],
+    "note": "miniz/LICENSE is of the C program that its tests compare with. miniz_oxide/LICENSE names the same holders."
+  },
+  {
+    "crate": "object",
+    "version": "0.36.7",
+    "part_of": "the standard library",
+    "repository": "https://github.com/gimli-rs/object",
+    "commit": "5b66b69298f6198f9d5b5bb2a0b284b4d920a92c",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6"
+    },
+    "added": []
+  },
+  {
+    "crate": "gimli",
+    "version": "0.31.1",
+    "part_of": "the standard library",
+    "repository": "https://github.com/gimli-rs/gimli",
+    "commit": "7e9d923a98c5eeed4d7a8b8cb32475d1ce16ced2",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+    },
+    "added": [
+      {
+        "from": "src/constants.rs, lines 1 to 16",
+        "file": "gimli-0.31.1-constants-header.txt",
+        "sha256": "b5ab341b9e89c5af5d791ff5cba8fea30170989918c2dd7e81504d73eb05dd8b"
+      }
+    ]
+  },
+  {
+    "crate": "hashbrown",
+    "version": "0.15.3",
+    "part_of": "the standard library",
+    "repository": "https://github.com/rust-lang/hashbrown",
+    "commit": "631dfed6e9a4f0afd5de3f6799d02f2baa8e7050",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2"
+    },
+    "added": []
+  },
+  {
+    "crate": "rustc-demangle",
+    "version": "0.1.24",
+    "part_of": "the standard library",
+    "repository": "https://github.com/rust-lang/rustc-demangle",
+    "commit": "d43f6d58562319e93a492ac8ceb3fe258beefaf4",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+    },
+    "added": []
+  },
+  {
+    "crate": "cfg-if",
+    "version": "1.0.0",
+    "part_of": "the standard library",
+    "repository": "https://github.com/rust-lang/cfg-if",
+    "commit": "e60fa1efeab0ec6e90c50d93ec526e1410459c23",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+    },
+    "added": []
+  },
+  {
+    "crate": "libc",
+    "version": "0.2.172",
+    "part_of": "the standard library",
+    "repository": "https://github.com/rust-lang/libc",
+    "commit": "a5eab581f9c9c03f29e3edd4a4d4f850d748f2e9",
+    "files": {
+      "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "LICENSE-MIT": "a8d47ff51ca256f56a8932dba07660672dbfe3004257ca8de708aac1415937a1"
+    },
+    "added": []
+  },
+  {
+    "crate": "compiler_builtins",
+    "version": "0.1.158",
+    "part_of": "the standard library",
+    "repository": "https://github.com/rust-lang/compiler-builtins",
+    "commit": "a4c748f72a1dce652cc3e41c3a8425731bd1519a",
+    "files": {
+      "LICENSE.txt": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+      "compiler-builtins/LICENSE.txt": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+      "libm/LICENSE.txt": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+    },
+    "added": [
+      {
+        "from": "libm/LICENSE.txt",
+        "file": "compiler_builtins-0.1.158-libm-LICENSE.txt",
+        "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+      }
+    ]
+  }
+]

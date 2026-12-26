@@ -1,0 +1,23 @@
+[[cases]]
+title = "A machine's link and a copied one"
+id = "ECLI:XX:HC:2031:12"
+outcome = "links"
+to_here = []
+from_here = [
+  ["EX-LANTERN art. 2", "mentions", "machine"],
+  ["ECLI:XX:DC:2030:3", "formal relation", "another_publisher"],
+]
+
+[[cases]]
+title = "Nobody says who made it"
+id = "kst-90001-7"
+outcome = "links"
+to_here = []
+from_here = [["EX-LANTERN", "refers to", "not_stated"]]
+
+[[cases]]
+title = "None held proves nothing"
+id = "ECLI:XX:HC:2031:99"
+outcome = "no_link_held"
+from_here = []
+to_here = []

@@ -1,0 +1,234 @@
+//! What `Source.toml` says by itself: one package, a workspace, and what is refused.
+
+use super::*;
+use crate::manifest::{preview, preview_of};
+
+const DAY: &str = "2018-07-01";
+
+fn law() -> Dated {
+    Dated {
+        list: vec![("A", DAY, None)],
+        editions: vec![("A", SINCE)],
+        coverage: (DAY, DAY),
+        open_end: "",
+        cases: vec![(DAY, None, "A")],
+    }
+}
+
+/// A workspace with these folders in `members`, and a package in `packages/en` and `packages/pt`.
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(members: &[&str]) -> Self {
+        let root = law().write("");
+        fs::remove_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("packages")).unwrap();
+        let members: Vec<String> = members.iter().map(|own| format!("{own:?}")).collect();
+        let text = format!("[workspace]\nmembers = [{}]\n", members.join(", "));
+        fs::write(root.join("Source.toml"), text).unwrap();
+        for name in ["en", "pt"] {
+            let own = root.join("packages").join(name);
+            fs::rename(law().write(""), &own).unwrap();
+            let named = format!(r#"name = "tide-{name}""#);
+            swap(&own, "Source.toml", r#"name = "tide""#, &named);
+        }
+        Workspace(root)
+    }
+
+    fn build(&self, member: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        let out = self.0.join(format!("out-{member}"));
+        let words = ["build-package".into(), out.display().to_string()];
+        let folder = self.0.join("packages").join(member);
+        assert!(command(&folder, &words, |_| {}).is_ok(), "{member}");
+        let files = files(&out);
+        fs::remove_dir_all(&out).unwrap();
+        files
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(folder).unwrap().to_path_buf();
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_row_of_the_shared_table_gets_the_answer_it_states() {
+    let table = Value::parse(include_bytes!("manifest_cases.json")).unwrap();
+    for case in table.get("cases").unwrap().array().unwrap() {
+        let text = |key| case.get(key).and_then(Value::text).unwrap();
+        let said = preview_of(text("source_toml").as_bytes());
+        let wanted = case.get("expected").unwrap();
+        assert_eq!(said.is_err(), wanted.get("errors").is_some());
+        let (Ok(said) | Err(said)) = said;
+        assert_eq!(said.line(), wanted.line(), "{}", text("name"));
+    }
+}
+
+#[test]
+fn a_workspace_names_each_package_in_the_order_of_members() {
+    for members in [
+        ["packages/en", "packages/pt"],
+        ["packages/pt", "packages/en"],
+    ] {
+        let said = preview(&Workspace::new(&members).0).unwrap();
+        assert_eq!(said.get("workspace"), Some(&true.into()));
+        let packages = said.get("packages").unwrap().array().unwrap();
+        let found: Vec<String> = packages
+            .iter()
+            .map(|own| {
+                let text = |key| own.get(key).and_then(Value::text).unwrap();
+                assert_eq!(text("name"), text("path").replace("packages/", "tide-"));
+                text("path").into()
+            })
+            .collect();
+        assert_eq!(found, members);
+    }
+}
+
+#[test]
+fn a_wrong_member_refuses_the_whole_workspace_and_is_named() {
+    for wrong in [
+        "packages/fr",
+        "packages/en",
+        "packages/en/",
+        "./packages/pt",
+        "packages//pt",
+        "../packages/pt",
+        "packages/../packages/pt",
+        "/packages/pt",
+        "packages/pt/Source.toml",
+        ".",
+        "",
+    ] {
+        let problem = preview(&Workspace::new(&["packages/en", wrong]).0).unwrap_err();
+        let start = format!("wrong_member\t{wrong}\t");
+        assert!(problem.starts_with(&start), "{wrong}: {problem}");
+    }
+    let none = preview(&Workspace::new(&[]).0).unwrap_err();
+    assert!(none.starts_with("wrong_member\tSource.toml\t"), "{none}");
+}
+
+#[test]
+fn a_member_is_a_whole_package_of_its_own() {
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 5] = [
+        ("wrong_member\tpackages/pt\thas the name of", |own| {
+            swap(own, "Source.toml", "tide-pt", "tide-en");
+        }),
+        ("wrong_package\tpackages/pt/Source.toml\t", |own| {
+            swap(own, "Source.toml", "1.0.0", "1.0");
+        }),
+        ("unknown_key\tpackages/pt/Source.toml, line 1\t", |own| {
+            swap(own, "Source.toml", "version", "versoin");
+        }),
+        ("wrong_member\tpackages/pt\tis a workspace itself", |own| {
+            fs::write(own.join("Source.toml"), "[workspace]\nmembers = [\"a\"]").unwrap();
+        }),
+        (
+            "wrong_member\tpackages/pt\tformer_file: reader.conf",
+            |own| {
+                fs::write(own.join("reader.conf"), "").unwrap();
+            },
+        ),
+    ];
+    for (start, change) in changes {
+        let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+        change(&workspace.0.join("packages/pt"));
+        let problem = preview(&workspace.0).unwrap_err();
+        assert!(problem.starts_with(start), "{start}: {problem}");
+    }
+    // The same name in two countries is two packages.
+    let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+    let own = workspace.0.join("packages/pt");
+    swap(&own, "Source.toml", "tide-pt", "tide-en");
+    let country = |code: &str| format!(r#"jurisdiction = "{code}""#);
+    swap(&own, "Source.toml", &country("xx"), &country("xy"));
+    assert!(preview(&workspace.0).is_ok());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_member_that_is_a_link_is_refused() {
+    let workspace = Workspace::new(&["packages/en", "packages/fr"]);
+    let packages = workspace.0.join("packages");
+    std::os::unix::fs::symlink(packages.join("pt"), packages.join("fr")).unwrap();
+    let problem = preview(&workspace.0).unwrap_err();
+    assert!(
+        problem.starts_with("wrong_member\tpackages/fr\tis a link"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn a_change_in_one_member_leaves_the_package_of_the_other_as_it_was() {
+    let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+    let (en, pt) = (workspace.build("en"), workspace.build("pt"));
+    assert_ne!(en, pt);
+    let own = workspace.0.join("packages/pt");
+    swap(&own, "Source.toml", "1.0.0", "1.1.0");
+    assert_eq!(workspace.build("en"), en);
+    assert_ne!(workspace.build("pt"), pt);
+}
+
+#[test]
+fn a_workspace_holds_no_package_to_check_or_build() {
+    let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+    let out = workspace.0.join("out").display().to_string();
+    for words in [
+        vec!["check-inputs".into()],
+        vec!["build-package".into(), out],
+    ] {
+        let said = command(&workspace.0, &words, |_| {});
+        assert!(matches!(said, Err(Failure::Source(_))), "{words:?}");
+    }
+    assert!(!workspace.0.join("out").exists());
+}
+
+#[test]
+fn the_order_of_the_keys_never_changes_the_package() {
+    let workspace = Workspace::new(&["packages/en", "packages/pt"]);
+    let before = workspace.build("en");
+    let own = workspace.0.join("packages/en");
+    let header = r#"name = "tide-en", version = "1.0.0", jurisdiction = "xx", language = "en", register = "TIDES""#;
+    let turned = r#"register = "TIDES", language = "en", version = "1.0.0", jurisdiction = "xx", name = "tide-en""#;
+    swap(&own, "Source.toml", header, turned);
+    let days = r#"in_force = {from = "2018-07-01"}, shown = {from = "2011-01-01"}"#;
+    let turned = r#"shown = {from = "2011-01-01"}, in_force = {from = "2018-07-01"}"#;
+    swap(&own, "Source.toml", days, turned);
+    assert_eq!(workspace.build("en"), before);
+}
+
+#[test]
+fn a_law_has_no_documents_link_sets_or_lists() {
+    for more in ["documents = []", "link_sets = []", "lists = []"] {
+        let problem = one_day(&["check-inputs"], |root, _| {
+            swap(
+                root,
+                "Source.toml",
+                "works = [",
+                &format!("{more}\nworks = ["),
+            );
+        });
+        let name = more.split(' ').next().unwrap();
+        let problem = problem.unwrap_err();
+        assert!(problem.contains(&format!("'{name}'")), "{more}: {problem}");
+    }
+}

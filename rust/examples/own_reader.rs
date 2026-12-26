@@ -1,5 +1,5 @@
 //! The same Examplia format, read by code. Copy this over `src/main.rs` and change it when
-//! `reader.conf` can't describe your format, for instance because an article's number has to be
+//! `Source.toml` can't describe your format, for instance because an article's number has to be
 //! worked out.
 
 use checkable_source::{Listed, Reading, Status, Unit, Unreadable, run, sha512, unreadable, xml};

@@ -23,8 +23,12 @@ fn checked(
         let own = root.join("own.sh");
         let script = script.replace("SEEN", root.join("seen").to_str().unwrap());
         fs::write(&own, script).unwrap();
-        let conf = format!("{CONF}\ninputs.program = sh {}\n", own.display());
-        fs::write(root.join("reader.conf"), conf).unwrap();
+        let facts = fs::read_to_string(root.join("Source.toml")).unwrap();
+        let program = format!(
+            "\n[reader.programs]\ninputs = [\"sh\", \"{}\"]\n",
+            own.display()
+        );
+        fs::write(root.join("Source.toml"), facts + &program).unwrap();
     }
     change(&root);
     let out = root.join("package");
@@ -60,13 +64,12 @@ fn the_program_gets_every_file_the_core_checks() {
     let files = RefCell::new(Vec::new());
     let (said, seen, built) = checked("build-package", Some(ACCEPT), |root| {
         for name in [
-            "cases.json",
-            "facts.json",
+            "Source.toml",
             "inputs/A.xml",
-            "inputs/RETRIEVAL.tsv",
             "inputs/list.xml",
+            "inputs/retrieval.toml",
             "outline.json",
-            "reader.conf",
+            "tests/cases.toml",
         ] {
             let data = fs::read(root.join(name)).unwrap();
             let mut files = files.borrow_mut();
@@ -116,9 +119,9 @@ fn only_a_plain_yes_lets_the_core_go_on() {
     let (said, _, _) = checked("check-inputs", Some(ACCEPT), |root| {
         swap(
             root,
-            "reader.conf",
-            "inputs.program = sh ",
-            "inputs.program = ./not-built ",
+            "Source.toml",
+            r#"inputs = ["sh""#,
+            r#"inputs = ["./not-built""#,
         );
     });
     let problem = said.unwrap_err();
@@ -135,10 +138,10 @@ fn a_yes_switches_none_of_the_cores_checks_off() {
     });
     assert!(said.is_err() && !built, "{said:?}");
     let (said, _, built) = checked("build-package", Some(ACCEPT), |root| {
-        let until = |day| format!("\"until\": \"{day}\"");
+        let until = |day| format!("until = \"{day}\"");
         swap(
             root,
-            "facts.json",
+            "Source.toml",
             &until("2018-07-01"),
             &until("2018-07-02"),
         );

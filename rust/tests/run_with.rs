@@ -1,4 +1,4 @@
-//! `CHECKABLE_RUN_WITH`: another program around every program that `reader.conf` names.
+//! `CHECKABLE_RUN_WITH`: another program around every program that `[reader.programs]` names.
 
 use std::fs;
 use std::path::Path;
@@ -10,12 +10,12 @@ fn the_program_around_gets_the_whole_command_and_the_files_stay_as_they_are() {
     let root = std::env::temp_dir().join(format!("run-with-{}", std::process::id()));
     let law = "inputs/EX-LANTERN";
     fs::create_dir_all(root.join(law)).unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
     let files = [
-        "facts.json",
-        "cases.json",
+        "tests/cases.toml",
         "outline.json",
         "inputs/PROVENANCE.md",
-        "inputs/RETRIEVAL.tsv",
+        "inputs/retrieval.toml",
     ];
     let editions = fs::read_dir(template.join(law)).unwrap();
     let editions =
@@ -23,12 +23,9 @@ fn the_program_around_gets_the_whole_command_and_the_files_stay_as_they_are() {
     for file in files.map(String::from).into_iter().chain(editions) {
         fs::copy(template.join(&file), root.join(&file)).unwrap();
     }
-    let conf = fs::read_to_string(template.join("reader.conf")).unwrap();
-    fs::write(
-        root.join("reader.conf"),
-        conf + "\ninputs.program = sh own.sh \n",
-    )
-    .unwrap();
+    let source = fs::read_to_string(template.join("Source.toml")).unwrap();
+    let programs = "\n[reader.programs]\ninputs = [\"sh\", \"own.sh\"]\n";
+    fs::write(root.join("Source.toml"), source + programs).unwrap();
     fs::write(
         root.join("own.sh"),
         "cat > seen\necho '{\"accepted\": true}'\n",
@@ -61,7 +58,7 @@ fn the_program_around_gets_the_whole_command_and_the_files_stay_as_they_are() {
         "sh own.sh inputs\n"
     );
     let seen = fs::read(root.join("seen")).unwrap();
-    assert!(String::from_utf8_lossy(&seen).contains("inputs.program = sh own.sh \n"));
+    assert!(String::from_utf8_lossy(&seen).contains(programs));
 
     // Without the program around it, nothing of the maker's may run.
     fs::remove_file(root.join("seen")).unwrap();

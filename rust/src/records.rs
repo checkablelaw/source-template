@@ -12,8 +12,8 @@ use crate::json::Value;
 use crate::proof::{Format, day_of, unproven};
 use crate::record::{Mark, Passage, Place, Record, Stated, Text};
 use crate::source::{
-    Finding, Row, check_header, check_provenance, frozen_problems, names, need_list, need_text,
-    one_line, refuse,
+    Finding, Row, check_package, check_provenance, check_rights, frozen_problems, load_works,
+    names, need_list, need_text, one_line, refuse,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,7 @@ fn profile(facts: &Value) -> Result<Option<Profile>, String> {
             Some("law") => Ok(None),
             Some("document") => Ok(Some(Profile::Document)),
             Some("relation") => Ok(Some(Profile::Relation)),
-            _ => Err("facts.json: this core knows the profiles law, document and relation".into()),
+            _ => Err("Source.toml: this core knows the profiles law, document and relation".into()),
         },
     }
 }
@@ -100,10 +100,9 @@ pub fn command<'a>(
     arguments: &[String],
     own: &mut Option<SetReaders<'a>>,
 ) -> Result<Option<String>, Failure> {
-    let Ok(facts) = settings.json("facts.json") else {
-        return Ok(None);
-    };
-    let Some(profile) = profile(&facts).map_err(Failure::Source)? else {
+    let manifest = settings.manifest().map_err(Failure::Source)?;
+    let facts = &manifest.facts;
+    let Some(profile) = profile(facts).map_err(Failure::Source)? else {
         return Ok(None);
     };
     let options = Options::new(command, arguments).map_err(Failure::Usage)?;
@@ -120,10 +119,8 @@ pub fn command<'a>(
         ));
     }
     let mut run = || -> Result<Option<String>, String> {
-        if settings.get("reader.conf").is_some() {
-            return Err("reader.conf describes laws only. In this profile the reader is Rust: remove the file".into());
-        }
-        let mut readers = Readers::new(Settings::new("")?, false);
+        manifest.settings()?;
+        let mut readers = Readers::new(Settings::default(), false);
         if let Some(own) = own.take() {
             own(&mut readers);
         }
@@ -164,7 +161,7 @@ pub fn command<'a>(
 
 pub struct Held {
     pub path: String,
-    /// `None` when `RETRIEVAL.tsv` says `unknown`, and so for the time.
+    /// `None` when `retrieval.toml` leaves it out, and so for the time.
     pub url: Option<String>,
     pub retrieved_at: Option<String>,
     at: Option<Instant>,
@@ -423,8 +420,8 @@ fn load_application(stated: &Value, place: &str) -> Result<Application, String> 
 }
 
 fn load_document(stated: &Value, profile: Profile) -> Result<Document, String> {
-    let id = need_text(stated, "id", "facts.json")?;
-    let place = format!("facts.json, {}", one_line(&id));
+    let id = need_text(stated, "id", "Source.toml")?;
+    let place = format!("Source.toml, {}", one_line(&id));
     let kind = need_text(stated, "kind", &place)?;
     if profile == Profile::Relation {
         only(stated, &["id", "kind", "register", "snapshots"], &place)?;
@@ -475,74 +472,73 @@ fn load_document(stated: &Value, profile: Profile) -> Result<Document, String> {
     })
 }
 
-/// A cell of `RETRIEVAL.tsv`, `None` when it says that nobody recorded it.
-fn recorded_or_unknown(
-    cell: &Option<String>,
-    name: &str,
-    path: &str,
-) -> Result<Option<String>, String> {
-    match cell.as_deref() {
-        Some("unknown") => Ok(None),
-        Some(cell) if !cell.is_empty() => Ok(Some(cell.into())),
-        _ => Err(format!(
-            "inputs/RETRIEVAL.tsv: {path} has no {name}. Write unknown when nobody recorded it"
-        )),
+/// The works, documents or sets of links that this profile has, checked without their files.
+pub fn check_contents(facts: &Value) -> Result<(), String> {
+    match profile(facts)? {
+        None => load_works(facts).map(drop),
+        Some(profile) => load_contents(facts, profile).map(drop),
     }
+}
+
+fn load_contents(facts: &Value, profile: Profile) -> Result<(Vec<Document>, Vec<String>), String> {
+    let group = match profile {
+        Profile::Document => "documents",
+        Profile::Relation => "link_sets",
+    };
+    let known = [
+        "package",
+        "profile",
+        "jurisdiction",
+        "register",
+        "rights",
+        "lists",
+        group,
+    ];
+    only(facts, &known, "Source.toml")?;
+    let mut documents: Vec<Document> = Vec::new();
+    for stated in need_list(facts, group, "Source.toml")? {
+        let own = load_document(stated, profile)?;
+        let mut same = documents
+            .iter()
+            .filter(|other| other.id == own.id && other.kind == own.kind);
+        if same.any(|other| {
+            other.edition == own.edition || other.edition.is_none() || own.edition.is_none()
+        }) {
+            return Err(format!(
+                "Source.toml, {}: this kind and id are there twice, without an 'edition' that tells the two apart",
+                one_line(&own.id)
+            ));
+        }
+        documents.push(own);
+    }
+    // Otherwise one publisher would be named for a link that another one made.
+    let unnamed = documents.iter().find(|own| own.register.is_none());
+    if let (Profile::Relation, Some(own), 2..) = (profile, unnamed, documents.len()) {
+        return Err(format!(
+            "Source.toml, {}: with more than one set of links, each needs its own 'register'",
+            one_line(&own.id)
+        ));
+    }
+    let lists = match facts.get("lists") {
+        Some(lists) if profile == Profile::Document => paths(lists, "Source.toml: 'lists'")?,
+        Some(_) => return Err("Source.toml: 'lists' is only for documents".into()),
+        None => Vec::new(),
+    };
+    Ok((documents, lists))
 }
 
 impl Records {
     /// Reads every file once, and refuses the whole Source when one was damaged, belongs to
-    /// nothing or contradicts what `facts.json` says about it.
+    /// nothing or contradicts what `Source.toml` says about it.
     fn open(
         settings: &Inputs,
         facts: Value,
         profile: Profile,
         readers: &Readers,
     ) -> Result<Self, String> {
-        let group = match profile {
-            Profile::Document => "documents",
-            Profile::Relation => "link_sets",
-        };
-        let known = [
-            "package",
-            "profile",
-            "jurisdiction",
-            "register",
-            "rights",
-            "lists",
-            group,
-        ];
-        only(&facts, &known, "facts.json")?;
-        check_header(&facts)?;
-        let mut documents: Vec<Document> = Vec::new();
-        for stated in need_list(&facts, group, "facts.json")? {
-            let own = load_document(stated, profile)?;
-            let mut same = documents
-                .iter()
-                .filter(|other| other.id == own.id && other.kind == own.kind);
-            if same.any(|other| {
-                other.edition == own.edition || other.edition.is_none() || own.edition.is_none()
-            }) {
-                return Err(format!(
-                    "facts.json, {}: this kind and id are there twice, without an 'edition' that tells the two apart",
-                    one_line(&own.id)
-                ));
-            }
-            documents.push(own);
-        }
-        // Otherwise one publisher would be named for a link that another one made.
-        let unnamed = documents.iter().find(|own| own.register.is_none());
-        if let (Profile::Relation, Some(own), 2..) = (profile, unnamed, documents.len()) {
-            return Err(format!(
-                "facts.json, {}: with more than one set of links, each needs its own 'register'",
-                one_line(&own.id)
-            ));
-        }
-        let lists = match facts.get("lists") {
-            Some(lists) if profile == Profile::Document => paths(lists, "facts.json: 'lists'")?,
-            Some(_) => return Err("facts.json: 'lists' is only for documents".into()),
-            None => Vec::new(),
-        };
+        check_package(&facts)?;
+        check_rights(&facts)?;
+        let (documents, lists) = load_contents(&facts, profile)?;
         let inputs = settings.checked(readers)?;
         check_provenance(&facts, &inputs)?;
         refuse(frozen_problems(&inputs)?)?;
@@ -562,10 +558,10 @@ impl Records {
         for (path, row) in recorded {
             let data = source.inputs.bytes(path)?;
             let shown = one_line(path);
-            let retrieved_at = recorded_or_unknown(&row.retrieved_at, "retrieved_at", &shown)?;
+            let retrieved_at = row.retrieved_at.clone();
             let at = retrieved_at.as_ref().map(|at| {
                 instant(&at.replace('Z', "+00:00")).ok_or(format!(
-                    "inputs/RETRIEVAL.tsv: {shown} has no retrieved_at written as YYYY-MM-DDTHH:MM:SSZ"
+                    "inputs/retrieval.toml: {shown} has no retrieved_at written as YYYY-MM-DDTHH:MM:SSZ"
                 ))
             });
             let read = (readers.records)(&data).map_err(|error| one_line(&error))?;
@@ -574,7 +570,7 @@ impl Records {
                 findings.extend(unproven(path, &data, records, profile, page)?);
             }
             let held = Held {
-                url: recorded_or_unknown(&row.url, "url", &shown)?,
+                url: row.url.clone(),
                 retrieved_at,
                 at: at.transpose()?,
                 sha256: row.sha256.clone(),
@@ -664,14 +660,14 @@ impl Records {
         own.into_iter().chain(self.rows_about(&held.path))
     }
 
-    /// What bears out something that `facts.json` says about a file.
+    /// What bears out something that `Source.toml` says about a file.
     pub fn rests_on(&self, held: &Held, says: impl Fn(&Record) -> bool) -> &'static str {
         match held.record().is_some_and(&says) {
             true => "the file itself",
             false if self.rows_about(&held.path).any(|(_, row)| says(row)) => {
                 "the file's name in the publisher's data"
             }
-            false => "facts.json alone",
+            false => "Source.toml alone",
         }
     }
 
@@ -718,7 +714,7 @@ impl Records {
                     findings.push(("snapshot_with_two_texts", name.clone()));
                 }
                 let mut held = self.held(snapshot);
-                let alone = held.all(|held| self.id_rests_on(held) == "facts.json alone");
+                let alone = held.all(|held| self.id_rests_on(held) == "Source.toml alone");
                 if alone && !document.named_by_us {
                     let mut detail = name.clone();
                     for held in self.held(snapshot) {
@@ -759,7 +755,7 @@ impl Records {
         None
     }
 
-    /// Whether `facts.json` gives exactly the first days that the document's files state.
+    /// Whether `Source.toml` gives exactly the first days that the document's files state.
     fn first_days(&self, document: &Document) -> Vec<Finding> {
         let snapshots = document.versions.iter().flat_map(|own| &own.snapshots);
         let held = snapshots.flat_map(|own| self.held(own));
@@ -854,7 +850,7 @@ impl Records {
             found("file_is_another_rendition");
         }
         // With one language or edition nothing can be swapped for another.
-        let alone = "facts.json alone";
+        let alone = "Source.toml alone";
         if document.languages().len() > 1 && self.language_rests_on(held, language) == alone {
             found("language_not_shown");
         }

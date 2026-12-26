@@ -12,10 +12,11 @@ fn a_duty_to_name_the_publisher_needs_one_text_that_the_provenance_repeats() {
         let provenance = case.get("provenance").and_then(Value::text);
         for profile in PROFILES {
             let package = built(profile, |root, _| {
-                let path = root.join("facts.json");
-                let mut facts = Value::parse(&fs::read(&path).unwrap()).unwrap();
-                facts.set("rights", rights.clone());
-                fs::write(&path, facts.page()).unwrap();
+                let path = root.join("Source.toml");
+                let facts = fs::read_to_string(&path).unwrap();
+                let old = facts.lines().find(|line| line.starts_with("rights = "));
+                let new = format!("rights = {}", toml(rights));
+                fs::write(&path, facts.replace(old.unwrap(), &new)).unwrap();
                 let path = root.join("inputs/PROVENANCE.md");
                 match provenance {
                     Some(text) => fs::write(path, text).unwrap(),
@@ -37,10 +38,28 @@ fn a_duty_to_name_the_publisher_needs_one_text_that_the_provenance_repeats() {
                     assert_eq!(packed, text.as_ref(), "{profile}, {name}");
                 }
                 Err(problem) => assert!(
-                    problem.starts_with("facts.json: rights."),
+                    problem.starts_with("Source.toml: rights.")
+                        || problem.starts_with("wrong_type\t"),
                     "{profile}, {name}: {problem}"
                 ),
             }
         }
+    }
+}
+
+/// One value of the table, which is JSON, as inline TOML. The two write a text the same way.
+fn toml(own: &Value) -> String {
+    match own {
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(toml).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(members) => {
+            let members = members
+                .iter()
+                .map(|(key, own)| format!("{key} = {}", toml(own)));
+            format!("{{{}}}", members.collect::<Vec<_>>().join(", "))
+        }
+        own => own.line(),
     }
 }

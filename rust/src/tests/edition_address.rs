@@ -7,7 +7,7 @@ const FILLED: &str = "https://tides.example.invalid/act/A/xml";
 
 fn numbered(root: &Path, pattern: &str, url: &str) {
     derived(root, pattern);
-    swap(root, "inputs/RETRIEVAL.tsv", DERIVED, url);
+    swap(root, "inputs/retrieval.toml", DERIVED, url);
 }
 
 fn row(work: &str, edition: &str, file: &str) -> Listed {
@@ -125,20 +125,20 @@ fn an_edition_in_the_list_of_another_law_gets_no_address() {
                 "<editions work='REEF'><edition label='{label}' from='2018-07-01' until='2018-07-01'/></editions>"
             );
             fs::write(root.join("inputs/reef.xml"), &list).unwrap();
-            let record = root.join("inputs/RETRIEVAL.tsv");
+            let record = root.join("inputs/retrieval.toml");
             let rows = fs::read_to_string(&record).unwrap()
-                + &format!(
-                    "inputs/reef.xml\t{}\t{}\thttps://tides.example.invalid/reef.xml\t2026-01-02T10:00:00Z\n",
-                    list.len(),
-                    sha256(list.as_bytes())
+                + &super::row(
+                    "inputs/reef.xml",
+                    list.as_bytes(),
+                    "url = \"https://tides.example.invalid/reef.xml\"\nretrieved_at = \"2026-01-02T10:00:00Z\"\n",
                 );
             fs::write(&record, rows).unwrap();
             let reef = format!(
-                r#""works": [{{"work": "REEF", "publisher_manifest": {{"path": "inputs/reef.xml", "generated_at": "2025-01-01T12:00:00+00:00"}},
-                "coverage": {{"from": "2018-07-01", "until": "2018-07-01"}}, "editions": [{{"edition": "{label}",
-                "in_force": {{"from": "2018-07-01", "until": "2018-07-01"}}, "shown": null, "registered_at": null, "held": false}}]}}, "#
+                r#"works = [{{work = "REEF", publisher_manifest = {{path = "inputs/reef.xml", generated_at = "2025-01-01T12:00:00+00:00"}},
+                coverage = {{from = "2018-07-01", until = "2018-07-01"}}, editions = [{{edition = "{label}",
+                in_force = {{from = "2018-07-01", until = "2018-07-01"}}, held = false}}]}}, "#
             );
-            swap(root, "facts.json", r#""works": ["#, &reef);
+            swap(root, "Source.toml", r#"works = ["#, &reef);
         }
     };
     refused("derived_edition_ambiguous", second("A"));
@@ -156,16 +156,16 @@ fn an_observation_by_hand_has_to_name_the_edition_too() {
             numbered(root, NUMBERED, FILLED);
             let sha = sha256(&fs::read(root.join("inputs/A.xml")).unwrap());
             let one = format!(
-                r#""observations": [{{"observed_at": "2025-01-01T00:00:00+00:00", "origin": "publisher", "url": "{FILLED}",
-                "derived_address": {{"address": "{FILLED}", "pattern": "{NUMBERED}", "identifier": "TIDE", "date": "2018-07-01", {edition}"listed_in": "inputs/list.xml"}},
-                "verified": false, "file": {{"path": "inputs/A.xml", "sha256": "{sha}"}}, "reading": "indexed"}}], "held""#
+                r#"observations = [{{observed_at = "2025-01-01T00:00:00+00:00", origin = "publisher", url = "{FILLED}",
+                derived_address = {{address = "{FILLED}", pattern = "{NUMBERED}", identifier = "TIDE", date = "2018-07-01", {edition}listed_in = "inputs/list.xml"}},
+                verified = false, file = {{path = "inputs/A.xml", sha256 = "{sha}"}}}}], held"#
             );
-            swap(root, "facts.json", r#""held""#, &one);
+            swap(root, "Source.toml", "held", &one);
         })
     };
-    let built = own(r#""edition": "A", "#);
+    let built = own(r#"edition = "A", "#);
     assert!(built.is_ok(), "{built:?}");
-    for wrong in ["", r#""edition": "B", "#] {
+    for wrong in ["", r#"edition = "B", "#] {
         let problem = own(wrong).map(|edition| edition.line()).unwrap_err();
         assert!(
             problem.starts_with("observation_with_another_address"),
