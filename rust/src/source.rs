@@ -2543,7 +2543,7 @@ impl Source {
             index.set("unit_shape", "sibling_elements".into());
         }
         if states_more(reading, held.data.len())? {
-            index.set("format", "checkablelaw.source-index/0.4-trial".into());
+            index.set("format", "checkablelaw.source-index/0.4-trial.2".into());
             let texts: &[OtherText] = reading.texts.as_deref().unwrap_or_default();
             let rows = texts.iter().map(|text| {
                 let mut row = text_json(text);

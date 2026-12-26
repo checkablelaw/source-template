@@ -1,4 +1,4 @@
-//! Days, references and texts outside the articles: `checkablelaw.source-index/0.4-trial`.
+//! Days, references and texts outside the articles: `checkablelaw.source-index/0.4-trial.2`.
 
 use super::*;
 use crate::OtherText;
@@ -54,7 +54,7 @@ fn what_a_reader_states_is_in_the_index_as_it_was_stated() {
     let built = build(ANNEX, &stated, true);
     let index = built.index.expect(&built.problem);
     let is = |key: &str| index.get(key).unwrap().line();
-    assert_eq!(is("format"), r#""checkablelaw.source-index/0.4-trial""#);
+    assert_eq!(is("format"), r#""checkablelaw.source-index/0.4-trial.2""#);
     let units = index.get("units").unwrap().array().unwrap();
     assert_eq!(units.len(), 4);
     for unit in units {

@@ -85,8 +85,9 @@ const LATIN: [&str; 10] = [
     "nonies",
     "decies",
 ];
-const ORDINALS: [&str; 12] = [
-    "e", "de", "ste", "er", "re", "\u{e8}re", "st", "nd", "rd", "th", "me", "o",
+const ORDINALS: [&str; 19] = [
+    "e", "de", "ste", "er", "re", "\u{e8}re", "ere", "st", "nd", "nde", "rd", "th", "me", "eme",
+    "ieme", "o", "ro", "do", "te",
 ];
 
 /// The parts in the order of the file, refused when they contradict each other.
@@ -340,10 +341,7 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
         Some(own) => {
             let digits = own.trim_end_matches(|c: char| c.is_ascii_lowercase());
             let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-            !plain
-                || digits.starts_with('0')
-                || own != digits && can_hold(own, digits)
-                || !open_ranges(own, None).is_empty()
+            !plain || digits.starts_with('0') || own != digits && can_hold(own, digits)
         }
         None => {
             let own = unit.article.as_str();
@@ -404,19 +402,43 @@ pub fn incomplete(evidence: &Evidence, texts: &[Place]) -> Option<String> {
         data[start..end].windows(9).any(|w| w == b"<![CDATA[")
             || text.contains(char::is_alphanumeric)
     };
+    // An element can be a paragraph without any words, such as a formula that is an image. Only one
+    // with nothing in it and no attribute, such as `<br/>`, can't.
+    let bare = |&(start, end): &Place| {
+        markup_at(data, start).flatten().is_some_and(|(_, inside)| {
+            let tag = &data[start..inside];
+            let name = 1 + name_in(tag).len();
+            let rest = &tag[name..tag.len() - 1];
+            let closes = data[inside..end].starts_with(b"</") || inside == end;
+            closes && rest.iter().all(|b| b" \t\r\n/".contains(b))
+        })
+    };
+    let mut elements: Vec<Place> = elements(data).unwrap_or_default().into_iter().collect();
+    elements.sort_unstable();
     for article in units.iter().filter(|unit| unit.paragraph.is_none()) {
         let inner = units.iter().filter(|unit| {
             unit.paragraph.is_some() && article.start <= unit.start && unit.end <= article.end
         });
-        let mut covered: Vec<Place> = inner.map(|unit| (unit.start, unit.end)).collect();
-        if covered.is_empty() {
+        let inner: Vec<Place> = inner.map(|unit| (unit.start, unit.end)).collect();
+        if inner.is_empty() {
             continue;
         }
-        covered.extend(&beside);
+        let within = |&&(start, end): &&Place| article.start <= start && end <= article.end;
+        let mut covered = inner.clone();
+        covered.extend(beside.iter().filter(within));
+        let first = elements.partition_point(|place| place.0 <= article.start);
+        let after = elements[first..].iter();
+        let mut other = after
+            .take_while(|place| place.0 < article.end)
+            .filter(|own| {
+                let read = covered.iter().any(|by| by.0 <= own.0 && own.1 <= by.1);
+                let around = inner.iter().any(|by| own.0 <= by.0 && by.1 <= own.1);
+                !read && !around && !bare(own)
+            });
         let own = uncovered(data, article.start, article.end, &covered);
-        if let Some((start, end)) = own.into_iter().find(words) {
+        if let Some((start, end)) = own.into_iter().find(words).or(other.next().copied()) {
             return Some(format!(
-                "{} has words beside its paragraphs, at bytes {start} to {end}",
+                "{} has words or an element beside its paragraphs, at bytes {start} to {end}",
                 named(article)
             ));
         }
@@ -439,13 +461,8 @@ pub fn shows_absence(units: &[Unit], article: &str, paragraph: Option<&str>) -> 
     });
     let beside: Vec<&str> = beside.collect();
     let asked = within.unwrap_or(article);
-    // The second paragraph is also asked for as 2e or 2nd.
-    let bare = asked.trim_end_matches(char::is_alphabetic);
-    let ordinal = within.is_some() && ORDINALS.contains(&&asked[bare.len()..]);
     beside.iter().any(|own| form(own) == form(asked))
-        && !beside
-            .iter()
-            .any(|own| letters(own) == letters(asked) || ordinal && *own == bare)
+        && !beside.iter().any(|own| pieces(own) == pieces(asked))
 }
 
 /// How a label is written: `9` for a number with the letters behind it, and `09` when it starts
@@ -466,12 +483,26 @@ fn form(label: &str) -> String {
     out
 }
 
-/// The letters and digits of a label, whatever its capitals, marks and leading zeros.
-fn letters(label: &str) -> String {
-    let mut out = String::new();
-    for c in label.to_lowercase().chars().filter(|c| c.is_alphanumeric()) {
-        if c != '0' || out.ends_with(|c: char| c.is_ascii_digit()) {
-            out.push(c);
+/// The numbers and words of a label, whatever its capitals, marks and leading zeros. An ordinal is
+/// its number, so 1er, 1o and 01 are all 1, and `L. 1-12` isn't `L. 11-2`.
+fn pieces(label: &str) -> Vec<String> {
+    let lower = label.to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find(char::is_alphanumeric) {
+        rest = &rest[at..];
+        let numeric = rest.starts_with(|c: char| c.is_ascii_digit());
+        let ends = |c: char| c.is_ascii_digit() != numeric || !c.is_alphanumeric();
+        let (piece, after) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
+        rest = after;
+        let number_before = out
+            .last()
+            .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_digit()));
+        if numeric {
+            let bare = piece.trim_start_matches('0');
+            out.push(if bare.is_empty() { "0" } else { bare }.into());
+        } else if !(number_before && ORDINALS.contains(&piece)) {
+            out.push(piece.into());
         }
     }
     out

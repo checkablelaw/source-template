@@ -192,11 +192,18 @@ fn a_label_that_isnt_written_as_a_question_would_write_it_leaves_doubt() {
         assert_eq!(paragraph(label), None, "{label}");
     }
     for label in [
-        "(1)", "2.", "03", "1(a)", "ii", "1o", "3rd", "1.2", "2A", "1-3", "1 bis", "a",
+        "(1)", "2.", "03", "1(a)", "ii", "1o", "3rd", "1.2", "2A", "1-3", "1 bis", "a", "2ff",
     ] {
         let wanted = format!("2({label}) can stand for more than one, or has another spelling");
         assert_eq!(paragraph(label), Some(wanted));
     }
+    // Here the file counts on to 77ff, so it's one article.
+    let letters = [
+        ("<art>Dry.</art>", "77ee", None),
+        ("<art>Wet.</art>", "77ff", None),
+    ];
+    let law = "<act><art>Dry.</art><art>Wet.</art></act>";
+    assert_eq!(why(law, &letters, &["<act>", "</act>"]), None);
     let raised = beside_one("<art>Article 2<sup>1</sup> Ebb.</art>", "2", &[], &[]).unwrap();
     assert!(raised.contains("raised number"), "{raised}");
 }
@@ -214,7 +221,11 @@ fn words_beside_the_paragraphs_of_an_article_leave_doubt() {
         )
     };
     let title = "<h>Article 2</h>";
-    for (more, no_law) in [("", &[][..]), (title, &[title]), ("<br/> &#8212; ", &[])] {
+    for (more, no_law) in [
+        ("", &[][..]),
+        (title, &[title]),
+        ("<br/> &#8212; <al ></al>", &[]),
+    ] {
         assert_eq!(said(more, no_law), None, "{more}");
     }
     let number = "<num>2</num>";
@@ -226,6 +237,12 @@ fn words_beside_the_paragraphs_of_an_article_leave_doubt() {
         ("<h>Article 2</h><q>Gone.</q>", &[title]),
         ("&#71;one.", &[]),
         ("&#50;", &[]),
+        ("<alinea n='2'><img src='formula.png'/></alinea>", &[]),
+        ("<alinea n='2'/>", &[]),
+        ("<alinea n='2' text='Gone.'/>", &[]),
+        ("<alinea>...</alinea>", &[]),
+        ("<alinea><num>2</num>...</alinea>", &[number]),
+        ("<x><y/></x>", &[]),
     ] {
         let why = said(more, no_law).expect(more);
         assert!(why.contains("beside its paragraphs"), "{why}");
@@ -314,63 +331,40 @@ fn both_readings_have_to_find_the_same_and_by_another_command() {
 /// follow the same rule.
 #[test]
 fn a_question_in_another_spelling_isnt_answered_with_an_absence() {
-    let label = |article: &str, paragraph: Option<&str>| {
-        (article.to_string(), paragraph.map(str::to_string))
-    };
-    let listed = [
-        label("1", None),
-        label("1", Some("1")),
-        label("1", Some("2")),
-        label("2", None),
-        label("8a", None),
-        // With this one, 8A is written as another label is, and still is 8a.
-        label("12A", None),
-        label("L. 1-2", None),
-        label("R. 1-2", None),
-    ];
-    let units = listed.map(|(article, paragraph)| Unit {
-        article,
-        paragraph,
-        path: "/".into(),
-        parents: Vec::new(),
-        start: 0,
-        end: 1,
-        status: Status::Current,
-        more: Vec::new(),
-    });
-    for (article, paragraph, proven) in [
-        ("3", None, true),
-        ("8b", None, true),
-        ("230ob", None, true),
-        ("L. 1-3", None, true),
-        ("3", Some("(1)"), true),
-        ("1", Some("3"), true),
-        ("1", Some("2a"), true),
-        ("01", None, false),
-        ("1.", None, false),
-        ("(1)", None, false),
-        ("8A", None, false),
-        ("8 a", None, false),
-        ("L.1-2", None, false),
-        ("l. 1-2", None, false),
-        ("Article 1", None, false),
-        ("II", None, false),
-        ("", None, false),
-        ("1", Some("(2)"), false),
-        ("1", Some("02"), false),
-        ("1", Some("2e"), false),
-        ("1", Some("2nd"), false),
-        ("1", Some("ii"), false),
-        ("1", Some("a"), false),
-        // Article 2 has no paragraph with a number of its own, so it can have some without.
-        ("2", Some("1"), false),
-        ("2", Some("a"), false),
-    ] {
-        assert_eq!(
-            shows_absence(&units, article, paragraph),
-            proven,
-            "{article} {paragraph:?}"
-        );
+    let table = Value::parse(include_bytes!("absence_questions.json")).unwrap();
+    for set in table.array().unwrap() {
+        let list = |name: &str| set.get(name).and_then(Value::array).unwrap();
+        let unit = |listed: &Value| {
+            let [article, paragraph] = listed.array().unwrap() else {
+                panic!("{}", listed.line());
+            };
+            Unit {
+                article: article.text().unwrap().into(),
+                paragraph: paragraph.text().map(str::to_string),
+                path: "/".into(),
+                parents: Vec::new(),
+                start: 0,
+                end: 1,
+                status: Status::Current,
+                more: Vec::new(),
+            }
+        };
+        let units: Vec<Unit> = list("listed").iter().map(unit).collect();
+        for question in list("questions") {
+            let [article, paragraph, absent] = question.array().unwrap() else {
+                panic!("{}", question.line());
+            };
+            assert_eq!(
+                Some(shows_absence(
+                    &units,
+                    article.text().unwrap(),
+                    paragraph.text()
+                )),
+                absent.bool(),
+                "{}",
+                question.line()
+            );
+        }
     }
     let two = [
         ("2", None, "found"),

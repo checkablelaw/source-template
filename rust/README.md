@@ -255,7 +255,7 @@ An index says `complete: true` when it lists every article of the edition, and e
 - Every other piece of the file is a text your reader states, or a part that the second reading calls `no_law`. No recorded file is outside every edition.
 - Each label stands for one article or paragraph, and none is there twice. An article's label looks exactly like `article.looks_like`. A paragraph's label is a number, with or without small letters behind it: `2` or `2a`, and not `(2)`, `2.`, `02`, `2(a)`, `2o` or `ii`.
 - No other element has the name that an article or paragraph has in this file, whatever its capitals or prefix. When both readings skip an article, or call it `no_law`, its name still shows it.
-- An article with paragraphs has no words beside them, except in parts with `no_law`. Those words can be a paragraph under another name.
+- An article with paragraphs has no words or elements beside them, except in parts with `no_law`. Those can be a paragraph under another name, such as a formula in an image. An empty element without attributes, such as `<br/>`, may stay, and so may an element around the paragraphs.
 
 `check-inputs` prints `complete` or `not complete` for each edition, with the first reason and its place. An amendment that quotes an article in the publisher's own notes also keeps an edition from being complete. State what's absent in `outline.json` then.
 
@@ -264,12 +264,21 @@ A complete index only answers a question that is written the way its own labels 
 - another spelling, such as article `01`, `8A` or `Article 8`, or paragraph `(2)`, `2e` or `2nd`
 - a paragraph of an article for which the index lists none, because that article can have paragraphs without a number, or under another name
 
-The Engine has to follow the same rule, because the index can't enforce it.
+A lookup first looks for the exact label, and then in the index's own list of absences. Only after both does it use this rule:
 
-The core can't see everything. It misses these:
+1. Take the labels to compare with. For a paragraph of an article that the index lists, those are the paragraphs of that article. For any other question, those are the articles, and the question is the article.
+2. One of them has to have the same form as the question. The form is the label with `9` for each run of the digits 0 to 9 and the letters a to z right behind it, or `09` when the run starts with a zero. Every other character stays. So `8a` and `12` are both `9`, `(8)` is `(9)` and `8A` is `9A`.
+3. None of them may have the same pieces as the question. The pieces are the runs of digits and the runs of letters, in lower case and without leading zeros. Marks and spaces only separate them. Leave out a run of letters after a number when it's one of these ordinals: `e`, `de`, `ste`, `er`, `re`, `ère`, `ere`, `st`, `nd`, `nde`, `rd`, `th`, `me`, `eme`, `ieme`, `o`, `ro`, `do` or `te`. So `1er`, `1o` and `01` are all 1, and `L. 1-12` isn't `L. 11-2`.
+4. When both hold, the answer is `absent_in_edition`. Otherwise it's `not_indexed`.
+
+The Engine has to follow the same rule, because the index can't enforce it. [`absence_questions.json`](src/tests/absence_questions.json) has labels, questions and answers to test it with.
+
+The core misses these:
 
 - an article under a name that no article or paragraph has, when both readings call it `no_law` or your reader calls it a text
-- an article or paragraph written inside the element of another one, such as a heading `Article 2` in the middle of article 1. When article 1 has paragraphs, words beside those do count
+- an article or paragraph written inside the element of another one, such as a heading `Article 2` in the middle of article 1, unless it stands beside paragraphs of article 1 and outside `no_law`
+- an article whose heading covers more than its number, such as article 5 under `Articles 5 to 9`
+- a letter that a publisher uses for an ordinal and that isn't in the list above, such as `1d` for the first paragraph
 - two commands that run the same code
 
 A heading that only mentions an article doesn't count against an index, and neither does a text outside the articles, such as an annex with numbers of its own. The Engine tells readers about those texts in `unserved_texts`.
