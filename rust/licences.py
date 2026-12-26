@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "THIRD-PARTY-LICENSES.txt"
 NOTICES = HERE / "notices"
+HOLDER = re.compile(r"copyright\b|\N{COPYRIGHT SIGN}|\(c\) *[0-9]{4}", re.I)
 TAKEN = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS", "PATENTS", "UNLICENSE")
 RUST = "1.88.0"
 COMMIT = "6b00bc3880198600130e1cf62b8f8a93494488cc"
@@ -52,21 +53,23 @@ def header(file):
     """The comment that a source file starts with, when it names a copyright holder."""
     lines = file.read_text(encoding="utf-8").splitlines()
     first = "\n".join(itertools.takewhile(lambda line: line.startswith("//") and line[:3] not in ("//!", "///"), lines))
-    return first if re.search(r"Copyright|\N{COPYRIGHT SIGN}", first) else None
+    return first if HOLDER.search(first) else None
 
 
 def unseen(folder):
     """A licence file or a copyright line of a crate that this script wouldn't take along."""
-    named = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|AUTHORS|PATENTS|UNLICENSE)", re.I)
+    named = re.compile(r"^(UN)?LICEN[CS]E|^(COPYING|COPYRIGHT|AUTHORS|PATENTS)|NOTICE", re.I)
     for file in sorted(folder.rglob("*")):
         inside = file.relative_to(folder)
         if file.is_dir() or inside.parts[0] in ("tests", "benches", "examples"):
             continue
-        if named.search(inside.parts[0]) and not (len(inside.parts) == 1 and file.name.upper().startswith(TAKEN)):
+        if file.suffix != ".rs" and any(map(named.search, inside.parts)) and not (len(inside.parts) == 1 and file.name.upper().startswith(TAKEN)):
             yield inside
         elif file.suffix == ".rs":
-            rest = file.read_text(encoding="utf-8").replace(header(file) or "", "", 1)
-            if re.search(r"Copyright\b|\N{COPYRIGHT SIGN}", rest):
+            rest = file.read_text(encoding="utf-8")
+            if inside.parts[0] == "src":
+                rest = rest.replace(header(file) or "", "", 1)
+            if HOLDER.search(rest):
                 yield inside
 
 
@@ -77,7 +80,7 @@ def upstream(part_of, linked):
     if checked != linked:
         sys.exit(f"notices/upstream.json and {part_of} differ in {sorted(checked ^ linked)}: check the repository of each")
     for own in record:
-        whole = own["repository"].startswith("https://") and re.fullmatch("[0-9a-f]{40}", own["commit"])
+        whole = own["repository"].startswith("https://") and re.fullmatch("(?!0{40})[0-9a-f]{40}", own["commit"])
         if not whole or not own["files"] or not all(re.fullmatch("[0-9a-f]{64}", sha256) for sha256 in own["files"].values()):
             sys.exit(f"notices/upstream.json lacks the repository, commit or licence files of {own['crate']}")
     return [(f"{own['crate']} {own['version']}, a text that its licence files leave out, sha256 {added['sha256']}\n"
