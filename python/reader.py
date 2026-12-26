@@ -34,6 +34,7 @@ class Listed(NamedTuple):
     in_force: Dict[str, str]  # "from", and "until" when the row states an end
     file: Optional[str]  # the file's name, with its folders when the row gives them
     sha512: Optional[str]  # 128 lowercase hex digits, or None when the row states none
+    withdrawn: Optional[bool] = None  # whether the row says the publisher took it back, None when it doesn't say
 
 
 class Unreadable(Exception):
@@ -46,6 +47,8 @@ class Unreadable(Exception):
 PARENT = {"act": None, "title": "act", "article": "act", "para": "article"}
 # The publisher's own words for a status.
 MARKS = {"valid": "current", "planned": "not_yet_in_force", "gone": "repealed"}
+# Its words for an edition it took back, and for one it didn't.
+WITHDRAWN = {"yes": True, "no": False}
 
 
 def status(name, mark, around):
@@ -135,7 +138,11 @@ def read_publisher_list(data: bytes) -> List[Listed]:
             sha512 = sha512.lower()
             if not re.fullmatch("[0-9a-f]{128}", sha512):
                 raise Unreadable("unsupported_digest", at)
-        rows.append(Listed(opened[0][1], attributes["label"], in_force, attributes.get("file"), sha512))
+        mark = attributes.get("withdrawn")
+        if mark is not None and mark not in WITHDRAWN:
+            raise Unreadable("unsupported_status", at)
+        withdrawn = WITHDRAWN.get(mark)
+        rows.append(Listed(opened[0][1], attributes["label"], in_force, attributes.get("file"), sha512, withdrawn))
         opened.append((name, None))
 
     def doctype(*_):

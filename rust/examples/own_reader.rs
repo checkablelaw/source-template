@@ -117,6 +117,12 @@ fn read_publisher_list(data: &[u8]) -> Result<Vec<Listed>, Unreadable> {
             file: row.attribute("file").map(String::from),
             address: None,
             sha512: digest.map(|d| sha512(d, row.start)).transpose()?,
+            withdrawn: match row.attribute("withdrawn") {
+                None => None,
+                Some("yes") => Some(true),
+                Some("no") => Some(false),
+                Some(_) => return Err(unreadable("unsupported_status", row.start)),
+            },
         })
     };
     rows.iter().map(row).collect()

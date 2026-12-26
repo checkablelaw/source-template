@@ -88,10 +88,23 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(
             [tuple(row) for row in rows],
             [
-                ("W", "a", {"from": "2023-01-01", "until": "2023-12-31"}, None, None),
-                ("W", "b", {"from": "2024-01-01"}, "b.xml", "bc" * 64),
+                ("W", "a", {"from": "2023-01-01", "until": "2023-12-31"}, None, None, None),
+                ("W", "b", {"from": "2024-01-01"}, "b.xml", "bc" * 64, None),
             ],
         )
+
+    def test_the_lists_own_mark_says_whether_an_edition_was_withdrawn(self):
+        def withdrawn(mark):
+            row = b'<edition label="a" in-force="2023-01-01"%s/>' % mark
+            return reader.read_publisher_list(b'<editions work="W">%s</editions>' % row)[0].withdrawn
+
+        self.assertIs(withdrawn(b' withdrawn="yes"'), True)
+        self.assertIs(withdrawn(b' withdrawn="no"'), False)
+        self.assertIsNone(withdrawn(b""))
+        for mark in (b' withdrawn=""', b' withdrawn="Yes"'):
+            with self.assertRaises(Unreadable) as caught:
+                withdrawn(mark)
+            self.assertEqual(caught.exception.reason, "unsupported_status")
 
     def test_a_publishers_list_it_does_not_know_is_refused(self):
         for data in (

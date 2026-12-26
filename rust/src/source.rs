@@ -200,7 +200,8 @@ impl Work {
                 lines.extend(self.editions.iter().filter(beside).map(|other| {
                     format!(
                         "withdrawn edition\t{name}\tit was shown beside {}, so the Engine can answer with that one and names \
-                         this one as withdrawn. Check that the publisher did withdraw it, because only facts.json says so",
+                         this one as withdrawn. The publisher's list marks it, but only you say what that mark means and \
+                         on which days the edition was shown",
                         one_line(&other.label)
                     )
                 }));
@@ -336,8 +337,6 @@ struct Edition {
     withdrawn: bool,
     /// When the publisher last showed a withdrawn edition as live.
     last_seen: Option<Instant>,
-    /// The publisher took it out of the list.
-    removed: bool,
     seen: Vec<Seen>,
 }
 
@@ -625,31 +624,29 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     let held = held.ok_or(format!("{place}: 'held' of {name} isn't true or false"))?;
     let withdrawn = stated.get("withdrawn");
     let mut last_seen = None;
-    let removed = match withdrawn {
-        None => false,
-        Some(withdrawn) => {
-            let seen = withdrawn.get("last_seen_generated_at");
-            if held || seen.is_none() {
-                return Err(format!(
-                    "{place}: {name} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
+    if let Some(withdrawn) = withdrawn {
+        let seen = withdrawn.get("last_seen_generated_at");
+        if held || seen.is_none() {
+            return Err(format!(
+                "{place}: {name} is withdrawn, so it needs \"held\": false and a last_seen_generated_at in \
                      'withdrawn', which may be null"
-                ));
-            }
-            if seen != Some(&Value::Null) {
-                last_seen = Some(time(withdrawn, "last_seen_generated_at", &place)?);
-            }
-            let how = withdrawn.get("how").and_then(Value::text);
-            if !matches!(
-                how,
-                Some("removed_from_manifest" | "item_deleted" | "deleted_unseen")
-            ) {
-                return Err(format!(
-                    "{place}: 'how' in 'withdrawn' of {name} isn't removed_from_manifest, item_deleted or deleted_unseen"
-                ));
-            }
-            how == Some("removed_from_manifest")
+            ));
         }
-    };
+        if seen != Some(&Value::Null) {
+            last_seen = Some(time(withdrawn, "last_seen_generated_at", &place)?);
+        }
+        let how = withdrawn.get("how").and_then(Value::text);
+        let fits = match last_seen {
+            Some(_) => "item_deleted",
+            None => "deleted_unseen",
+        };
+        if how != Some(fits) {
+            return Err(format!(
+                "{place}: 'how' in 'withdrawn' of {name} is item_deleted with a last_seen_generated_at, and \
+                     deleted_unseen with null. That an edition is missing from a list never shows that it was withdrawn"
+            ));
+        }
+    }
     let file = match held {
         false => None,
         true => {
@@ -739,7 +736,6 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
         file,
         withdrawn: withdrawn.is_some(),
         last_seen,
-        removed,
         seen,
     })
 }
@@ -1783,10 +1779,6 @@ impl Source {
                        writes it";
             return Ok(Some(("no_catalogue_item", format!("{path}\t{why}"))));
         }
-        // The list no longer has a row to compare it with.
-        if edition.removed && seen.derived_address.is_none() {
-            return Ok(None);
-        }
         let (name, value) = match self.origin(work, edition, file, recorded, Some(seen))? {
             Ok(origin) => origin.member(),
             Err(finding) => return Ok(Some(finding)),
@@ -1877,13 +1869,26 @@ impl Source {
     /// that ground, so this never stops a command.
     pub fn rights(&self) -> Vec<String> {
         let evidence = self.facts.get("rights").and_then(|r| r.get("evidence"));
-        let whole = |item: &Value| {
+        let missing = |item: &Value| {
             let text = |key| item.get(key).and_then(Value::text).unwrap_or_default();
-            let filled = |key| !text(key).trim().is_empty();
-            filled("statement") && filled("source") && is_day(text("checked_on"))
+            ["statement", "source", "checked_on"]
+                .into_iter()
+                .find(|key| match *key {
+                    "checked_on" => !is_day(text(key)),
+                    _ => text(key).trim().is_empty(),
+                })
         };
         let items = evidence.and_then(Value::array).unwrap_or_default();
-        if !items.is_empty() && items.iter().all(whole) {
+        let mut lacking = (1..)
+            .zip(items)
+            .filter_map(|(at, item)| Some((at, missing(item)?)));
+        if let Some((at, key)) = lacking.next() {
+            return vec![format!(
+                "no ground for the rights\trights.evidence in facts.json\tnumber {at} has no usable '{key}'. Each needs a \
+                 'statement', a 'source' and the day you checked it in 'checked_on', such as 2026-12-22"
+            )];
+        }
+        if !items.is_empty() {
             return Vec::new();
         }
         vec![
@@ -2715,16 +2720,35 @@ fn check_edition(
         let why = "last_seen_generated_at isn't before generated_at";
         return vec![("withdrawn_edition_still_shown", format!("{name}\t{why}"))];
     }
-    if edition.removed {
-        let same = |row: &&Listed| row.work == work.id && row.edition == edition.label;
-        let there = listed.iter().any(same);
-        return Vec::from_iter(there.then_some(("removed_edition_in_publisher_list", name)));
-    }
     let row = match own_row(work, edition, listed) {
         Ok(row) => row,
         Err(code) => return vec![(code, name)],
     };
     let mut findings = Vec::new();
+    let own = |other: &&&Listed| (&other.work, &other.edition) == (&row.work, &row.edition);
+    let marked = match edition.file {
+        Some(_) => row.withdrawn == Some(true),
+        None => listed
+            .iter()
+            .filter(own)
+            .all(|row| row.withdrawn == Some(true)),
+    };
+    match (edition.withdrawn, marked) {
+        (true, false) => findings.push((
+            "withdrawal_not_in_publisher_list",
+            format!(
+                "{name}\tno mark in the publisher's list says so. Leave 'withdrawn' out, or let the reader of the list \
+                 return the mark"
+            ),
+        )),
+        (false, true) => findings.push((
+            "withdrawn_in_publisher_list",
+            format!(
+                "{name}\tthe publisher's list marks it as withdrawn. Give it \"held\": false and 'withdrawn'"
+            ),
+        )),
+        _ => {}
+    }
     if edition.in_force.from != row.from || edition.in_force.until != row.until {
         findings.push(("in_force_differs_from_publisher_list", name));
     }
@@ -2933,7 +2957,6 @@ mod tests {
             file: None,
             withdrawn: false,
             last_seen: None,
-            removed: false,
         });
         Work {
             id: "ANY".into(),
@@ -3010,6 +3033,7 @@ mod tests {
             file: None,
             address: None,
             sha512: None,
+            withdrawn: None,
         };
         assert!(work.leaves_open(&earlier));
         work.editions[0].withdrawn = true;

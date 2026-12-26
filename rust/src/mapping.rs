@@ -51,6 +51,8 @@ pub struct ListMapping {
     file: Option<Value>,
     address: Option<Value>,
     sha512: Option<Value>,
+    /// Where a row says whether the publisher took the edition back, and its words for yes and no.
+    withdrawn: Option<(Value, [Vec<String>; 2])>,
     other: Other,
 }
 
@@ -253,6 +255,27 @@ impl ListMapping {
                 .map(value)
                 .transpose()?,
             sha512: conf.take("list.sha512").as_deref().map(value).transpose()?,
+            withdrawn: match conf.take("list.withdrawn") {
+                None => None,
+                Some(at) => {
+                    let mut words = |key| -> Result<Vec<String>, String> {
+                        let line = conf.need(key)?;
+                        Ok(line.split('|').map(|word| word.trim().into()).collect())
+                    };
+                    let words = [words("list.withdrawn.yes")?, words("list.withdrawn.no")?];
+                    let mut known = HashSet::new();
+                    if !words
+                        .iter()
+                        .flatten()
+                        .all(|word| !word.is_empty() && known.insert(word))
+                    {
+                        return Err(
+                            "'list.withdrawn' has an empty word, or one that's given twice".into(),
+                        );
+                    }
+                    Some((value(&at)?, words))
+                }
+            },
             other: other(conf.take("list.other"))?,
         }))
     }
@@ -286,6 +309,15 @@ impl ListMapping {
                 return Err(refuse(element));
             }
             let digest = stated(at, &self.sha512)?;
+            let withdrawn = match &self.withdrawn {
+                None => None,
+                Some((place, [yes, no])) => match find(&elements, at, place)? {
+                    None => None,
+                    Some(word) if yes.contains(&word) => Some(true),
+                    Some(word) if no.contains(&word) => Some(false),
+                    Some(_) => return Err(unreadable("unsupported_status", element.start)),
+                },
+            };
             rows.push(Listed {
                 work: work.clone(),
                 edition: needed(at, &self.edition)?,
@@ -296,6 +328,7 @@ impl ListMapping {
                 sha512: digest
                     .map(|digest| sha512(&digest, element.start))
                     .transpose()?,
+                withdrawn,
             });
         }
         Ok(rows)

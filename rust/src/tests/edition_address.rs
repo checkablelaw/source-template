@@ -19,6 +19,7 @@ fn row(work: &str, edition: &str, file: &str) -> Listed {
         file: Some(file.into()),
         address: None,
         sha512: None,
+        withdrawn: None,
     }
 }
 

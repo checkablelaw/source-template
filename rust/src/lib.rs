@@ -140,6 +140,8 @@ pub struct Listed {
     pub address: Option<String>,
     /// 128 lowercase hex digits.
     pub sha512: Option<String>,
+    /// Whether the row marks the edition as one the publisher took back. `None` when it doesn't say.
+    pub withdrawn: Option<bool>,
 }
 
 /// What the publisher's list of digests states about one file.

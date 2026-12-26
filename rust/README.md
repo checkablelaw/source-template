@@ -40,6 +40,7 @@ Each line is `key = value`. A comment starts with `#` and has a line of its own.
 | `status.current`, `status.not_yet_in_force`, `status.repealed` | The publisher's own words for each, with `\|` between them: `gone \| gone, in part`. Write them as the file does, without quotes. Give every word that occurs, because a file with another one isn't read |
 | `skip` | Elements to pass over, such as quoted law |
 | `other` | Every other element that may occur, as `title in act`, or `any` |
+| `list.withdrawn`, `list.withdrawn.yes`, `list.withdrawn.no` | Where a row of the list says whether the publisher took the edition back, and its own words for yes and no, with `\|` between them. Leave all three out when the list has no such mark. A row with another word isn't read |
 | `list.row`, `list.work`, `list.edition`, `list.from`, `list.until`, `list.file`, `list.address`, `list.sha512`, `list.other` | The same for the publisher's list of editions. This only works for a list about one law, named once outside the rows. For a list that names the law in each row, name a program in `list.program` or write that reader in Rust |
 | `second.article`, `second.article.number`, `second.paragraph`, `second.paragraph.number` | The second reading, described again |
 | `second.status`, `second.status.current`, `second.status.not_yet_in_force`, `second.status.repealed` | The marks, described again |
@@ -128,7 +129,7 @@ The index then says `texts_complete`: `true` only when the second reading leaves
 
 No second reading confirms these fields. `check-inputs` prints `only your reader states this` with the counts, so compare those with the file. A `found` case can give `effective_from` and `retroactive_amendments` too, and `build-package` then compares them.
 
-`list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`. When the row states the full address of the file or its archive, add it as `address`, as the list writes it. Leave it out when you worked it out yourself:
+`list` gives `{"rows": [...]}`. `until` may be left out, and `file` and `sha512` may be `null`. When the row states the full address of the file or its archive, add it as `address`, as the list writes it. Leave it out when you worked it out yourself. When the row says whether the publisher took the edition back, add `withdrawn` as `true` or `false`. Never work it out from what the list lacks:
 
 ```json
 {"work": "EX-LANTERN", "edition": "2024-01-01", "in_force": {"from": "2024-01-01", "until": "2024-12-31"}, "file": "EX-LANTERN_2024-01-01.xml", "sha512": null}

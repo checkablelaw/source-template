@@ -23,6 +23,7 @@ mod more;
 mod own_check;
 mod raised_number;
 mod status;
+mod withdrawn;
 
 const CONF: &str = "
     format = tide_xml
@@ -45,6 +46,9 @@ const CONF: &str = "
     list.until = @until
     list.file = @file
     list.address = @address
+    list.withdrawn = @gone
+    list.withdrawn.yes = yes
+    list.withdrawn.no = no
     second.article = article
     second.article.number = @number
     second.paragraph = para
@@ -970,7 +974,31 @@ impl Dated {
 
     /// The same, after each (from, to) in `facts.json`.
     fn build_with(&self, swaps: &[(&str, &str)]) -> Result<String, String> {
+        self.build_marked(swaps, "", "")
+    }
+
+    /// The same, with `mark` in the row of one edition.
+    fn build_marked(
+        &self,
+        swaps: &[(&str, &str)],
+        edition: &str,
+        mark: &str,
+    ) -> Result<String, String> {
         let root = self.write("");
+        if !mark.is_empty() {
+            let path = root.join("inputs/list.xml");
+            let old = fs::read(&path).unwrap();
+            let row = format!("<edition label='{edition}'");
+            swap(&root, "inputs/list.xml", &row, &format!("{row} {mark}"));
+            let new = fs::read(&path).unwrap();
+            let recorded = |data: &[u8]| format!("{}\t{}", data.len(), sha256(data));
+            swap(
+                &root,
+                "inputs/RETRIEVAL.tsv",
+                &recorded(&old),
+                &recorded(&new),
+            );
+        }
         for (from, to) in swaps {
             swap(&root, "facts.json", from, to);
         }
@@ -1496,7 +1524,7 @@ fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
                 "file": {"path": "inputs/B.xml", "publisher_sha512": null}"#;
     let known = (held, r#""held": false"#);
     let gone =
-        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+        r#""held": false, "withdrawn": {"how": "deleted_unseen", "last_seen_generated_at": null}"#;
     let registered = (
         r#""2011-01-02"},
                 "registered_at": "2011-01-01T00:00:00+00:00""#,
@@ -1540,7 +1568,6 @@ fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
             vec![known, silent],
             "built",
         ),
-        ("withdrawn", follows(SINCE), vec![(held, gone)], not),
         (
             "the first end was replaced before the list was made",
             Dated {
@@ -1580,6 +1607,9 @@ fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
             law.build_with(&swaps)
         );
     }
+    let built = follows(SINCE).build_marked(&[(held, gone)], "B", "gone='yes'");
+    let problem = built.unwrap_err();
+    assert!(problem.starts_with(not), "withdrawn: {problem}");
 }
 
 /// B replaces A, and the Source doesn't hold B. A question about the first day of B may get no text,
@@ -1769,15 +1799,16 @@ fn an_edition_a_lookup_passes_over_is_named_or_refused() {
     let (p, b) = (file("P.xml"), file("B.xml"));
     let not_held = r#""held": false"#;
     let gone =
-        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+        r#""held": false, "withdrawn": {"how": "deleted_unseen", "last_seen_generated_at": null}"#;
     let since = r#""shown": {"from": "2024-07-01"}"#;
     let later = r#""shown": {"from": "2025-01-02"}"#;
     let far = r#""shown": {"from": "2011-01-01", "until": "2024-06-30"}"#;
     let list_day = r#""shown": {"from": "2024-07-01", "until": "2025-01-01"}"#;
     let day_before = r#""shown": {"from": "2024-07-01", "until": "2024-12-31"}"#;
-    let odd = gone.replace("item_deleted", "maybe");
-    let live = gone.replace("null", "\"2025-01-01T12:00:00+01:00\"");
-    let seen = gone.replace("null", "\"2025-01-01T11:59:59+01:00\"");
+    let odd = gone.replace("deleted_unseen", "maybe");
+    let before = gone.replace("deleted_unseen", "item_deleted");
+    let live = before.replace("null", "\"2025-01-01T12:00:00+01:00\"");
+    let seen = before.replace("null", "\"2025-01-01T11:59:59+01:00\"");
     let (here, tokyo) = ("+01:00\"}", "+09:00\"}");
     for (name, edition, shown, zone, expected) in [
         (
@@ -1857,7 +1888,11 @@ fn an_edition_a_lookup_passes_over_is_named_or_refused() {
             (since, shown),
             (here, zone),
         ];
-        let built = law.build_with(&swaps);
+        let mark = match edition.contains("withdrawn") {
+            true => "gone='yes'",
+            false => "",
+        };
+        let built = law.build_marked(&swaps, "B", mark);
         let (Ok(says) | Err(says)) = &built;
         assert_eq!(
             built.is_ok(),
@@ -1886,14 +1921,17 @@ fn a_withdrawn_edition_gives_way_to_the_one_that_replaced_it() {
     let held = r#""held": true,
                 "file": {"path": "inputs/A.xml", "publisher_sha512": null}"#;
     let gone =
-        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
-    assert_eq!(law.build_with(&[(held, gone)]), Ok(String::new()));
+        r#""held": false, "withdrawn": {"how": "deleted_unseen", "last_seen_generated_at": null}"#;
+    assert_eq!(
+        law.build_marked(&[(held, gone)], "A", "gone='yes'"),
+        Ok(String::new())
+    );
 }
 
 #[test]
 fn a_withdrawn_edition_is_named_on_every_day_an_older_one_answers() {
     const GONE: &str =
-        r#""held": false, "withdrawn": {"how": "item_deleted", "last_seen_generated_at": null}"#;
+        r#""held": false, "withdrawn": {"how": "deleted_unseen", "last_seen_generated_at": null}"#;
     let year = |label| (label, "2024-01-01", Some("2024-12-31"));
     let half = |label| (label, "2024-07-01", Some("2024-12-31"));
     let held = r#""held": true,
@@ -1963,7 +2001,7 @@ fn a_withdrawn_edition_is_named_on_every_day_an_older_one_answers() {
             open_end: "",
             cases,
         };
-        let built = law.build_with(&[(held, GONE)]);
+        let built = law.build_marked(&[(held, GONE)], "B", "gone='yes'");
         let (Ok(says) | Err(says)) = &built;
         assert_eq!(
             built.is_ok(),
@@ -2091,9 +2129,21 @@ fn a_wrong_header_stops_before_anything_is_written_and_a_missing_ground_only_war
         (unknown, own(r#""attribution": "forbidden""#), warning),
         (unknown, evidence("[]"), warning),
         (unknown, evidence(r#""the terms""#), warning),
-        (unknown, ground(", {}"), warning),
-        (unknown, ground("").replace("Reuse is free.", " "), warning),
-        (unknown, ground("").replace("12-31", "12-32"), warning),
+        (
+            unknown,
+            ground(", {}"),
+            "number 2 has no usable 'statement'",
+        ),
+        (
+            unknown,
+            ground("").replace("Reuse is free.", " "),
+            "number 1 has no usable 'statement'",
+        ),
+        (
+            unknown,
+            ground("").replace("12-31", "12-32"),
+            "number 1 has no usable 'checked_on'",
+        ),
         (unknown, ground(""), "no warning"),
     ] {
         let root = law.write("");
@@ -2104,7 +2154,11 @@ fn a_wrong_header_stops_before_anything_is_written_and_a_missing_ground_only_war
             match command(&root, arguments, |_| {}) {
                 Ok(answer) => {
                     let warns = answer.lines().any(|line| line.starts_with(warning));
-                    assert!(["", warning, "no warning"].contains(&wrong), "{to}");
+                    let named = wrong.starts_with("number") && answer.contains(wrong);
+                    assert!(
+                        named || ["", warning, "no warning"].contains(&wrong),
+                        "{to}: {answer}"
+                    );
                     assert_eq!(warns, wrong != "no warning", "{to}: {answer}");
                 }
                 Err(Failure::Source(problem)) => {
@@ -2306,6 +2360,7 @@ fn listed(edition: &str, from: &str, until: Option<&str>) -> Listed {
         file: Some("other.xml".into()),
         address: None,
         sha512: None,
+        withdrawn: None,
     }
 }
 
@@ -4148,6 +4203,7 @@ fn sections(law: &'static str, first: &str, runs: bool) -> Result<String, String
                 file: Some("A.html".into()),
                 address: None,
                 sha512: None,
+                withdrawn: None,
             }]))
         });
         readers.edition = Box::new(move |_| {

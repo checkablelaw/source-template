@@ -83,6 +83,9 @@ pub fn list_json(answer: &Result<Vec<Listed>, Unreadable>) -> Value {
         if let Some(address) = &row.address {
             stated.set("address", address.as_str().into());
         }
+        if let Some(withdrawn) = row.withdrawn {
+            stated.set("withdrawn", Value::Bool(withdrawn));
+        }
         stated
     };
     match answer {
@@ -273,15 +276,10 @@ pub fn list(answer: &Value) -> Result<Result<Vec<Listed>, Unreadable>, String> {
         return Ok(Err(error));
     }
     let row = |value: &Value| {
+        let (rest, _) = apart(value, &["address", "withdrawn"])?;
         let names = ["work", "edition", "in_force", "file", "sha512"];
-        let ([work, edition, in_force, file, sha512], address) = match value.get("address") {
-            None => (members(value, names)?, &Value::Null),
-            Some(address) => {
-                let [a, b, c, d, e] = names;
-                let [a, b, c, d, e, _] = members(value, [a, b, c, d, e, "address"])?;
-                ([a, b, c, d, e], address)
-            }
-        };
+        let [work, edition, in_force, file, sha512] = members(&rest, names)?;
+        let more = |name| value.get(name).unwrap_or(&Value::Null);
         let known = ["from", "until"];
         let days = in_force.object()?;
         let whole = days
@@ -294,8 +292,12 @@ pub fn list(answer: &Value) -> Result<Result<Vec<Listed>, Unreadable>, String> {
             from: day("from").unwrap_or_default(),
             until: day("until"),
             file: optional(file)?,
-            address: optional(address)?,
+            address: optional(more("address"))?,
             sha512: optional(sha512)?,
+            withdrawn: match more("withdrawn") {
+                Value::Null => None,
+                stated => Some(stated.bool()?),
+            },
         })
     };
     let rows = members(answer, ["rows"]).and_then(|[rows]| rows.array());

@@ -26,6 +26,7 @@ PIECES += [b"&no;", b"<!-- a -->", b"<!-- -- -->", b"<?p q?>", b"<?xml?>", b"<![
 PIECES += [b"<para number='9'>x</para>", b"<para/>", b"<article number='8'/>", b"<annex/>", b"</act>", b"\xff", b"\0"]
 PIECES += [b" number='1'", b"<title>7</title>", b"<edition label='x' in-force='y'/>", "é".encode()]
 PIECES += [b" status='gone'", b" status='planned'", b" status='valid'", b" status=''", b" status='asleep'", b"status"]
+PIECES += [b" withdrawn='yes'", b" withdrawn='no'", b" withdrawn=''"]
 PIECES += [b" until=''", b" file=''", b" sha512='ab'", b"number", b"article", b"para", b"1", b"</para>", b"</article>"]
 
 
@@ -64,6 +65,10 @@ def main():
         kind = "list" if file.name == "manifest.xml" else "edition"
         data = file.read_bytes() if number < len(files) else damaged(file.read_bytes(), chance)
         wanted = python_reader.answer(kind, data)
+        for row in wanted.get("rows", []):
+            # The core leaves this out where Python says null. Both mean that the list doesn't say.
+            if row["withdrawn"] is None:
+                del row["withdrawn"]
         for name, program in (("reader.conf", CORE), ("own reader", OWN)):
             result = subprocess.run([program, "read", kind], input=data, cwd=ROOT, **PIPES)
             found = json.loads(result.stdout.decode("utf-8")) if result.returncode == 0 else result.stderr

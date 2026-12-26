@@ -120,10 +120,11 @@ fn names<'a>(key: &str, value: &'a str) -> Vec<&'a str> {
         "article.looks_like" if value.contains(", ") || value.contains(" ,") => vec![","],
         "article.looks_like" => Vec::new(),
         // What a publisher writes in its marks can be anything.
-        _ if key.contains("status.") => Vec::new(),
+        _ if key.contains("status.") || key.starts_with("list.withdrawn.") => Vec::new(),
         "other" | "list.other" => value.split(',').flat_map(str::split_whitespace).collect(),
         "work" | "edition" | "path" | "list.work" | "list.edition" | "list.from" | "list.until"
-        | "list.file" | "list.address" | "list.sha512" | "status" | "second.status" => place(value),
+        | "list.file" | "list.address" | "list.sha512" | "list.withdrawn" | "status"
+        | "second.status" => place(value),
         _ if key.ends_with(".number") => value.split('|').map(str::trim).flat_map(place).collect(),
         _ => value.split_whitespace().collect(),
     }
