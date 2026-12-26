@@ -228,6 +228,8 @@ fn words_beside_the_paragraphs_of_an_article_leave_doubt() {
     ] {
         assert_eq!(said(more, no_law), None, "{more}");
     }
+    let around = "<art><body><p>Ebb.</p></body></art>";
+    assert_eq!(beside_one(around, "2", &[own], &[]), None);
     let number = "<num>2</num>";
     for (more, no_law) in [
         ("<alinea><num>2</num>Gone.</alinea>", &[number][..]),

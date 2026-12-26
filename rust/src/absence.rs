@@ -85,9 +85,37 @@ const LATIN: [&str; 10] = [
     "nonies",
     "decies",
 ];
-const ORDINALS: [&str; 19] = [
-    "e", "de", "ste", "er", "re", "\u{e8}re", "ere", "st", "nd", "nde", "rd", "th", "me", "eme",
-    "ieme", "o", "ro", "do", "te",
+const ORDINALS: [&str; 29] = [
+    "e",
+    "de",
+    "ste",
+    "er",
+    "re",
+    "\u{e8}re",
+    "ere",
+    "st",
+    "nd",
+    "nde",
+    "rd",
+    "th",
+    "me",
+    "eme",
+    "\u{e8}me",
+    "ieme",
+    "i\u{e8}me",
+    "o",
+    "ro",
+    "do",
+    "to",
+    "mo",
+    "vo",
+    "no",
+    "te",
+    // The signs º and ª, and a raised e and er.
+    "\u{ba}",
+    "\u{aa}",
+    "\u{1d49}",
+    "\u{1d49}\u{2b3}",
 ];
 
 /// The parts in the order of the file, refused when they contradict each other.

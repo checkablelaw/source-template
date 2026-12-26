@@ -268,7 +268,7 @@ A lookup first looks for the exact label, and then in the index's own list of ab
 
 1. Take the labels to compare with. For a paragraph of an article that the index lists, those are the paragraphs of that article. For any other question, those are the articles, and the question is the article.
 2. One of them has to have the same form as the question. The form is the label with `9` for each run of the digits 0 to 9 and the letters a to z right behind it, or `09` when the run starts with a zero. Every other character stays. So `8a` and `12` are both `9`, `(8)` is `(9)` and `8A` is `9A`.
-3. None of them may have the same pieces as the question. The pieces are the runs of digits and the runs of letters, in lower case and without leading zeros. Marks and spaces only separate them. Leave out a run of letters after a number when it's one of these ordinals: `e`, `de`, `ste`, `er`, `re`, `ère`, `ere`, `st`, `nd`, `nde`, `rd`, `th`, `me`, `eme`, `ieme`, `o`, `ro`, `do` or `te`. So `1er`, `1o` and `01` are all 1, and `L. 1-12` isn't `L. 11-2`.
+3. None of them may have the same pieces as the question. The pieces are the runs of digits and the runs of letters, in lower case and without leading zeros. Every letter or number of Unicode except 0 to 9 counts as a letter, so `²` and `º` do too. Marks and spaces only separate the runs. Leave out a run of letters when the last piece you kept is a number and the run is one of these ordinals: `e`, `de`, `ste`, `er`, `re`, `ère`, `ere`, `st`, `nd`, `nde`, `rd`, `th`, `me`, `eme`, `ème`, `ieme`, `ième`, `o`, `ro`, `do`, `to`, `mo`, `vo`, `no`, `te`, `º`, `ª`, `ᵉ` or `ᵉʳ`. So `1er`, `1º`, `1st er` and `01` are all 1, and `L. 1-12` isn't `L. 11-2`.
 4. When both hold, the answer is `absent_in_edition`. Otherwise it's `not_indexed`.
 
 The Engine has to follow the same rule, because the index can't enforce it. [`absence_questions.json`](src/tests/absence_questions.json) has labels, questions and answers to test it with.
@@ -277,6 +277,7 @@ The core misses these:
 
 - an article under a name that no article or paragraph has, when both readings call it `no_law` or your reader calls it a text
 - an article or paragraph written inside the element of another one, such as a heading `Article 2` in the middle of article 1, unless it stands beside paragraphs of article 1 and outside `no_law`
+- a paragraph of which only the number is left, such as `<num>2</num>` with `num` in `second.no_law`
 - an article whose heading covers more than its number, such as article 5 under `Articles 5 to 9`
 - a letter that a publisher uses for an ordinal and that isn't in the list above, such as `1d` for the first paragraph
 - two commands that run the same code
