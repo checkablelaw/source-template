@@ -464,7 +464,7 @@ The Engine isn't public, so you can't install the package yourself. `lookup` onl
 - `not read` can also mean a mistake in your reader. Check that you only see it for files you know your reader can't read.
 - `publisher_digest_mismatch` can also mean that `facts.json` gives the wrong path for an edition.
 - The core reads XML in UTF-8 only. A file in another encoding is `not read`.
-- The only condition that `rights` can state is [naming the publisher](#name-the-publisher). Quote any other one in `rights.evidence` and in `inputs/PROVENANCE.md`, and write `unknown` for the right it limits.
+- The only condition that `rights` can state is [naming the publisher](#name-the-publisher). Quote any other condition in `rights.evidence` and in `inputs/PROVENANCE.md`, and write `unknown` for the right it limits.
 
 [The core's page](rust/README.md#limits) lists the limits of `reader.conf`.
 
@@ -520,9 +520,9 @@ A licence such as CC BY lets others use the files if they name the publisher. St
 - the text is one line with a letter or digit in it, without tabs or other control characters and without spaces around it
 - `inputs/PROVENANCE.md` has the same text, letter by letter, without a line break in it. It may be part of a longer line
 
-`rights.evidence` has to be a list, and an `attribution` in it while `rights.attribution` isn't `required` is refused too. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare both with the licence.
+`rights.evidence` has to be a list, and an `attribution` in it while `rights.attribution` isn't `required` is refused too. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare the text with the licence, and look at the page the way a reader does.
 
-`required` gives nobody a right. Only `redistribute` says whether the files may be passed on, whatever `attribution` and `retain` say. `retain` says whether someone may keep them.
+`required` gives nobody a right to the files. Whether someone may pass them on depends only on `redistribute`, and whether someone may keep them only on `retain`.
 
 [`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example, others that are valid and the ones that are refused. `pass_on` says for each whether the files may be passed on.
 
