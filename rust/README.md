@@ -285,7 +285,7 @@ The core misses these:
 - a tag that your own second reading calls `no_law`, such as `<item text="Gone.">`. Only return the tags of headings that way, and those of the article or paragraph itself
 - an article whose heading covers more than its number, such as article 5 under `Articles 5 to 9`
 - an article or paragraph in an attribute on the tag of another article or paragraph, or on an element around the articles, such as `<article n="2" next="3. Gone.">`
-- an article or paragraph in a comment, or brought in by an instruction, before the first or after the last tag of the file, or inside a paragraph, an article without paragraphs, a text or a part with `no_law`
+- an article or paragraph in a comment, or brought in by an instruction, before the first or after the last tag of the file, or inside a paragraph, an article without paragraphs, a text or a whole element with `no_law`
 - a letter that a publisher uses for an ordinal and that isn't in the list above, such as `1d` for the first paragraph
 - two commands that run the same code
 
