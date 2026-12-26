@@ -118,7 +118,7 @@ When a command of your own has to read a file that isn't in `inputs`, such as a 
 
 ## Write a reader in Python, or another language
 
-Name a program in `[reader.programs]`. It replaces the description of that one reading, so remove `[reader.edition]`, `[reader.list]` or `[reader.second]`:
+A law has to be [XML](../README.md#xml-pdf-and-other-formats), whatever reads it. Name a program in `[reader.programs]`. It replaces the description of that one reading, so remove `[reader.edition]`, `[reader.list]` or `[reader.second]`:
 
 ```toml
 [reader]
@@ -164,6 +164,13 @@ Next to `units`, `texts` lists the texts outside the articles, such as a preambl
 ```
 
 The index then says `texts_complete`: `true` only when the second reading leaves no words outside the articles, these texts and the parts with `no_law`. Words in an attribute don't count, so state a text that has them there. That says nothing about the articles: [when an index is complete](#when-an-index-is-complete) has other rules.
+
+`check-inputs` compares `effective_from` with the first day in `in_force`. A change that reaches back counts from its `back_to`.
+
+- When every article and paragraph starts later, the edition is refused as `edition_begins_before_its_text`. Those that are `not_yet_in_force` don't count here.
+- When only some articles, paragraphs or `texts` start later, the line `text starts after its edition began` names them. That can be right, for instance for a paragraph added during the edition. A lookup still gives the text from the edition's first day. One that's `not_yet_in_force` is only named when no article or paragraph is in force yet.
+
+When the file states one first day for the whole law or edition, return that day for each article and paragraph. Return `"unknown"` when a day in the file may mean something else, such as the day of signature or the day a change reaches back to. A name of an edition that looks like a day isn't a first day.
 
 No second reading confirms these fields. `check-inputs` prints `only your reader states this` with the counts, so compare those with the file. A `found` case can give `effective_from` and `retroactive_amendments` too, and `build-package` then compares them. TOML has no null, so write `false` in a case where the answer has `null`: `effective_from = false`.
 

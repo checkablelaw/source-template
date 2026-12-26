@@ -263,17 +263,17 @@ fn a_case_can_state_the_days() {
             swap(root, "tests/cases.toml", status, &more);
             reread(readers, |reading| {
                 for unit in &mut reading.units {
-                    unit.more = members(DAYS);
+                    unit.more = members(&DAYS.replace("2024", "2017"));
                 }
             });
         })
     };
-    let built = said("2024-01-01").unwrap();
+    let built = said("2017-01-01").unwrap();
     let line =
         "only your reader states this\tTIDE A\t2 with a first day, 0 without one, 0 unknown;";
     assert!(built.contains(line), "{built}");
     let problem = said("2023-01-01").unwrap_err();
-    let wanted = "effective_from: '2024-01-01', not '2023-01-01'";
+    let wanted = "effective_from: '2017-01-01', not '2023-01-01'";
     assert!(problem.contains(wanted), "{problem}");
 }
 

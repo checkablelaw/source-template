@@ -2,7 +2,7 @@
 
 A starter for a new Checkable Law Source: a publisher's files, frozen byte for byte, with a reader that finds an article in the edition that was in force on a given day. It comes with an invented law from an invented country, Examplia, so you can run it before you have any data.
 
-One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `Source.toml`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how.
+One program, the core, checks the files, tries the reader and builds the package. You describe your publisher's format in `Source.toml`, or write a reader in Rust, Python or another language. [The core's page](rust/README.md) says how. The files of a law have to be XML, also with a reader of your own.
 
 This page is about laws. For papers, rulings and other documents, or for links between them, read [Documents and links](PROFILES.md).
 
@@ -26,18 +26,19 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ```
 
    ```text
-   ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own and publisher digest	not read
-   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
-   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own and publisher digest	names its edition	read twice, again by the core's own tag scan
-   no check of its own	only Source.toml says which language the files are in, when the list was made, when each edition was shown and what an edition without an end means. Compare those with the publisher
+   ok	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	own digest, and the one in the list	not read
+   ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own digest, and the one in the list	names its edition	read twice, again by the core's own tag scan
+   ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own digest, and the one in the list	names its edition	read twice, again by the core's own tag scan
+   no check of its own	only Source.toml says that the list is the publisher's and complete, when it was made, which language the files are in, when each edition was shown and what an edition without an end means. Compare all of this with the publisher
    edition not read	EX-LANTERN 2023-01-01	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	not_examplia_xml at byte 0	no article in this whole edition can be found or cited
    status	EX-LANTERN 2024-01-01	5 current; 0 not_yet_in_force; 0 repealed; 0 unknown
    status	EX-LANTERN 2025-01-01	7 current; 2 not_yet_in_force: 4, 4(1); 1 repealed: 2(2); 0 unknown
-   days rest on the publisher's word	EX-LANTERN 2025-01-01	in force after 2025-01-01: The register lists every edition and states the last day of each one that has ended. (inputs/PROVENANCE.md, checked on 2026-12-22)
+   first day not compared with the file	EX-LANTERN 2024-01-01, EX-LANTERN 2025-01-01	the reader returns no first day for every article and paragraph, so a mistake that the list and Source.toml share can pass
+   days rest on your statement	EX-LANTERN 2025-01-01	in force after 2025-01-01: The register lists every edition and states the last day of each one that has ended. (inputs/PROVENANCE.md, checked on 2026-12-22)
    absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words: bytes 171 to 203
    ```
 
-   The last six lines ask a person to look, and `build-package` prints them too. A program of your own can [check your files too](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `tests/cases.toml` expects another answer there or `outline.json` describes it. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what the publisher says. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+   The last seven lines ask a person to look, and `build-package` prints them too. A program of your own can [check your files too](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `tests/cases.toml` expects another answer there, `outline.json` describes it or the reader finds no article in any file. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what `Source.toml` states about it. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
 
 3. Look up article 2(1) on a day in 2024.
 
@@ -343,7 +344,7 @@ What you can do depends on that explanation:
   checked_on = "2026-12-22"
   ```
 
-  `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on the publisher's word`. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless the publisher showed the two on different days and `shown` says so. When the statement is refused, remove `[works.open_end]` and give each edition a Source of its own with one day, as above.
+  `coverage` can then run until the day in `generated_at`, because a list says nothing about the days after it was made. `check-inputs` prints the statement as `days rest on your statement`, because it can't see who said it. It refuses the statement as `open_end_contradicted` when the list has a later edition that had already begun, unless the publisher showed the two on different days and `shown` says so. When the statement is refused, remove `[works.open_end]` and give each edition a Source of its own with one day, as above.
 
 The core can't see that a list is incomplete, so freeze the publisher's whole list. A day in `coverage` on which no edition was in force is refused as `day_without_edition`.
 
@@ -375,7 +376,9 @@ The list can be made on one day for the publisher and on another in Amsterdam, w
 
 Your SHA-256 in `inputs/retrieval.toml` shows that a file hasn't changed since you retrieved it. `publisher_sha512` in `Source.toml` is the digest the publisher states in its own list, and shows that you hold the file the publisher describes. Neither shows that the text is correct law.
 
-`check-inputs` compares each edition in `Source.toml` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. The reader of that list must return what each row states and nothing you worked out yourself.
+`check-inputs` compares each edition in `Source.toml` with one row of the publisher's list: the law, the edition, the days it was in force, the file's name and the digest. The check doesn't compare `shown` and `registered_at`, so check those yourself: a wrong `shown` can pick the wrong edition. The reader of that list must return what each row states and nothing you worked out yourself. The core can't see who made the list, or whether it's complete. With a list you wrote yourself, a wrong day or digest passes when `Source.toml` has the same mistake, and a missing edition makes a lookup give the older text.
+
+The days in force aren't compared with the law's own file, unless a reader of your own returns [`effective_from`](rust/README.md#days-references-and-other-texts). `check-inputs` then refuses an edition as `edition_begins_before_its_text` when all of its text starts later. When only some of it does, a person has to look: the line `text starts after its edition began` names each one. The line `first day not compared with the file` names an edition as soon as one article or paragraph has no day. [The core's page](rust/README.md#days-references-and-other-texts) says which statuses count.
 
 If the publisher states no SHA-512, leave `publisher_sha512` out. Never fill in your own. `check-inputs` then reports `own digest only` with the file's SHA-256, and the package says that the publisher states none. Someone who changes the file can change its entry in `inputs/retrieval.toml` too, so compare that SHA-256 with one you noted somewhere else. Without a digest, only the name ties a file to its edition. `check-inputs` therefore refuses a file when its name fits more than one edition in the list or more than one file in `inputs/`. A list that also gives the folders can tell them apart. The Engine never says that an article is absent from an edition without a digest: it answers `not_indexed`, also where `lookup` here says `absent_in_edition`.
 
@@ -413,7 +416,7 @@ Except for `unknown`, `official_status_in` has the path of the recorded file tha
 
 A reader takes a file's bytes and returns every article and paragraph with its place in those bytes and its status. When it can't read the whole file, it says so, and half a file never passes for a whole one. If you write one, keep the publisher's text out of labels, paths, case titles and error messages: the checks print those, and a CI log can be public. The example reads one invented XML format. It keeps the 2023 edition as a PDF and answers `unsupported_format`.
 
-A law has to be XML: one outermost element, with only blanks, comments and XML instructions around it. HTML, plain text, JSON and tables aren't supported. The core checks each edition before your reader does. When a file fails, the edition gets `unsupported_format` with one of these reasons:
+A law has to be XML: one outermost element, with only blanks, comments and XML instructions around it. HTML, plain text, JSON and tables aren't supported. That holds for a reader of your own too, because the core checks each edition before your reader does. When a file fails, the edition gets `unsupported_format` with one of these reasons:
 
 | `reason` | The file |
 | --- | --- |

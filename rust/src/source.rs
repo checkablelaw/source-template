@@ -560,9 +560,19 @@ fn time(value: &Value, key: &str, place: &str) -> Result<Instant, String> {
 /// A name that becomes part of a path in the package.
 pub fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String> {
     let name = need_text(value, key, place)?;
-    match name.contains(['/', '\\', '\0', '\n', '\t']) || name.starts_with('.') {
-        true => Err(format!("{place}: '{key}' can't be part of a file name")),
-        false => Ok(name),
+    let refused = |what: &str| {
+        Err(format!(
+            "{place}: '{key}' can't {what}, because it becomes part of a path in the package. Use a short name \
+             of your own. When the publisher's list or file has the long one, only a reader in code can return yours"
+        ))
+    };
+    match name
+        .chars()
+        .find(|c| ['/', '\\', '\0', '\n', '\t'].contains(c))
+    {
+        Some(found) => refused(&format!("have '{}' in it", found.escape_debug())),
+        None if name.starts_with('.') => refused("start with '.'"),
+        None => Ok(name),
     }
 }
 
@@ -1239,6 +1249,30 @@ pub fn retrieval(files: &[Value]) -> Result<BTreeMap<String, Row>, String> {
     Ok(rows)
 }
 
+/// Says so of the path itself, because a file that isn't there has the same mistake.
+fn below_inputs(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next() == Some("inputs") && parts.all(|part| !["", ".", ".."].contains(&part))
+}
+
+fn outside_inputs(path: &str) -> Finding {
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|part| !["", "."].contains(part))
+        .collect();
+    let plain = parts.join("/");
+    let advice = match below_inputs(&plain) && !path.starts_with('/') {
+        true => format!("write the path as {}", one_line(&plain)),
+        false => "every file has to be below inputs/, without '..' in its path: move it there, and correct its path in \
+                  Source.toml and inputs/retrieval.toml"
+            .into(),
+    };
+    (
+        "file_outside_inputs",
+        format!("{}\t{advice}", one_line(path)),
+    )
+}
+
 /// Every file without a row, every row without a file and every file that changed, with the files
 /// that are there.
 pub fn frozen_problems(inputs: &Inputs) -> Result<Vec<Finding>, String> {
@@ -1250,16 +1284,9 @@ pub fn frozen_problems(inputs: &Inputs) -> Result<Vec<Finding>, String> {
         }
     }
     for path in recorded.keys().filter(|path| !present.contains(*path)) {
-        findings.push(match path.starts_with("inputs/") {
+        findings.push(match below_inputs(path) {
             true => ("missing_file", one_line(path)),
-            false => (
-                "file_outside_inputs",
-                format!(
-                    "{}\tevery recorded file has to be below inputs/: move it there, and correct its path in \
-                     Source.toml and inputs/retrieval.toml",
-                    one_line(path)
-                ),
-            ),
+            false => outside_inputs(path),
         });
     }
     for (path, row) in recorded.iter().filter(|(path, _)| present.contains(*path)) {
@@ -1461,7 +1488,10 @@ impl Source {
         used.extend(&lists);
         used.extend(self.works.iter().flat_map(|work| work.digests.as_deref()));
         for path in used.iter().filter(|path| !recorded.contains_key(**path)) {
-            findings.push(("not_in_retrieval_record", one_line(path)));
+            findings.push(match below_inputs(path) {
+                true => ("not_in_retrieval_record", one_line(path)),
+                false => outside_inputs(path),
+            });
         }
         let every = self.works.iter().flat_map(|work| &work.editions);
         for seen in every.flat_map(|edition| &edition.seen) {
@@ -2042,20 +2072,20 @@ impl Source {
     /// The status of every article and paragraph per edition, with the names of those that aren't
     /// current, or why the edition can't be read.
     pub fn statuses(&self) -> Result<Vec<String>, String> {
-        let mut lines = Vec::new();
+        let (mut lines, mut undated) = (Vec::new(), Vec::new());
         let own_check = match (&self.readers.own_check, &self.readers.inputs) {
             (_, None) => None,
             (Some(command), _) => Some(format!("'{}'", one_line(command))),
             (None, Some(_)) => Some("`readers.inputs` in main.rs".into()),
         };
         lines.push(match own_check {
-            None => "no check of its own\tonly Source.toml says which language the files are in, when the list was \
-                     made, when each edition was shown and what an edition without an end means. Compare those with \
-                     the publisher"
+            None => "no check of its own\tonly Source.toml says that the list is the publisher's and complete, when it \
+                     was made, which language the files are in, when each edition was shown and what an edition \
+                     without an end means. Compare all of this with the publisher"
                 .into(),
             Some(check) => format!(
                 "own check, not reviewed\t{check} accepted the files. Whoever wrote it has to be right, so compare \
-                 Source.toml with the publisher too"
+                 Source.toml and the list with the publisher too"
             ),
         });
         for (work, edition, file) in self.held() {
@@ -2072,6 +2102,25 @@ impl Source {
                     continue;
                 }
             };
+            if reading
+                .units
+                .iter()
+                .any(|unit| first_day(&unit.more).is_none())
+            {
+                undated.push(name.clone());
+            }
+            let later = begins_later(reading, &edition.in_force.from);
+            if !later.is_empty() {
+                let shown = later
+                    .iter()
+                    .map(|(own, day)| format!("{} on {day}", one_line(own)));
+                lines.push(format!(
+                    "text starts after its edition began\t{name}\t{}\ta lookup gives it from {} on, so compare both days \
+                     with the publisher",
+                    shown.collect::<Vec<_>>().join(", "),
+                    edition.in_force.from
+                ));
+            }
             let all = reading.units.len();
             let counts = Status::ALL.map(|status| {
                 let own = reading.units.iter().filter(|unit| unit.status == status);
@@ -2099,6 +2148,18 @@ impl Source {
                 });
             }
         }
+        if !undated.is_empty() {
+            lines.push(format!(
+                "first day not compared with the file\t{}\tthe reader returns no first day for every article \
+                 and paragraph, so a mistake that the list and Source.toml share can pass",
+                undated.join(", ")
+            ));
+        }
+        if let Some(why) = self.nothing_to_find()? {
+            lines.push(format!(
+                "no article can be found\t{why}\tbuild-package refuses this"
+            ));
+        }
         Ok(lines)
     }
 
@@ -2124,6 +2185,15 @@ impl Source {
             let name = |name: &Option<String>| one_line(name.as_deref().unwrap_or("not stated"));
             let detail = format!("{path}\t{} {}", name(&reading.work), name(&reading.edition));
             findings.push(("file_names_another_edition", detail));
+        }
+        if let Some(day) = first_text(reading).filter(|day| *day > edition.in_force.from.as_str()) {
+            let detail = format!(
+                "{path}\tthe reader says that no text starts before {day}, and Source.toml that the edition was in force \
+                 from {}. Compare both with the publisher. When that day means something else, let the reader return \
+                 \"unknown\"",
+                edition.in_force.from
+            );
+            findings.push(("edition_begins_before_its_text", detail));
         }
         // The BWB marks every article, so an open status there is a mistake of the reader.
         let register = self.facts.get("register").and_then(Value::text);
@@ -2567,7 +2637,32 @@ impl Source {
                 findings.push(("raised_number_without_case", detail));
             }
         }
+        // Every answer then says why there's no text, and the cases can all expect exactly that.
+        findings.extend(
+            self.nothing_to_find()?
+                .map(|why| ("no_article_can_be_found", why)),
+        );
         Ok(findings)
+    }
+
+    fn nothing_to_find(&self) -> Result<Option<String>, String> {
+        let mut why = String::new();
+        for (_, _, file) in self.held() {
+            let held = self.file(&file.path)?;
+            match self.reading(&held)? {
+                Ok(reading) if !reading.units.is_empty() => return Ok(None),
+                Err(error) if why.is_empty() => {
+                    why = one_line(&format!(
+                        ", such as {}, which isn't read: {error}",
+                        file.path
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(format!(
+            "no file gives an article, so no lookup gives a text{why}"
+        )))
     }
 
     /// The file and the reason behind an answer `unsupported_format`, or nothing for another answer.
@@ -2720,9 +2815,9 @@ impl Source {
         for (work, _, file) in self.held() {
             let held = self.file(&file.path)?;
             let vouched = match (&file.publisher_sha512, &work.digests) {
-                (Some(_), None) => "own and publisher digest".into(),
+                (Some(_), None) => "own digest, and the one in the list".into(),
                 (Some(_), Some(list)) => {
-                    format!("own and publisher digest, stated in {}", one_line(list))
+                    format!("own digest, and the one in {}", one_line(list))
                 }
                 // Whoever changes the file can change its row too, so only an earlier one tells.
                 (None, _) => format!("own digest only, SHA-256 {}", sha256(&held.data)),
@@ -2809,14 +2904,14 @@ impl Source {
         Ok(lines)
     }
 
-    /// Names the days that rest on what the publisher says about an edition without an end, and the
+    /// Names the days that rest on what the maker states about an edition without an end, and the
     /// earlier editions that may still have been in force.
     pub fn days(&self) -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
         for work in &self.works {
             for edition in work.editions.iter().filter(|e| work.passes_first_day(e)) {
                 lines.push(format!(
-                    "days rest on the publisher's word\t{}\tin force after {}: {}",
+                    "days rest on your statement\t{}\tin force after {}: {}",
                     one_line(&format!("{} {}", work.id, edition.label)),
                     edition.in_force.from,
                     one_line(work.open_end.as_deref().unwrap_or_default())
@@ -2884,6 +2979,51 @@ pub fn refuse(findings: Vec<Finding>) -> Result<(), String> {
     } else {
         Err(lines.join("\n"))
     }
+}
+
+/// The first day of this text, when the reader found one in the file.
+fn first_day(more: &[(String, Value)]) -> Option<&str> {
+    let own = |key| {
+        more.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    let day = own(DAYS[0])?.text().filter(|day| is_day(day))?;
+    let changes = own(DAYS[1]).and_then(Value::array).unwrap_or_default();
+    let back = changes
+        .iter()
+        .filter_map(|change| change.get("back_to")?.text());
+    back.chain([day]).min()
+}
+
+/// The first day of the earliest article or paragraph. `None` when one of them has no day, or when all are still to come.
+fn first_text(reading: &Reading) -> Option<&str> {
+    let units = reading
+        .units
+        .iter()
+        .filter(|unit| unit.status != Status::NotYetInForce);
+    let days: Option<Vec<&str>> = units.map(|unit| first_day(&unit.more)).collect();
+    days?.into_iter().min()
+}
+
+/// Every text that starts after this day, with its own. One that's still to come only counts when all of them are.
+fn begins_later<'a>(reading: &'a Reading, first: &str) -> Vec<(String, &'a str)> {
+    let units = reading
+        .units
+        .iter()
+        .map(|unit| (short_name(unit), unit.status, &unit.more));
+    let texts = reading
+        .texts
+        .iter()
+        .flatten()
+        .map(|text| (text.path.clone(), text.status, &text.more));
+    let planned = |status| status == Status::NotYetInForce;
+    let all = reading.units.iter().all(|unit| planned(unit.status));
+    units
+        .chain(texts)
+        .filter(|(_, status, _)| all || !planned(*status))
+        .filter_map(|(name, _, more)| Some((name, first_day(more).filter(|day| *day > first)?)))
+        .collect()
 }
 
 /// The download of a held file as the package states it, with the reading of its edition.

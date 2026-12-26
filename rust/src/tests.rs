@@ -21,6 +21,7 @@ mod cited_address;
 mod complete;
 mod edition_address;
 mod law_format;
+mod makers_word;
 mod manifest;
 mod more;
 mod own_check;
@@ -1193,12 +1194,15 @@ fn a_repealed_number_never_starts_a_line_of_its_own() {
         }
         .build()
     };
-    let forged = "2\nok\tinputs/B.xml\town and publisher digest";
+    let forged = "2\nok\tinputs/B.xml\town digest, and the one in the list";
     for (number, shown) in [
         ("2", "2"),
         ("8 bis", "8 bis"),
         ("\u{a7} 2\u{b0}", "\u{a7} 2\u{b0}"),
-        (forged, r"2\nok\tinputs/B.xml\town and publisher digest"),
+        (
+            forged,
+            r"2\nok\tinputs/B.xml\town digest, and the one in the list",
+        ),
         ("2\u{2028}ok\u{85}3", r"2\u{2028}ok\u{85}3"),
         (r"2\n3", r"2\\n3"),
     ] {
@@ -2174,8 +2178,7 @@ fn what_the_publisher_says_about_an_open_end_has_a_source_and_a_day() {
 
 const PLAIN: &str = "Plain";
 /// Every character that starts a line somewhere, with a status line behind it.
-const FORGED: &str =
-    "P\nok\tinputs/B.xml\town and publisher digest\rok\u{85}ok\u{b}ok\u{2028}ok\u{2029}ok\\n";
+const FORGED: &str = "P\nok\tinputs/B.xml\town digest, and the one in the list\rok\u{85}ok\u{b}ok\u{2028}ok\u{2029}ok\\n";
 /// The same for a value that can't hold a tab, a line feed or a backslash.
 const FORGED_NAME: &str = "P\rok inputs-B.xml\u{85}ok\u{b}ok\u{2028}ok\u{2029}ok";
 
@@ -2407,7 +2410,7 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             },
         ),
         (
-            "days rest on the publisher's word",
+            "days rest on your statement",
             &both,
             |root, value, readers| {
                 open(root, readers);
@@ -2667,7 +2670,7 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             readers.second = value.into()
         }),
         (
-            "days rest on the publisher's word",
+            "days rest on your statement",
             &both,
             |root, value, readers| {
                 open(root, readers);
@@ -2686,6 +2689,10 @@ fn no_value_from_a_file_or_reader_starts_a_line_of_its_own() {
             fs::write(root.join("inputs").join(name), "").unwrap();
         }),
         ("not_in_retrieval_record", &both, |root, value, _| {
+            let path = format!("inputs/{}", quoted(value));
+            swap(root, "Source.toml", "inputs/A.xml", &path);
+        }),
+        ("file_outside_inputs", &both, |root, value, _| {
             swap(root, "Source.toml", "inputs/A.xml", &quoted(value));
         }),
         ("edition not read", &both, |_, value, readers| {
@@ -4033,7 +4040,7 @@ fn a_digest_can_come_from_a_second_list_of_the_publisher() {
         match built {
             Ok(said) => {
                 assert_eq!(wanted, "", "{stated:?}: {said}");
-                let source = "own and publisher digest, stated in inputs/digests.xml";
+                let source = "own digest, and the one in inputs/digests.xml";
                 assert!(said.contains(source), "{said}");
                 assert!(!said.contains("in no edition"), "{said}");
             }
@@ -4917,7 +4924,11 @@ fn a_file_that_only_your_own_record_vouches_for_is_named_with_its_digest() {
         swap(root, "Source.toml", "file = {path", &stated);
         relist(readers, move |rows| rows[0].sha512 = Some(digest.clone()));
     });
-    assert!(backed.unwrap().contains("own and publisher digest"));
+    assert!(
+        backed
+            .unwrap()
+            .contains("own digest, and the one in the list")
+    );
 }
 
 #[test]
