@@ -725,6 +725,13 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
     let name = one_line(&label);
     let held = need(stated, "held", &place)?.bool();
     let held = held.ok_or(format!("{place}: 'held' of {name} isn't true or false"))?;
+    let status = stated.get("publication_status").and_then(Value::text);
+    if status.is_none_or(str::is_empty) {
+        return Err(format!(
+            "{place}: {name} lacks 'publication_status', what the publisher calls it, such as consolidation. \
+             Write unknown when it doesn't say"
+        ));
+    }
     let withdrawn = stated.get("withdrawn");
     let mut last_seen = None;
     if let Some(withdrawn) = withdrawn {

@@ -135,7 +135,7 @@ fn an_edition_in_the_list_of_another_law_gets_no_address() {
             fs::write(&record, rows).unwrap();
             let reef = format!(
                 r#"works = [{{work = "REEF", publisher_manifest = {{path = "inputs/reef.xml", generated_at = "2025-01-01T12:00:00+00:00"}},
-                coverage = {{from = "2018-07-01", until = "2018-07-01"}}, editions = [{{edition = "{label}",
+                coverage = {{from = "2018-07-01", until = "2018-07-01"}}, editions = [{{edition = "{label}", publication_status = "consolidation",
                 in_force = {{from = "2018-07-01", until = "2018-07-01"}}, held = false}}]}}, "#
             );
             swap(root, "Source.toml", r#"works = ["#, &reef);

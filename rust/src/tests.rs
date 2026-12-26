@@ -173,7 +173,7 @@ impl Tide {
 rights = {{retain = "unknown", redistribute = "unknown", attribution = "unknown"}}
 works = [{{
             work = "TIDE", publisher_manifest = {{path = "inputs/list.xml", generated_at = "2025-01-01T00:00:00+00:00"}},
-            coverage = {{from = "2024-01-01", until = "2024-12-31"}}, editions = [{{edition = "A",
+            coverage = {{from = "2024-01-01", until = "2024-12-31"}}, editions = [{{edition = "A", publication_status = "consolidation",
             in_force = {{from = "2024-01-01", until = "2024-12-31"}}, shown = {shown},
             registered_at = "2024-01-01T00:00:00+00:00", held = true,
             file = {{path = "inputs/A.xml"}}}}]}}]"#
@@ -994,7 +994,7 @@ impl Dated {
                 format!("<act id='TIDE' edition='{label}'><title>Tides</title><article number='1' status='valid'>{paragraph}</article>{more}</act>"),
             ));
             editions.push(format!(
-                r#"{{edition = "{label}", in_force = {{from = "{from}"{until}}}, shown = {shown},
+                r#"{{edition = "{label}", publication_status = "consolidation", in_force = {{from = "{from}"{until}}}, shown = {shown},
                 registered_at = "2011-01-01T00:00:00+00:00", held = true,
                 file = {{path = "inputs/{label}.xml"}}}}"#
             ));
@@ -1492,6 +1492,10 @@ fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
                 registered_at = "2011-01-01T00:00:00+00:00","#,
         "",
     );
+    let nameless = (
+        r#"edition = "B", publication_status = "consolidation","#,
+        r#"edition = "B","#,
+    );
     let not = "end_not_proven";
     for (name, law, swaps, code) in [
         ("shown", follows(SINCE), vec![known], "built"),
@@ -1554,6 +1558,13 @@ fn only_a_next_edition_the_publisher_showed_by_then_proves_an_end() {
             vec![(held, gone), silent],
             "Source.toml, TIDE: B is withdrawn, so it needs 'shown' and 'registered_at', because the Engine \
              refuses it without them",
+        ),
+        (
+            "without its publication status, which the Engine asks of every edition",
+            follows(SINCE),
+            vec![known, nameless],
+            "Source.toml, TIDE: B lacks 'publication_status', what the publisher calls it, such as consolidation. \
+             Write unknown when it doesn't say",
         ),
         ("a day's gap", next("2025-07-02", SINCE), vec![known], not),
     ] {
@@ -4166,7 +4177,7 @@ fn sections(law: &'static str, first: &str, runs: bool) -> Result<String, String
 rights = {retain = "unknown", redistribute = "unknown", attribution = "unknown"}
 works = [{work = "TEA",
                 publisher_manifest = {path = "inputs/list.xml", generated_at = "2025-01-01T12:00:00+01:00"},
-                coverage = {from = "2024-01-01", until = "2024-12-31"}, editions = [{edition = "A",
+                coverage = {from = "2024-01-01", until = "2024-12-31"}, editions = [{edition = "A", publication_status = "consolidation",
                 in_force = {from = "2024-01-01", until = "2024-12-31"}, shown = {from = "2024-01-01"},
                 registered_at = "2024-01-01T00:00:00+00:00", held = true,
                 file = {path = "inputs/A.html"}}]}]
