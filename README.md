@@ -516,13 +516,15 @@ A licence such as CC BY lets others use the files if they name the publisher. St
 
 `statement` quotes the publisher's condition, and `attribution` is the text to repeat. The core refuses the Source unless:
 
-- exactly one item in `rights.evidence` has an `attribution`, and that item has a `statement`, a `source` and a `checked_on` too
-- the text is one line, without spaces around it
-- `inputs/PROVENANCE.md` has the same text, letter by letter, on one line
+- exactly one item in `rights.evidence` has an `attribution`. That item also has a `statement` and a `source` that aren't only spaces, and a real day in `checked_on`
+- the text is one line with a letter or digit in it, without tabs or other control characters and without spaces around it
+- `inputs/PROVENANCE.md` has the same text, letter by letter, without a line break in it. It may be part of a longer line
 
-An `attribution` in the evidence while `rights.attribution` isn't `required` is refused too. `required` gives nobody a right: whether the files may be kept and passed on still depends on `retain` and `redistribute`. The core doesn't know whether the text says everything the licence asks for, so compare it with the licence.
+`rights.evidence` has to be a list, and an `attribution` in it while `rights.attribution` isn't `required` is refused too. With two publishers, put both names in the one text. The core doesn't know whether the text says everything the licence asks for, or whether a reader of `PROVENANCE.md` sees it. Compare both with the licence.
 
-[`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example and the ones that are refused.
+`required` gives nobody a right. Only `redistribute` says whether the files may be passed on, whatever `attribution` and `retain` say. `retain` says whether someone may keep them.
+
+[`attribution_cases.json`](rust/src/tests/attribution_cases.json) has this example, others that are valid and the ones that are refused. `pass_on` says for each whether the files may be passed on.
 
 ### Show which words are the law
 

@@ -2130,7 +2130,11 @@ fn a_wrong_header_stops_before_anything_is_written_and_a_missing_ground_only_war
         (unknown, own(r#""naming": "unknown""#), "rights.attribution"),
         (unknown, own(r#""attribution": "forbidden""#), warning),
         (unknown, evidence("[]"), warning),
-        (unknown, evidence(r#""the terms""#), warning),
+        (
+            unknown,
+            evidence(r#""the terms""#),
+            "rights.evidence is a list",
+        ),
         (
             unknown,
             ground(", {}"),

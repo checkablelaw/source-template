@@ -619,19 +619,24 @@ fn check_rights(facts: &Value) -> Result<(), String> {
             ));
         }
     }
+    if stated("evidence").is_some_and(|evidence| evidence.array().is_none()) {
+        return Err("facts.json: rights.evidence is a list of items".into());
+    }
     let named: Vec<&Value> = attributions(facts).collect();
     match named[..] {
         [] if !required => Ok(()),
         [item] if required && evidence_gap(item).is_none() => {
             let text = item.get("attribution").and_then(Value::text);
             let usable = |text: &str| {
-                !text.is_empty() && text.trim() == text && !text.contains(breaks_line)
+                text.contains(char::is_alphanumeric)
+                    && text.trim() == text
+                    && !text.contains(breaks_line)
             };
             match text.is_some_and(usable) {
                 true => Ok(()),
                 false => Err(
-                    "facts.json: rights.evidence has an 'attribution' that isn't one line of text without \
-                     spaces around it"
+                    "facts.json: rights.evidence has an 'attribution' that isn't one line with a letter or \
+                     digit in it, without tabs or other control characters and without spaces around it"
                         .into(),
                 ),
             }
