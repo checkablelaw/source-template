@@ -258,11 +258,11 @@ In a large law, `absence not proven` can name thousands of places in one line.
 - A wrong name in `second.no_law` that does occur in a file isn't refused. With `title annex`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
 - In the BWB register, `status` can't be `unknown`, because the BWB marks each article. [When a BWB text has no status](../README.md#when-a-bwb-text-has-no-status) says what to do then.
-- The core indexes articles and paragraphs. It doesn't index the texts outside them, references or headings, and it never calls an index complete.
+- `reader.conf` only describes articles and paragraphs. The index has the texts outside them, references and headings when your own reader states them, and it never calls itself complete.
 - An edition is one file. A publisher that spreads an edition over more files leaves the others in no edition, and each absence then needs a mention of them.
 - Two editions in force and shown on the same days are refused. [Editions without an end date](../README.md#editions-without-an-end-date) says what to do with a publisher such as CELLAR.
 - In a large law, stating an absence can take hundreds of mentions, because each piece of text in an article without paragraphs is a place to read. The answer then stays `not_indexed`.
-- A reader's program runs with your rights. Only run one you trust.
+- A reader's program runs with your rights. Only run one you trust. To shut it in, set `CHECKABLE_RUN_WITH` to the path of a program of yours: the core then starts that one, with the whole command as its arguments.
 
 ## Test the core
 

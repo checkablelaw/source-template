@@ -1,15 +1,19 @@
 //! Asks a reader that is a program of its own, in any language.
 
 use crate::json::Value;
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Runs `<command> <kind>` with the file on standard input, and reads the JSON it prints.
 pub fn ask(command: &[String], kind: &str, data: &[u8]) -> Result<Value, String> {
     let name = format!("'{} {kind}'", command.join(" "));
+    let around = std::env::var_os("CHECKABLE_RUN_WITH");
+    let mut words = command.iter().map(OsString::from);
+    let first = around.or_else(|| words.next()).unwrap_or_default();
     // The program's own error text can quote the law, so it's left out and the author runs it again.
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
+    let mut child = Command::new(first)
+        .args(words)
         .arg(kind)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
