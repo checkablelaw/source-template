@@ -165,7 +165,7 @@ Next to `units`, `texts` lists the texts outside the articles, such as a preambl
 
 The index then says `texts_complete`: `true` only when the second reading leaves no words outside the articles, these texts and the parts with `no_law`. Words in an attribute don't count, so state a text that has them there. That says nothing about the articles: [when an index is complete](#when-an-index-is-complete) has other rules.
 
-`check-inputs` compares `effective_from` with the first day in `in_force`. A change that reaches back counts from its `back_to`.
+`check-inputs` compares `effective_from` with the first day in `in_force`. A change that reaches back counts from its `back_to`. When `retroactive_amendments` is `"unknown"`, or a `back_to` is `null`, the text counts as one without a day.
 
 - When every article and paragraph starts later, the edition is refused as `edition_begins_before_its_text`. Those that are `not_yet_in_force` don't count here.
 - When only some articles, paragraphs or `texts` start later, the line `text starts after its edition began` names them. That can be right, for instance for a paragraph added during the edition. A lookup still gives the text from the edition's first day. One that's `not_yet_in_force` is only named when no article or paragraph is in force yet.

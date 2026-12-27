@@ -1271,8 +1271,8 @@ pub fn retrieval(files: &[Value]) -> Result<BTreeMap<String, Row>, String> {
 
 /// Says so of the path itself, because a file that isn't there has the same mistake.
 fn below_inputs(path: &str) -> bool {
-    let mut parts = path.split('/');
-    parts.next() == Some("inputs") && parts.all(|part| !["", ".", ".."].contains(&part))
+    let inside = path.strip_prefix("inputs/");
+    inside.is_some_and(|rest| rest.split('/').all(|part| !["", ".", ".."].contains(&part)))
 }
 
 fn outside_inputs(path: &str) -> Finding {
@@ -2175,10 +2175,17 @@ impl Source {
                 undated.join(", ")
             ));
         }
-        if let Some(why) = self.nothing_to_find()? {
+        if let Some(why) = self.nothing_to_find(None)? {
             lines.push(format!(
                 "no article can be found\t{why}\tbuild-package refuses this"
             ));
+            return Ok(lines);
+        }
+        for work in &self.works {
+            if let Some(why) = self.nothing_to_find(Some(&work.id))? {
+                let id = one_line(&work.id);
+                lines.push(format!("no article can be found\t{id}\t{why}"));
+            }
         }
         Ok(lines)
     }
@@ -2659,15 +2666,17 @@ impl Source {
         }
         // Every answer then says why there's no text, and the cases can all expect exactly that.
         findings.extend(
-            self.nothing_to_find()?
+            self.nothing_to_find(None)?
                 .map(|why| ("no_article_can_be_found", why)),
         );
         Ok(findings)
     }
 
-    fn nothing_to_find(&self) -> Result<Option<String>, String> {
+    /// Why no lookup gives a text, in this law or in the whole package.
+    fn nothing_to_find(&self, law: Option<&str>) -> Result<Option<String>, String> {
         let mut why = String::new();
-        for (_, _, file) in self.held() {
+        let held = self.held();
+        for (_, _, file) in held.filter(|(work, ..)| law.is_none_or(|law| law == work.id)) {
             let held = self.file(&file.path)?;
             match self.reading(&held)? {
                 Ok(reading) if !reading.units.is_empty() => return Ok(None),
@@ -3001,7 +3010,8 @@ pub fn refuse(findings: Vec<Finding>) -> Result<(), String> {
     }
 }
 
-/// The first day of this text, when the reader found one in the file.
+/// The first day of this text, when the reader found one in the file. `None` too when a change reaches back and nobody
+/// knows how far.
 fn first_day(more: &[(String, Value)]) -> Option<&str> {
     let own = |key| {
         more.iter()
@@ -3009,11 +3019,9 @@ fn first_day(more: &[(String, Value)]) -> Option<&str> {
             .map(|(_, value)| value)
     };
     let day = own(DAYS[0])?.text().filter(|day| is_day(day))?;
-    let changes = own(DAYS[1]).and_then(Value::array).unwrap_or_default();
-    let back = changes
-        .iter()
-        .filter_map(|change| change.get("back_to")?.text());
-    back.chain([day]).min()
+    let changes = own(DAYS[1])?.array()?.iter();
+    let back: Option<Vec<&str>> = changes.map(|own| own.get("back_to")?.text()).collect();
+    back?.into_iter().chain([day]).min()
 }
 
 /// The first day of the earliest article or paragraph. `None` when one of them has no day, or when all are still to come.

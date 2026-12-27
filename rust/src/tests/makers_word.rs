@@ -246,16 +246,19 @@ fn a_later_text_beside_others_is_named() {
 
 #[test]
 fn a_change_that_reaches_back_starts_where_it_reaches() {
-    let back = |to: &str| {
-        let change = format!(
-            r#"[{{"back_to": "{to}", "dates": [], "notices": [], "editorial": [], "paragraphs": [], "start": 60, "end": 70}}]"#
-        );
+    let reaches = |stated: String| {
         dated(&law(""), [(NEXT, Status::Current); 2], move |reading| {
             for unit in &mut reading.units {
-                unit.more = days(NEXT, &change);
+                unit.more = days(NEXT, &stated);
             }
         })
     };
+    let change = |to: &str| {
+        format!(
+            r#"{{"back_to": {to}, "dates": [], "notices": [], "editorial": [], "paragraphs": [], "start": 60, "end": 70}}"#
+        )
+    };
+    let back = |to: &str| reaches(format!("[{}]", change(&format!("\"{to}\""))));
     let said = back(DAY).unwrap();
     assert!(!said.contains(LATER), "{said}");
     assert!(
@@ -263,6 +266,18 @@ fn a_change_that_reaches_back_starts_where_it_reaches() {
             .unwrap_err()
             .starts_with("edition_begins_before_its_text")
     );
+    let (near, far) = (change("\"2018-07-02\""), change(&format!("\"{DAY}\"")));
+    for both in [format!("[{near}, {far}]"), format!("[{far}, {near}]")] {
+        assert!(!reaches(both).unwrap().contains(UNDATED));
+    }
+    // How far these reach isn't known, so nobody can say that the text starts later.
+    for unknown in [
+        "\"unknown\"".into(),
+        format!("[{near}, {}]", change("null")),
+    ] {
+        let said = reaches(unknown).unwrap();
+        assert!(said.contains(UNDATED) && !said.contains(LATER), "{said}");
+    }
 }
 
 #[test]
@@ -338,7 +353,9 @@ fn a_package_needs_an_article_that_can_be_found() {
     line(&looked, "no article can be found\t");
 
     let one = |root: &Path| replace(root, "inputs/B.xml", markdown);
-    line(&build(&two(), &one).unwrap(), "edition not read\tTIDE B\t");
+    let beside = build(&two(), &one).unwrap();
+    line(&beside, "edition not read\tTIDE B\t");
+    assert!(!beside.contains("no article can be found"), "{beside}");
 
     let gone = |root: &Path| {
         let law = fs::read_to_string(root.join("inputs/A.xml")).unwrap();
@@ -349,6 +366,48 @@ fn a_package_needs_an_article_that_can_be_found() {
         &build(&law(""), &gone).unwrap(),
         "status\tTIDE A\t0 current; 0 not_yet_in_force; all 2 repealed;",
     );
+}
+
+/// The other law still builds, so only a line can say it.
+#[test]
+fn a_law_without_an_article_beside_another_is_named() {
+    for held in [true, false] {
+        let second = |root: &Path| {
+            let list = format!(
+                "<editions work='SCAN'><edition label='S' from='{DAY}' file='S.xml'/></editions>"
+            );
+            let mut files = vec![("inputs/scan.xml", list)];
+            let file = match held {
+                true => {
+                    files.push(("inputs/S.xml", "# A scan".into()));
+                    "held = true, file = {path = \"inputs/S.xml\"}"
+                }
+                false => "held = false",
+            };
+            let mut record = fs::read_to_string(root.join("inputs/retrieval.toml")).unwrap();
+            for (path, text) in files {
+                record += &row(path, text.as_bytes(), "");
+                fs::write(root.join(path), text).unwrap();
+            }
+            fs::write(root.join("inputs/retrieval.toml"), record).unwrap();
+            let work = format!(
+                r#"works = [{{work = "SCAN", coverage = {{from = "{DAY}", until = "{DAY}"}},
+                publisher_manifest = {{path = "inputs/scan.xml", generated_at = "2025-01-01T12:00:00+01:00"}},
+                editions = [{{edition = "S", publication_status = "consolidation", in_force = {{from = "{DAY}"}},
+                shown = {SINCE}, registered_at = "2011-01-01T00:00:00+00:00", {file}}}]}}, {{"#
+            );
+            swap(root, "Source.toml", "works = [{", &work);
+        };
+        let built = said(&law(""), "build-package", second, |_| {}).unwrap();
+        let own = line(&built, "no article can be found\t");
+        assert!(own.contains("\tSCAN\t"), "{own}");
+        assert_eq!(
+            own.contains("inputs/S.xml, which isn't read"),
+            held,
+            "{own}"
+        );
+        assert!(!own.contains("build-package refuses this"), "{own}");
+    }
 }
 
 /// Your own reader isn't even asked about a law that isn't XML.
@@ -388,6 +447,10 @@ fn a_path_outside_inputs_is_refused_for_the_path_itself() {
         ("inputs/../law.xml", true),
         ("./inputs/A.xml", true),
         ("inputs//A.xml", true),
+        ("inputs/./A.xml", true),
+        ("/inputs/A.xml", true),
+        ("inputs/", true),
+        ("inputs", true),
     ] {
         for recorded in [true, false] {
             let change = |root: &Path| {
@@ -407,7 +470,7 @@ fn a_path_outside_inputs_is_refused_for_the_path_itself() {
                 "{path} {there} {recorded}: {problem}"
             );
             assert!(!problem.contains("missing_file"), "{problem}");
-            let there = path.ends_with("A.xml");
+            let there = path.ends_with("A.xml") && !path.starts_with('/');
             assert_eq!(
                 problem.contains("write the path as inputs/A.xml"),
                 there,
