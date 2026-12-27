@@ -22,7 +22,7 @@ cargo build --release --locked --manifest-path rust/Cargo.toml
 
 The core uses the crate `toml` and what that needs: `toml_datetime`, `toml_parser`, `serde_spanned` and `winnow`. The first build downloads them. After that, you can add `--offline`.
 
-The program is then `rust/target/release/checkable-source`. It's one file: copy it to a machine with the same operating system and processor, and it runs there without Rust. There is no download yet. A program built on Linux needs the same or a newer C library than yours. For one that needs none, run `rustup target add x86_64-unknown-linux-musl` and add `--target x86_64-unknown-linux-musl` to the build.
+The program is then `rust/target/release/checkable-source`. It's one file: copy it to a machine with the same operating system and processor, and it runs there without Rust. A program built on Linux needs the same or a newer C library than yours. For one that needs none, run `rustup target add x86_64-unknown-linux-musl` and add `--target x86_64-unknown-linux-musl` to the build.
 
 You need Python only for a reader written in Python: 3.9 or later. With a program that's already built, such a reader needs no Rust and no C linker.
 
