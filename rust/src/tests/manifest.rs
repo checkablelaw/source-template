@@ -247,19 +247,40 @@ fn a_file_full_of_mistakes_gives_the_first_hundred() {
     }
 }
 
+/// Reads `file(size / 4)` and `file(size)`. Comparing every item with all before it takes 16 times as long for the
+/// larger one. A limit in seconds would fail on a busy machine instead.
+fn grows_with_its_size(
+    name: &str,
+    size: usize,
+    file: &dyn Fn(usize) -> String,
+    read: &dyn Fn(&str),
+) {
+    let files = [file(size / 4), file(size)];
+    let mut fastest = [std::time::Duration::MAX; 2];
+    for _ in 0..2 {
+        for (text, fastest) in files.iter().zip(&mut fastest) {
+            let start = std::time::Instant::now();
+            read(text);
+            *fastest = start.elapsed().min(*fastest);
+        }
+    }
+    let [small, large] = fastest;
+    assert!(large < small * 8, "{name}: {small:?}, then {large:?}");
+}
+
 /// A file without any mistake has to be quick too.
 #[test]
 fn many_words_for_a_status_take_no_time() {
-    let words = |more: &str| {
-        let words: String = (0..200_000).map(|own| format!("\"w{own}\",")).collect();
+    let words = |count: usize, more: &str| {
+        let words: String = (0..count).map(|own| format!("\"w{own}\",")).collect();
         let current = format!("current = [{words}{more}]");
         CONF.replacen("current = [\"valid\"]", &current, 1)
     };
-    let start = std::time::Instant::now();
-    assert!(settings(&words("")).is_ok());
-    let twice = settings(&words("\"w7\"")).err().unwrap();
+    let twice = settings(&words(8, "\"w7\"")).err().unwrap();
     assert!(twice.contains("gives one of its words twice"), "{twice}");
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    grows_with_its_size("words", 200_000, &|count| words(count, ""), &|text| {
+        assert!(settings(text).is_ok());
+    });
 }
 
 /// None of these has a mistake, and each compared every item with all before it.
@@ -287,39 +308,31 @@ fn a_long_list_takes_no_time() {
         format!("{header}language = \"en\"\n{rights}{reader}{works}")
     };
     let snapshot = "snapshots = [[\"a\"]]";
-    let documents: String = (0..40_000)
-        .map(|own| format!("[[documents]]\nid = \"{own}\"\nkind = \"k\"\nversions = [{{ language = \"en\", {snapshot} }}]\n"))
-        .collect();
-    let letter = |own: usize| char::from(b'a' + (own % 26) as u8);
-    let versions: String = (0..60_000)
-        .map(|own| {
-            let code: String = [1, 26, 676, 17_576]
-                .map(|size| letter(own / size))
-                .iter()
-                .collect();
-            format!("{{ language = \"en-{code}\", {snapshot} }},")
-        })
-        .collect();
     let papers = format!("{header}profile = \"document\"\n{rights}");
-    let id = "i".repeat(1_000_000);
-    let long = format!("[[documents]]\nid = \"{id}\"\nkind = \"k\"\nversions = [{versions}]\n");
-    let start = std::time::Instant::now();
-    for (name, text) in [
-        ("editions", law(35_000, 1)),
-        ("laws", law(1, 12_000)),
-        ("documents", format!("{papers}{documents}")),
-        (
-            "versions of a document with a long id",
-            format!("{papers}{long}"),
-        ),
-    ] {
-        assert!(
-            preview_of(text.as_bytes()).is_ok(),
-            "{name}, {} bytes",
-            text.len()
-        );
-    }
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    let document = |own| {
+        format!(
+            "[[documents]]\nid = \"{own}\"\nkind = \"k\"\nversions = [{{ language = \"en\", {snapshot} }}]\n"
+        )
+    };
+    let documents = |count| papers.clone() + &(0..count).map(document).collect::<String>();
+    let letter = |own: usize| char::from(b'a' + (own % 26) as u8);
+    let version = |own: usize| {
+        let code: String = [1, 26, 676, 17_576]
+            .map(|size| letter(own / size))
+            .iter()
+            .collect();
+        format!("{{ language = \"en-{code}\", {snapshot} }},")
+    };
+    let versions = |count: usize| {
+        let id = "i".repeat(count * 16);
+        let versions: String = (0..count).map(version).collect();
+        format!("{papers}[[documents]]\nid = \"{id}\"\nkind = \"k\"\nversions = [{versions}]\n")
+    };
+    let read = |text: &str| assert!(preview_of(text.as_bytes()).is_ok(), "{} bytes", text.len());
+    grows_with_its_size("editions", 35_000, &|count| law(count, 1), &read);
+    grows_with_its_size("laws", 12_000, &|count| law(1, count), &read);
+    grows_with_its_size("documents", 40_000, &documents, &read);
+    grows_with_its_size("versions of a long id", 60_000, &versions, &read);
 }
 
 /// A disk takes no file with a name of more than 255 bytes, and the package adds to it.
