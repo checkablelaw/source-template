@@ -335,6 +335,51 @@ fn a_long_list_takes_no_time() {
     grows_with_its_size("versions of a long id", 60_000, &versions, &read);
 }
 
+#[test]
+fn a_document_is_there_once_unless_its_editions_differ() {
+    let documents = |all: &[(&str, &str)]| {
+        let one = |(kind, edition): &(&str, &str)| {
+            format!(
+                "[[documents]]\nid = \"a\"\nkind = \"{kind}\"\n{edition}\n\
+                 versions = [{{ language = \"en\", snapshots = [[\"a\"]] }}]\n"
+            )
+        };
+        let documents: String = all.iter().map(one).collect();
+        preview_of(
+            format!(
+                "[package]\nname = \"tide\"\nversion = \"0.1.0\"\njurisdiction = \"xx\"\nregister = \"R\"\n\
+                 profile = \"document\"\n[rights]\nretain = \"unknown\"\nredistribute = \"unknown\"\n\
+                 attribution = \"unknown\"\n{documents}"
+            )
+            .as_bytes(),
+        )
+    };
+    let (none, first, second) = ("", "edition = \"1\"", "edition = \"2\"");
+    for (all, fits) in [
+        (vec![("k", first), ("k", second)], true),
+        (vec![("k", none), ("other", none)], true),
+        (vec![("k", first), ("other", first)], true),
+        (vec![("k", none), ("k", none)], false),
+        (vec![("k", first), ("k", second), ("k", first)], false),
+        (vec![("k", none), ("k", first)], false),
+        (vec![("k", first), ("k", none)], false),
+    ] {
+        let said = documents(&all);
+        assert_eq!(said.is_ok(), fits, "{all:?}");
+        if let Err(problem) = said {
+            assert!(problem.line().contains("\"wrong_contents\""), "{all:?}");
+        }
+    }
+}
+
+#[test]
+fn a_language_code_has_at_most_35_characters() {
+    for (length, fits) in [(35, true), (36, false)] {
+        let code = format!("en-{}", "a".repeat(length - 3));
+        assert_eq!(crate::records::is_language(&code), fits, "{code}");
+    }
+}
+
 /// A disk takes no file with a name of more than 255 bytes, and the package adds to it.
 #[test]
 fn a_name_in_a_path_has_at_most_200_bytes() {
