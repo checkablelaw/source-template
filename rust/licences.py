@@ -16,7 +16,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "THIRD-PARTY-LICENSES.txt"
 NOTICES = HERE / "notices"
-HOLDER = re.compile(r"copyright\b|\N{COPYRIGHT SIGN}|\(c\) *[0-9]{4}", re.I)
+HOLDER = re.compile(r"copyright(text)?\b|\N{COPYRIGHT SIGN}|\(c\) *[0-9]{4}", re.I)
+SOURCES = (".rs", ".c", ".h", ".s", ".S", ".asm")
 TAKEN = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS", "PATENTS", "UNLICENSE")
 RUST = "1.88.0"
 COMMIT = "6b00bc3880198600130e1cf62b8f8a93494488cc"
@@ -58,16 +59,16 @@ def header(file):
 
 def unseen(folder):
     """A licence file or a copyright line of a crate that this script wouldn't take along."""
-    named = re.compile(r"^(UN)?LICEN[CS]E|^(COPYING|COPYRIGHT|AUTHORS|PATENTS)|NOTICE", re.I)
+    named = re.compile(r"^(UN)?LICEN[CS]E|^(COPYING|COPYRIGHT|AUTHORS|PATENTS)|NOTICE|THIRD.?PARTY|^LEGAL$", re.I)
     for file in sorted(folder.rglob("*")):
         inside = file.relative_to(folder)
         if file.is_dir() or inside.parts[0] in ("tests", "benches", "examples"):
             continue
         if file.suffix != ".rs" and any(map(named.search, inside.parts)) and not (len(inside.parts) == 1 and file.name.upper().startswith(TAKEN)):
             yield inside
-        elif file.suffix == ".rs":
+        elif file.suffix in SOURCES:
             rest = file.read_text(encoding="utf-8")
-            if inside.parts[0] == "src":
+            if inside.parts[0] == "src" and file.suffix == ".rs":
                 rest = rest.replace(header(file) or "", "", 1)
             if HOLDER.search(rest):
                 yield inside
