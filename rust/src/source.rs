@@ -2086,6 +2086,17 @@ impl Source {
         ]
     }
 
+    /// The editions that a command tried to read before it stopped, and why each can't be read. This reads nothing
+    /// itself, because the command can have stopped on a file that differs from its digest.
+    pub fn unread(&self) -> Vec<String> {
+        let files = self.files.borrow();
+        let line = |(work, edition, file): (_, _, &File)| {
+            let reading = files.get(&file.path)?.reading.get()?.as_ref().ok()?;
+            Some(not_read(work, edition, file, reading.as_ref().err()?))
+        };
+        self.held().filter_map(line).collect()
+    }
+
     /// The status of every article and paragraph per edition, with the names of those that aren't
     /// current, or why the edition can't be read.
     pub fn statuses(&self) -> Result<Vec<String>, String> {
@@ -2111,11 +2122,7 @@ impl Source {
             let reading = match self.reading(&held)? {
                 Ok(reading) => reading,
                 Err(error) => {
-                    lines.push(format!(
-                        "edition not read\t{name}\t{}\t{}\tno article in this whole edition can be found or cited",
-                        one_line(&file.path),
-                        one_line(&error.to_string())
-                    ));
+                    lines.push(not_read(work, edition, file, error));
                     continue;
                 }
             };
@@ -2999,6 +3006,15 @@ fn held_in(works: &[Work]) -> impl Iterator<Item = (&Work, &Edition, &File)> {
         let editions = work.editions.iter();
         editions.filter_map(move |edition| Some((work, edition, edition.file.as_ref()?)))
     })
+}
+
+fn not_read(work: &Work, edition: &Edition, file: &File, error: &Unreadable) -> String {
+    format!(
+        "edition not read\t{}\t{}\t{}\tunsupported_format\tno article in this whole edition can be found or cited",
+        one_line(&format!("{} {}", work.id, edition.label)),
+        one_line(&file.path),
+        one_line(&error.to_string())
+    )
 }
 
 pub fn refuse(findings: Vec<Finding>) -> Result<(), String> {

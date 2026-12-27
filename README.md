@@ -30,7 +30,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    ok	inputs/EX-LANTERN/EX-LANTERN_2024-01-01.xml	own digest, and the one in the list	names its edition	read twice, again by the core's own tag scan
    ok	inputs/EX-LANTERN/EX-LANTERN_2025-01-01.xml	own digest, and the one in the list	names its edition	read twice, again by the core's own tag scan
    no check of its own	only Source.toml says that the list is the publisher's and complete, when it was made, which language the files are in, when each edition was shown and what an edition without an end means. Compare all of this with the publisher
-   edition not read	EX-LANTERN 2023-01-01	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	not_examplia_xml at byte 0	no article in this whole edition can be found or cited
+   edition not read	EX-LANTERN 2023-01-01	inputs/EX-LANTERN/EX-LANTERN_2023-01-01.pdf	not_examplia_xml at byte 0	unsupported_format	no article in this whole edition can be found or cited
    status	EX-LANTERN 2024-01-01	5 current; 0 not_yet_in_force; 0 repealed; 0 unknown
    status	EX-LANTERN 2025-01-01	7 current; 2 not_yet_in_force: 4, 4(1); 1 repealed: 2(2); 0 unknown
    first day not compared with the file	EX-LANTERN 2024-01-01, EX-LANTERN 2025-01-01	the reader returns no first day for every article and paragraph, so a mistake that the list and Source.toml share can pass
@@ -38,7 +38,7 @@ Choose 'Use this template' on GitHub and clone your new repository, then run the
    absence rests on parts without law	EX-LANTERN 2024-01-01	{"article": "3", "paragraph": null}	1 part(s) with words: bytes 171 to 203
    ```
 
-   The last seven lines ask a person to look, and `build-package` prints them too. A program of your own can [check your files too](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `tests/cases.toml` expects another answer there, `outline.json` describes it or the reader finds no article in any file. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what `Source.toml` states about it. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
+   The last seven lines ask a person to look, and `build-package` prints them too. A program of your own can [check your files too](rust/README.md#a-check-of-your-own-as-a-program). The 2023 edition is a PDF, which this reader can't read, so every lookup in it answers `unsupported_format`. An edition like that doesn't stop the build, unless `tests/cases.toml` expects another answer there, `outline.json` describes it or the reader finds no article in any file. When a command stops after reading, it still prints the line `edition not read` for each such edition. In the 2025 edition, article 4 isn't in force yet and article 2(2) is repealed. [The status of an article](#the-status-of-an-article) says what each word means. The 2025 edition has no end date, so its later days count only because of what `Source.toml` states about it. Article 3 counts as absent from the 2024 edition because bytes 171 to 203, the title, hold no article.
 
 3. Look up article 2(1) on a day in 2024.
 

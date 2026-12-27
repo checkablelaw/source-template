@@ -368,6 +368,48 @@ fn a_package_needs_an_article_that_can_be_found() {
     );
 }
 
+/// A package that isn't built says nothing itself, so the refusal has to name every such edition.
+#[test]
+fn a_stopped_command_still_names_each_edition_it_could_not_read() {
+    let markdown = "# A tide in Markdown";
+    let unread = |label: &str, reason: &str| {
+        format!(
+            "edition not read\tTIDE {label}\tinputs/{label}.xml\t{reason}\tunsupported_format\t"
+        )
+    };
+    let both = |root: &Path| {
+        replace(root, "inputs/A.xml", markdown);
+        let law = fs::read_to_string(root.join("inputs/B.xml")).unwrap();
+        replace(root, "inputs/B.xml", &format!("{law}<"));
+        expect_unsupported(root);
+    };
+    let problem = said(&two(), "build-package", both, |_| {}).unwrap_err();
+    assert!(
+        problem.starts_with("no_article_can_be_found\t"),
+        "{problem}"
+    );
+    line(&problem, &unread("A", "not_tide_xml at byte 0"));
+    let second = line(&problem, "edition not read\tTIDE B\tinputs/B.xml\t");
+    assert!(second.contains(" at byte "), "{second}");
+    assert!(second.contains("\tunsupported_format\t"), "{second}");
+
+    let outlined = |root: &Path| {
+        replace(root, "inputs/B.xml", markdown);
+        let outline = r#"{"TIDE": {"B": {"absent": [], "lines": []}}}"#;
+        fs::write(root.join("outline.json"), outline).unwrap();
+    };
+    for ask in ["check-inputs", "build-package"] {
+        let problem = said(&two(), ask, outlined, |_| {}).unwrap_err();
+        line(&problem, "outline_for_unreadable_file\tinputs/B.xml");
+        line(&problem, &unread("B", "not_tide_xml at byte 0"));
+        assert!(!problem.contains("TIDE A\t"), "{problem}");
+    }
+
+    let damaged = |root: &Path| fs::write(root.join("inputs/B.xml"), markdown).unwrap();
+    let problem = said(&two(), "build-package", damaged, |_| {}).unwrap_err();
+    assert!(!problem.contains("edition not read"), "{problem}");
+}
+
 /// The other law still builds, so only a line can say it.
 #[test]
 fn a_law_without_an_article_beside_another_is_named() {

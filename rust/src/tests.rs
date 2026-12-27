@@ -4949,7 +4949,7 @@ fn both_commands_name_an_edition_that_is_not_read_and_why() {
     renew(&root, "inputs/B.xml", new.as_bytes());
     let at = new.find("<article").unwrap();
     let expected = format!(
-        "edition not read\tTIDE B\tinputs/B.xml\tunsupported_status at byte {at}\tno article in this whole edition can be found or cited"
+        "edition not read\tTIDE B\tinputs/B.xml\tunsupported_status at byte {at}\tunsupported_format\tno article in this whole edition can be found or cited"
     );
     let package = root.join("package").to_str().unwrap().to_string();
     for words in [

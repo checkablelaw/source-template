@@ -154,6 +154,9 @@ pub fn command(
         Source::load(&inputs, readers, shapes).map_err(Failure::Source)
     };
     let lines = |lines: Vec<String>| lines.join("\n");
+    let stopped = |source: &Source, problem: String| {
+        Failure::Source(lines([vec![problem], source.unread()].concat()))
+    };
     match (command.as_str(), &words[..]) {
         ("check-inputs", []) => {
             let source = source(Box::new(own))?;
@@ -168,7 +171,7 @@ pub fn command(
                 ];
                 Ok(lines([&found[..], &rests].concat().concat()))
             };
-            check().map_err(Failure::Source)
+            check().map_err(|problem| stopped(&source, problem))
         }
         ("lookup", [work, article, as_of]) => {
             for day in [Some(*as_of), as_known_on].into_iter().flatten() {
@@ -182,7 +185,7 @@ pub fn command(
                 let answer = source.lookup(work, article, paragraph, as_of, as_known_on)?;
                 Ok(answer.page())
             };
-            look().map_err(Failure::Source)
+            look().map_err(|problem| stopped(&source, problem))
         }
         ("build-package", [out]) => {
             let source = source(Box::new(own))?;
@@ -198,7 +201,7 @@ pub fn command(
                 ];
                 Ok(lines([&found[..], &rests].concat().concat()))
             };
-            build().map_err(Failure::Source)
+            build().map_err(|problem| stopped(&source, problem))
         }
         ("read", [kind @ ("edition" | "list" | "parts" | "digests"), file @ ..])
             if file.len() < 2 =>
