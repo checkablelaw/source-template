@@ -1394,10 +1394,7 @@ impl Source {
     }
 
     fn held(&self) -> impl Iterator<Item = (&Work, &Edition, &File)> {
-        self.works.iter().flat_map(|work| {
-            let editions = work.editions.iter();
-            editions.filter_map(move |edition| Some((work, edition, edition.file.as_ref()?)))
-        })
+        held_in(&self.works)
     }
 
     fn file(&self, path: &str) -> Result<Rc<Held>, String> {
@@ -2175,14 +2172,14 @@ impl Source {
                 undated.join(", ")
             ));
         }
-        if let Some(why) = self.nothing_to_find(None)? {
+        if let Some(why) = self.nothing_to_find(&self.works)? {
             lines.push(format!(
                 "no article can be found\t{why}\tbuild-package refuses this"
             ));
             return Ok(lines);
         }
         for work in &self.works {
-            if let Some(why) = self.nothing_to_find(Some(&work.id))? {
+            if let Some(why) = self.nothing_to_find(std::slice::from_ref(work))? {
                 let id = one_line(&work.id);
                 lines.push(format!("no article can be found\t{id}\t{why}"));
             }
@@ -2666,17 +2663,16 @@ impl Source {
         }
         // Every answer then says why there's no text, and the cases can all expect exactly that.
         findings.extend(
-            self.nothing_to_find(None)?
+            self.nothing_to_find(&self.works)?
                 .map(|why| ("no_article_can_be_found", why)),
         );
         Ok(findings)
     }
 
-    /// Why no lookup gives a text, in this law or in the whole package.
-    fn nothing_to_find(&self, law: Option<&str>) -> Result<Option<String>, String> {
+    /// Why no lookup gives a text in any of these laws.
+    fn nothing_to_find(&self, works: &[Work]) -> Result<Option<String>, String> {
         let mut why = String::new();
-        let held = self.held();
-        for (_, _, file) in held.filter(|(work, ..)| law.is_none_or(|law| law == work.id)) {
+        for (_, _, file) in held_in(works) {
             let held = self.file(&file.path)?;
             match self.reading(&held)? {
                 Ok(reading) if !reading.units.is_empty() => return Ok(None),
@@ -2996,6 +2992,13 @@ impl Source {
         let name = format!("{} {}", text("name")?, text("version")?);
         Ok(one_line(&name))
     }
+}
+
+fn held_in(works: &[Work]) -> impl Iterator<Item = (&Work, &Edition, &File)> {
+    works.iter().flat_map(|work| {
+        let editions = work.editions.iter();
+        editions.filter_map(move |edition| Some((work, edition, edition.file.as_ref()?)))
+    })
 }
 
 pub fn refuse(findings: Vec<Finding>) -> Result<(), String> {

@@ -309,7 +309,7 @@ fn optional(value: &Value, key: &str, place: &str) -> Result<Option<String>, Str
 }
 
 pub fn is_language(code: &str) -> bool {
-    // BCP 47 needs no more for any tag in use, and tells programs to take at least this many.
+    // What this core supports. BCP 47 allows longer tags, and tells programs to take at least this many.
     const LONGEST: usize = 35;
     let first = code.split('-').next().unwrap_or_default();
     let letters = first.bytes().all(|b| b.is_ascii_lowercase());
