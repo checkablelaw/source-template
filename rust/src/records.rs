@@ -16,7 +16,8 @@ use crate::source::{
     names, need_list, need_text, one_line, refuse,
 };
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Display;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,7 +275,8 @@ pub struct Records {
 /// Refuses a member that this core doesn't know, because leaving it out would hide that it does
 /// nothing here.
 pub fn only(value: &Value, known: &[&str], place: &str) -> Result<(), String> {
-    let members = value.object().ok_or(format!("{place} isn't an object"))?;
+    let members = value.object();
+    let members = members.ok_or_else(|| format!("{place} isn't an object"))?;
     for (name, _) in members {
         if known.contains(&name.as_str()) {
             continue;
@@ -293,12 +295,12 @@ pub fn only(value: &Value, known: &[&str], place: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn paths(value: &Value, place: &str) -> Result<Vec<String>, String> {
+fn paths(value: &Value, place: &(impl Display + ?Sized)) -> Result<Vec<String>, String> {
     let list = value.array().filter(|list| !list.is_empty());
-    let list = list.ok_or(format!("{place} isn't a list of files"))?;
+    let list = list.ok_or_else(|| format!("{place} isn't a list of files"))?;
     let path = |path: &Value| path.text().map(str::to_string);
     let paths: Option<Vec<String>> = list.iter().map(path).collect();
-    paths.ok_or(format!("{place} isn't a list of files"))
+    paths.ok_or_else(|| format!("{place} isn't a list of files"))
 }
 
 fn optional(value: &Value, key: &str, place: &str) -> Result<Option<String>, String> {
@@ -307,10 +309,13 @@ fn optional(value: &Value, key: &str, place: &str) -> Result<Option<String>, Str
 }
 
 pub fn is_language(code: &str) -> bool {
+    // BCP 47 needs no more for any tag in use, and tells programs to take at least this many.
+    const LONGEST: usize = 35;
     let first = code.split('-').next().unwrap_or_default();
     let letters = first.bytes().all(|b| b.is_ascii_lowercase());
     let rest = code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    (2..=3).contains(&first.len()) && letters && rest && !code.ends_with('-')
+    let length = (2..=3).contains(&first.len()) && code.len() <= LONGEST;
+    length && letters && rest && !code.ends_with('-')
 }
 
 /// Whether a code in a file, such as `en-GB`, is this language or a variant of it.
@@ -330,9 +335,9 @@ fn has_format(rendition: &str, format: Format) -> Option<bool> {
     }
 }
 
-fn load_snapshots(value: &Value, place: &str) -> Result<Vec<Snapshot>, String> {
+fn load_snapshots(value: &Value, place: &(impl Display + ?Sized)) -> Result<Vec<Snapshot>, String> {
     let list = need_list(value, "snapshots", place)?.iter();
-    let list = list.map(|files| paths(files, &format!("{place}: a snapshot")));
+    let list = list.map(|files| paths(files, &format_args!("{place}: a snapshot")));
     let list: Result<Vec<_>, _> = list.map(|f| f.map(|files| Snapshot { files })).collect();
     match list? {
         list if list.is_empty() => Err(format!("{place} has no snapshot")),
@@ -342,6 +347,9 @@ fn load_snapshots(value: &Value, place: &str) -> Result<Vec<Snapshot>, String> {
 
 fn load_versions(stated: &Value, place: &str) -> Result<Vec<Version>, String> {
     let mut versions: Vec<Version> = Vec::new();
+    // By language in lower case: each version so far, and every wider language that one of them is a variant of.
+    let mut known: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut wider = HashSet::new();
     for version in need_list(stated, "versions", place)? {
         only(version, &["language", "rendition", "snapshots"], place)?;
         let language = need_text(version, "language", place)?;
@@ -360,22 +368,29 @@ fn load_versions(stated: &Value, place: &str) -> Result<Vec<Version>, String> {
                 "{place}: this core knows the renditions xml, html, json, pdf and text, not '{own}'"
             ));
         }
-        for other in &versions {
-            let own = other.language.as_deref().unwrap_or_default();
-            let related = speaks(own, &language) || speaks(&language, own);
-            // `en` beside `en-GB` would make it a matter of chance which of the two answers.
-            let apart = own == language
-                && rendition.is_some()
-                && other.rendition.is_some()
-                && rendition != other.rendition;
-            if related && !apart {
-                return Err(format!(
-                    "{place}: the language {shown} is there twice, without a 'rendition' that tells the two apart"
-                ));
-            }
+        let plain = language.to_ascii_lowercase();
+        let above: Vec<&str> = plain
+            .match_indices('-')
+            .map(|(at, _)| &plain[..at])
+            .collect();
+        // `en` beside `en-GB` would make it a matter of chance which of the two answers.
+        let related = wider.contains(&plain) || above.iter().any(|own| known.contains_key(*own));
+        let same = known.get(&plain).into_iter().flatten();
+        let clash = same.map(|at| &versions[*at]).any(|other| {
+            other.language.as_ref() != Some(&language)
+                || rendition.is_none()
+                || other.rendition.is_none()
+                || rendition == other.rendition
+        });
+        if related || clash {
+            return Err(format!(
+                "{place}: the language {shown} is there twice, without a 'rendition' that tells the two apart"
+            ));
         }
+        wider.extend(above.into_iter().map(str::to_string));
+        known.entry(plain).or_default().push(versions.len());
         versions.push(Version {
-            snapshots: load_snapshots(version, &format!("{place} {shown}"))?,
+            snapshots: load_snapshots(version, &format_args!("{place} {shown}"))?,
             language: Some(language),
             rendition,
         });
@@ -496,14 +511,12 @@ fn load_contents(facts: &Value, profile: Profile) -> Result<(Vec<Document>, Vec<
     ];
     only(facts, &known, "Source.toml")?;
     let mut documents: Vec<Document> = Vec::new();
+    let mut known: HashMap<(String, String), HashSet<Option<String>>> = HashMap::new();
     for stated in need_list(facts, group, "Source.toml")? {
         let own = load_document(stated, profile)?;
-        let mut same = documents
-            .iter()
-            .filter(|other| other.id == own.id && other.kind == own.kind);
-        if same.any(|other| {
-            other.edition == own.edition || other.edition.is_none() || own.edition.is_none()
-        }) {
+        let same = known.entry((own.id.clone(), own.kind.clone())).or_default();
+        let unclear = own.edition.is_none() && !same.is_empty() || same.contains(&None);
+        if unclear || !same.insert(own.edition.clone()) {
             return Err(format!(
                 "Source.toml, {}: this kind and id are there twice, without an 'edition' that tells the two apart",
                 one_line(&own.id)

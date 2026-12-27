@@ -262,6 +262,119 @@ fn many_words_for_a_status_take_no_time() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
+/// None of these has a mistake, and each compared every item with all before it.
+#[test]
+fn a_long_list_takes_no_time() {
+    let header = "[package]\nname = \"tide\"\nversion = \"0.1.0\"\njurisdiction = \"xx\"\nregister = \"R\"\n";
+    let rights =
+        "[rights]\nretain = \"unknown\"\nredistribute = \"unknown\"\nattribution = \"unknown\"\n";
+    let law = |editions: usize, laws: usize| {
+        let edition = |own| {
+            format!(
+                "[[works.editions]]\nedition = \"{own}\"\npublication_status = \"c\"\nheld = false\n\
+                 in_force = {{ from = \"{DAY}\" }}\n"
+            )
+        };
+        let editions: String = (0..editions).map(edition).collect();
+        let work = |own| {
+            format!(
+                "[[works]]\nwork = \"{own}\"\ncoverage = {{ from = \"{DAY}\", until = \"{DAY}\" }}\n\
+                 publisher_manifest = {{ path = \"inputs/l\", generated_at = \"2026-01-01T00:00:00+00:00\" }}\n{editions}"
+            )
+        };
+        let works: String = (0..laws).map(work).collect();
+        let reader = "[reader.programs]\nedition = [\"a\"]\nlist = [\"a\"]\nparts = [\"a\"]\n";
+        format!("{header}language = \"en\"\n{rights}{reader}{works}")
+    };
+    let snapshot = "snapshots = [[\"a\"]]";
+    let documents: String = (0..40_000)
+        .map(|own| format!("[[documents]]\nid = \"{own}\"\nkind = \"k\"\nversions = [{{ language = \"en\", {snapshot} }}]\n"))
+        .collect();
+    let letter = |own: usize| char::from(b'a' + (own % 26) as u8);
+    let versions: String = (0..60_000)
+        .map(|own| {
+            let code: String = [1, 26, 676, 17_576]
+                .map(|size| letter(own / size))
+                .iter()
+                .collect();
+            format!("{{ language = \"en-{code}\", {snapshot} }},")
+        })
+        .collect();
+    let papers = format!("{header}profile = \"document\"\n{rights}");
+    let id = "i".repeat(1_000_000);
+    let long = format!("[[documents]]\nid = \"{id}\"\nkind = \"k\"\nversions = [{versions}]\n");
+    let start = std::time::Instant::now();
+    for (name, text) in [
+        ("editions", law(35_000, 1)),
+        ("laws", law(1, 12_000)),
+        ("documents", format!("{papers}{documents}")),
+        (
+            "versions of a document with a long id",
+            format!("{papers}{long}"),
+        ),
+    ] {
+        assert!(
+            preview_of(text.as_bytes()).is_ok(),
+            "{name}, {} bytes",
+            text.len()
+        );
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+/// A disk takes no file with a name of more than 255 bytes, and the package adds to it.
+#[test]
+fn a_name_in_a_path_has_at_most_200_bytes() {
+    for (key, old) in [("work", "work = \"TIDE\""), ("edition", "edition = \"A\"")] {
+        for (name, fits) in [("é".repeat(100), true), ("é".repeat(100) + "x", false)] {
+            let root = law().write("");
+            swap(&root, "Source.toml", old, &format!("{key} = \"{name}\""));
+            let said = preview(&root);
+            fs::remove_dir_all(&root).unwrap();
+            assert_eq!(said.is_ok(), fits, "{key}: {said:?}");
+            if let Err(problem) = said {
+                assert!(
+                    problem.contains(&format!("'{key}' can't be longer than 200 bytes")),
+                    "{problem}"
+                );
+            }
+        }
+    }
+}
+
+/// A language can stand beside one that shares its letters, and never beside a variant of itself.
+#[test]
+fn two_versions_never_answer_for_the_same_language() {
+    let plain = |code: &str| format!("{{ language = \"{code}\", snapshots = [[\"a\"]] }}");
+    let drawn = |code: &str, rendition: &str| {
+        format!("{{ language = \"{code}\", rendition = \"{rendition}\", snapshots = [[\"a\"]] }}")
+    };
+    for (first, second, fits) in [
+        (plain("en"), plain("nl"), true),
+        (plain("en-GB"), plain("en-US"), true),
+        (plain("en-GB"), plain("en-GBX"), true),
+        (plain("en"), plain("en-GB"), false),
+        (plain("en"), plain("en-GB-oed"), false),
+        (plain("en-GB"), plain("en-gb"), false),
+        (plain("en"), plain("en"), false),
+        (drawn("en", "xml"), plain("en"), false),
+        (drawn("en", "xml"), drawn("en", "xml"), false),
+        (drawn("en", "xml"), drawn("en", "pdf"), true),
+        (drawn("en-GB", "xml"), drawn("en-gb", "pdf"), false),
+        (drawn("en", "xml"), drawn("en-GB", "pdf"), false),
+    ] {
+        for versions in [[&first, &second], [&second, &first]] {
+            let text = format!(
+                "[package]\nname = \"tide\"\nversion = \"0.1.0\"\nprofile = \"document\"\njurisdiction = \"xx\"\n\
+                 register = \"R\"\n[rights]\nretain = \"unknown\"\nredistribute = \"unknown\"\nattribution = \"unknown\"\n\
+                 [[documents]]\nid = \"1\"\nkind = \"k\"\nversions = [{}, {}]\n",
+                versions[0], versions[1]
+            );
+            assert_eq!(preview_of(text.as_bytes()).is_ok(), fits, "{versions:?}");
+        }
+    }
+}
+
 #[test]
 fn a_file_over_four_mebibytes_is_not_read() {
     for (size, code) in [(4 << 20, "wrong_contents"), ((4 << 20) + 1, "too_large")] {

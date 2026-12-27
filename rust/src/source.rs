@@ -17,6 +17,7 @@ use crate::zip;
 use crate::{Digest, Listed, OtherText, Readers, Reading, Status, Unit, Unreadable};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Display;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -502,22 +503,35 @@ pub struct Source {
     files: RefCell<HashMap<String, Rc<Held>>>,
 }
 
-/// A member that has to be there.
-pub fn need<'a>(value: &'a Value, key: &str, place: &str) -> Result<&'a Value, String> {
-    value.get(key).ok_or(format!("{place} lacks '{key}'"))
+/// A member that has to be there. `place` is only written out for an error, because a name in it can be long.
+pub fn need<'a>(
+    value: &'a Value,
+    key: &str,
+    place: &(impl Display + ?Sized),
+) -> Result<&'a Value, String> {
+    let member = value.get(key);
+    member.ok_or_else(|| format!("{place} lacks '{key}'"))
 }
 
-pub fn need_text(value: &Value, key: &str, place: &str) -> Result<String, String> {
+pub fn need_text(
+    value: &Value,
+    key: &str,
+    place: &(impl Display + ?Sized),
+) -> Result<String, String> {
     let text = need(value, key, place)?
         .text()
         .filter(|text| !text.is_empty());
-    let text = text.ok_or(format!("{place}: '{key}' isn't a text"))?;
+    let text = text.ok_or_else(|| format!("{place}: '{key}' isn't a text"))?;
     Ok(text.into())
 }
 
-pub fn need_list<'a>(value: &'a Value, key: &str, place: &str) -> Result<&'a [Value], String> {
+pub fn need_list<'a>(
+    value: &'a Value,
+    key: &str,
+    place: &(impl Display + ?Sized),
+) -> Result<&'a [Value], String> {
     let list = need(value, key, place)?.array();
-    list.ok_or(format!("{place}: '{key}' isn't a list"))
+    list.ok_or_else(|| format!("{place}: '{key}' isn't a list"))
 }
 
 fn period(value: &Value, key: &str, place: &str) -> Result<Period, String> {
@@ -557,6 +571,9 @@ fn time(value: &Value, key: &str, place: &str) -> Result<Instant, String> {
     ))
 }
 
+/// In bytes. A disk takes no file with a name of more than 255, and an index adds `.index.json`.
+const LONGEST_NAME: usize = 200;
+
 /// A name that becomes part of a path in the package.
 pub fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String> {
     let name = need_text(value, key, place)?;
@@ -572,6 +589,7 @@ pub fn need_name(value: &Value, key: &str, place: &str) -> Result<String, String
     {
         Some(found) => refused(&format!("have '{}' in it", found.escape_debug())),
         None if name.starts_with('.') => refused("start with '.'"),
+        None if name.len() > LONGEST_NAME => refused("be longer than 200 bytes"),
         None => Ok(name),
     }
 }
@@ -886,9 +904,10 @@ fn load_work(stated: &Value) -> Result<Work, String> {
     let place = format!("Source.toml, {}", one_line(&id));
     let manifest = need(stated, "publisher_manifest", &place)?;
     let mut editions: Vec<Edition> = Vec::new();
+    let mut labels = HashSet::new();
     for edition in need_list(stated, "editions", &place)? {
         let edition = load_edition(edition, &id)?;
-        if editions.iter().any(|other| other.label == edition.label) {
+        if !labels.insert(edition.label.clone()) {
             return Err(format!(
                 "Source.toml lists {} more than once",
                 one_line(&format!("{id} {}", edition.label))
@@ -989,9 +1008,10 @@ pub fn load_works(facts: &Value) -> Result<Vec<Work>, String> {
         }
     }
     let mut works: Vec<Work> = Vec::new();
+    let mut ids = HashSet::new();
     for work in need_list(facts, "works", "Source.toml")? {
         let work = load_work(work)?;
-        if works.iter().any(|other| other.id == work.id) {
+        if !ids.insert(work.id.clone()) {
             return Err(format!(
                 "Source.toml lists {} more than once; put all its editions in one entry",
                 one_line(&work.id)

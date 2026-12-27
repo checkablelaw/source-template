@@ -142,7 +142,7 @@ A link has `from`, `kind` and `to`, each in the publisher's own words, and every
 For `document`:
 
 - Each `[[documents]]` has an `id`, a `kind`, an optional `edition`, and one or more `[[documents.versions]]`.
-- A version has a `language`, an optional `rendition` (`xml`, `html`, `json`, `pdf` or `text`), and `snapshots`, the oldest first. Each snapshot is a list of files.
+- A version has a `language` such as `en` or `en-GB`, of at most 35 characters, an optional `rendition` (`xml`, `html`, `json`, `pdf` or `text`), and `snapshots`, the oldest first. Each snapshot is a list of files.
 - `id_given_by` is `this_source` when the publisher gives no identifier.
 - `lists` names the publisher's own lists. Put it at the top of the file, above `[package]`. Leave it out when there are none. `inputs/retrieval.toml` is your own record and never counts as the publisher's.
 - `[documents.application]` is for a document that says itself when it starts to apply. `first_day` is `"unknown"`, or a list of `{ from = "...", as_written = "...", condition = "..." }` with a day for each group it names. `note` says what isn't settled. It's quoted, and it never answers a question about a day.

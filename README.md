@@ -93,6 +93,7 @@ A damaged file gets no outcome. Every command stops with exit code 1 and names t
    - `jurisdiction` is two lowercase letters, such as `nl` or `eu`.
    - `package.name` is lowercase letters, digits and single hyphens, such as `example-law`. Leave out `source-` and the jurisdiction: the Registry makes `nl-example-law` of `nl` and `example-law`. The name of your repository is free.
    - `package.version` looks like `0.1.0` or `0.2.0-beta.1`.
+   - `work` and `edition` become part of a path in the package, so each has at most 200 bytes, no `/` or `\`, and no `.` in front.
    - `[rights]` needs `retain`, `redistribute` and `attribution`, each `permitted`, `forbidden` or `unknown`. Write `unknown` until you know. These are limits on keeping the files, passing them on and naming the publisher, so no command here stops on `forbidden` or `unknown`. The Registry only keeps files with `retain` as `permitted`.
    - `attribution` can also be `required`, when the publisher wants to be named by whoever passes the files on. [Name the publisher](#name-the-publisher) shows the text that goes with it.
    - `[[rights.evidence]]` says what each of those values rests on: the licence or other legal ground for the publisher's files. Each item needs a `statement`, a `source` and the day you checked it in `checked_on`. Without that, `check-inputs` and `build-package` print `no ground for the rights` for a law, and go on. The licence of the code in this repository says nothing about those files.
