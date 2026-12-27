@@ -2126,11 +2126,9 @@ impl Source {
                     continue;
                 }
             };
-            if reading
-                .units
-                .iter()
-                .any(|unit| first_day(&unit.more).is_none())
-            {
+            let units = reading.units.iter().map(|unit| &unit.more);
+            let texts = reading.texts.iter().flatten().map(|text| &text.more);
+            if units.chain(texts).any(|more| first_day(more).is_none()) {
                 undated.push(name.clone());
             }
             let later = begins_later(reading, &edition.in_force.from);
@@ -2174,8 +2172,9 @@ impl Source {
         }
         if !undated.is_empty() {
             lines.push(format!(
-                "first day not compared with the file\t{}\tthe reader returns no first day for every article \
-                 and paragraph, so a mistake that the list and Source.toml share can pass",
+                "first day not compared with the file\t{}\tfor at least one article, paragraph or other text \
+                 the reader returns no first day or a change of unknown reach, so a mistake that the list and \
+                 Source.toml share can pass",
                 undated.join(", ")
             ));
         }

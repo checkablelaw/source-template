@@ -227,21 +227,26 @@ fn a_later_text_beside_others_is_named() {
         }
         assert_eq!(said.contains(UNDATED), undated, "{said}");
     }
-    let annex = |reading: &mut Reading| {
-        reading.texts = Some(vec![crate::OtherText {
-            kind: None,
-            path: "/Title".into(),
-            start: 27,
-            end: 47,
-            status: Status::Current,
-            more: days(NEXT, "[]"),
-        }]);
+    let annex = |changes: &'static str| {
+        move |reading: &mut Reading| {
+            reading.texts = Some(vec![crate::OtherText {
+                kind: None,
+                path: "/Title".into(),
+                start: 27,
+                end: 47,
+                status: Status::Current,
+                more: days(NEXT, changes),
+            }]);
+        }
     };
-    let said = dated(&law(""), [(DAY, Current); 2], annex).unwrap();
+    let said = dated(&law(""), [(DAY, Current); 2], annex("[]")).unwrap();
     assert!(
         line(&said, LATER).contains("/Title on 2018-07-02"),
         "{said}"
     );
+    assert!(!said.contains(UNDATED), "{said}");
+    let said = dated(&law(""), [(DAY, Current); 2], annex("\"unknown\"")).unwrap();
+    assert!(line(&said, UNDATED).contains("a change of unknown reach"));
 }
 
 #[test]
