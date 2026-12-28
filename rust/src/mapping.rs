@@ -1,6 +1,6 @@
 //! Reads simple XML formats from a description in `Source.toml`, without code per format.
 
-use crate::conf::{Marks, Section, is_name};
+use crate::conf::{ArticleSpan, Marks, Section, is_name};
 use crate::xml::{Element, parse};
 use crate::{Listed, OtherText, Reading, Status, Unit, Unreadable, sha512, unreadable};
 use std::borrow::Cow;
@@ -37,6 +37,7 @@ pub struct Mapping {
     work: Option<Value>,
     edition: Option<Value>,
     article: Place,
+    span: Option<ArticleSpan>,
     article_number: Vec<Value>,
     paragraph: Option<(Place, Vec<Value>)>,
     texts: Vec<Place>,
@@ -63,7 +64,11 @@ pub struct ListMapping {
 
 impl Mapping {
     /// `[reader.edition]`.
-    pub fn new(own: &Section, check_coverage: bool) -> Result<Self, String> {
+    pub fn new(
+        own: &Section,
+        check_coverage: bool,
+        span: Option<ArticleSpan>,
+    ) -> Result<Self, String> {
         let article = own.need_section("article")?;
         let paragraph = own.section("paragraph");
         let paragraph = paragraph.map(|at| Ok::<_, String>((place(&at)?, values(&at)?)));
@@ -92,6 +97,7 @@ impl Mapping {
             work: optional(own, "work")?,
             edition: optional(own, "edition")?,
             article: place(&article)?,
+            span,
             article_number: values(&article)?,
             paragraph: paragraph.transpose()?,
             texts,
@@ -249,13 +255,46 @@ impl Mapping {
                 Some(article) => (units[article].article.clone(), Some(number)),
                 None => (number, None),
             };
+            let (start, end) = if let (None, Some(span)) = (&paragraph, &self.span) {
+                let (mut cursor, close) = element.inside(data).ok_or(refuse(element))?;
+                let children = &element.children;
+                if children.len() != span.content.len() + 1 {
+                    return Err(refuse(element));
+                }
+                // Elements follow opening-tag order, including all nested markup.
+                if let Some(nested) = elements[children[0]..children[span.content.len()]]
+                    .iter()
+                    .find(|child| child.name == span.metadata)
+                {
+                    return Err(refuse(nested));
+                }
+                for (&index, name) in children
+                    .iter()
+                    .zip(span.content.iter().chain([&span.metadata]))
+                {
+                    let child = &elements[index];
+                    if child.name != name || !data[cursor..child.start].trim_ascii().is_empty() {
+                        return Err(refuse(child));
+                    }
+                    cursor = child.end;
+                }
+                if !data[cursor..close].trim_ascii().is_empty() {
+                    return Err(refuse(element));
+                }
+                (
+                    elements[children[0]].start,
+                    elements[children[children.len() - 2]].end,
+                )
+            } else {
+                (element.start, element.end)
+            };
             units.push(Unit {
                 article,
                 paragraph,
                 path,
                 parents,
-                start: element.start,
-                end: element.end,
+                start,
+                end,
                 status,
                 more,
             });

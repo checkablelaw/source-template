@@ -1,6 +1,6 @@
 [package]
 name = "checkable-source"
-version = "0.20.0-datasets.4"
+version = "0.20.0-article-span.2"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

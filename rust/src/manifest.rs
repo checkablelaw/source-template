@@ -123,6 +123,10 @@ const READER: Keys = &[
     ("article_looks_like", Texts),
     ("unit", Text),
     (
+        "article_span",
+        Table(&[("content", Texts), ("metadata", Text)]),
+    ),
+    (
         "programs",
         Table(&[
             ("edition", Texts),

@@ -34,6 +34,18 @@ You need Python only for a reader written in Python: 3.9 or later. With a progra
 | --- | --- |
 | `article_looks_like` | What the number of one article looks like: `9` is digits, `a` is small letters or none, anything else is itself. `["9a", "9:9a"]` allows two shapes. Nothing else can be stated absent. Don't give a shape that fits a range, such as `9-9` when `5-9` means five articles |
 | `unit` | `"sibling_elements"` when an article or paragraph can be several elements beside each other. Leave it out when each is one element. [What a second reading does and doesn't show](#what-a-second-reading-does-and-doesnt-show) has the rules |
+| `article_span` | The exact sequence of children to quote, followed by one metadata element. Requires `unit = "sibling_elements"` and both XML readings below. |
+
+For `<article><head>1</head><al>Tea.</al><record>2025</record></article>`, put these lines in `[reader]`:
+
+```toml
+unit = "sibling_elements"
+article_span = { content = ["head", "al"], metadata = "record" }
+```
+
+Both readings take the number and status from the article as before. They return the original bytes from `<head>` through `</al>`. The second reading marks the trailing `record` as `no_law` only there. Both require those three direct children in order, with only whitespace around and between them. An extra word or child makes the edition unreadable. Without `article_span`, the reader returns the whole article.
+
+Check that the publisher puts no law inside `record` and no editorial text inside the quoted elements. The names alone cannot prove that. Keep the original file and update the expected bytes and offsets in your cases.
 
 A place is `"@attribute"`, `"element/element"` or `"element/@attribute"`. `in`, `number`, `skip`, `no_law` and the publisher's own words are lists, also with only one item.
 

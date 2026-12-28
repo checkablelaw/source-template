@@ -4,7 +4,7 @@
 //! `Source.toml`, and says what every byte of the file is.
 
 use crate::Status;
-use crate::conf::{Marks, Section, is_name};
+use crate::conf::{ArticleSpan, Marks, Section, is_name};
 use std::collections::HashSet;
 
 /// A part of a file as the second reading sees it.
@@ -24,6 +24,7 @@ pub struct Part {
 #[derive(Debug)]
 pub struct Scan {
     pub article: String,
+    span: Option<ArticleSpan>,
     /// `@number`, or the name of the first element inside that holds the number.
     pub article_number: Vec<String>,
     pub paragraph: Option<(String, Vec<String>)>,
@@ -129,13 +130,15 @@ struct Open<'a> {
     /// Something in it is a part of its own.
     divided: bool,
     holds_units: bool,
+    children: usize,
+    content: std::ops::Range<usize>,
     /// The words directly in it.
     words: Vec<(usize, usize)>,
 }
 
 impl Scan {
     /// `[reader.second]`.
-    pub fn new(own: &Section) -> Result<Self, String> {
+    pub fn new(own: &Section, span: Option<ArticleSpan>) -> Result<Self, String> {
         let unit = |at: Section| {
             let numbers = at.need_texts("number")?;
             let place = |number: &String| match is_name(number.strip_prefix('@').unwrap_or(number))
@@ -152,6 +155,7 @@ impl Scan {
         let (article, article_number) = unit(own.need_section("article")?)?;
         Ok(Scan {
             article,
+            span,
             article_number,
             paragraph: own.section("paragraph").map(unit).transpose()?,
             marks: own.marks()?,
@@ -172,6 +176,19 @@ impl Scan {
             let Some((start, end)) = next else { break };
             let rest = &data[start..end];
             at = end;
+            if closed_off.is_none()
+                && self.span.is_some()
+                && open
+                    .last()
+                    .is_some_and(|parent| parent.name == self.article.as_bytes())
+                && (!data[words_from..start].trim_ascii().is_empty()
+                    || rest.starts_with(b"<!")
+                    || rest.starts_with(b"<?"))
+            {
+                return Err(format!(
+                    "unexpected content beside article children at byte {words_from}"
+                ));
+            }
             if rest.starts_with(b"<![") {
                 continue;
             }
@@ -195,7 +212,33 @@ impl Scan {
             let name = name_in(rest);
             let self_closing = !closing && rest.ends_with(b"/>");
             if !closing {
+                if let Some(span) = &self.span
+                    && name == span.metadata.as_bytes()
+                    && open.iter().rev().skip(1).any(|ancestor| {
+                        ancestor.name == self.article.as_bytes()
+                            && (1..=span.content.len()).contains(&ancestor.children)
+                    })
+                {
+                    return Err(format!("metadata inside article content at byte {start}"));
+                }
+                let mut metadata = false;
                 if let Some(around) = open.last_mut() {
+                    if closed_off.is_none()
+                        && around.name == self.article.as_bytes()
+                        && let Some(span) = &self.span
+                    {
+                        let expected = span.content.get(around.children);
+                        metadata = around.children == span.content.len();
+                        if around.children > span.content.len()
+                            || name != expected.unwrap_or(&span.metadata).as_bytes()
+                        {
+                            return Err(format!("unexpected article child at byte {start}"));
+                        }
+                        if around.children == 0 {
+                            around.content.start = start;
+                        }
+                        around.children += 1;
+                    }
                     around.divided = true;
                     around.holds_units |=
                         self.is_paragraph(name) || name == self.article.as_bytes();
@@ -211,9 +254,12 @@ impl Scan {
                         .and_then(|marks| in_tag(rest, &marks.attribute)),
                     divided: false,
                     holds_units: false,
+                    children: 0,
+                    content: 0..0,
                     words: Vec::new(),
                 });
-                let passed = self.is_paragraph(name)
+                let passed = metadata
+                    || self.is_paragraph(name)
                     || self.no_law.iter().any(|n| n.as_bytes() == name)
                     || self.skip.iter().any(|n| n.as_bytes() == name);
                 if closed_off.is_none() {
@@ -245,6 +291,16 @@ impl Scan {
                     Some(around) if depth > around => {}
                     _ => {
                         closed_off = None;
+                        if let Some(parent) = open.last_mut()
+                            && parent.name == self.article.as_bytes()
+                            && let Some(span) = &self.span
+                        {
+                            if parent.children > span.content.len() {
+                                parts.push(markup(this.start, end));
+                                continue;
+                            }
+                            parent.content.end = end;
+                        }
                         self.close(&open, this, tag, end, &mut parts)?;
                     }
                 }
@@ -343,7 +399,15 @@ impl Scan {
                 Some(_) => self.status(around, &this)?,
                 None => Status::Unknown,
             };
-            parts.push(whole(this.number.clone(), None, status));
+            let mut article = whole(this.number.clone(), None, status);
+            if let Some(span) = &self.span {
+                if this.children != span.content.len() + 1 {
+                    return Err(format!("missing article child at byte {tag}"));
+                }
+                article.start = this.content.start;
+                article.end = this.content.end;
+            }
+            parts.push(article);
         } else if !around.is_empty() {
             parts.push(whole(None, None, Status::Unknown));
         }
@@ -455,6 +519,7 @@ mod tests {
     fn read(file: &str) -> Vec<(&str, Option<String>, bool)> {
         let scan = Scan {
             article: "article".into(),
+            span: None,
             article_number: vec!["@number".into()],
             paragraph: Some(("para".into(), vec!["@number".into()])),
             marks: None,

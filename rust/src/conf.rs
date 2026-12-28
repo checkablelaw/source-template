@@ -151,6 +151,12 @@ pub fn is_name(name: &str) -> bool {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ArticleSpan {
+    pub content: Vec<String>,
+    pub metadata: String,
+}
+
 /// Everything `[reader]` says.
 #[derive(Default)]
 pub struct Settings {
@@ -205,11 +211,29 @@ impl Settings {
         {
             return Err("'reader.second.check_coverage' needs a described edition and second reading, with one element per unit".into());
         }
+        let span = if let Some(rule) = reader.section("article_span") {
+            let content = rule.names("content")?;
+            let metadata = rule.need_name("metadata")?;
+            if content.is_empty() || content.contains(&metadata) {
+                return Err("reader.article_span needs content distinct from its metadata".into());
+            }
+            if !runs
+                || reader.section("edition").is_none()
+                || second.is_none()
+                || programs[0].is_some()
+                || programs[2].is_some()
+            {
+                return Err("reader.article_span needs unit = \"sibling_elements\" and two described readings".into());
+            }
+            Some(ArticleSpan { content, metadata })
+        } else {
+            None
+        };
         let edition = reader
             .section("edition")
-            .map(|own| Mapping::new(&own, check_coverage));
+            .map(|own| Mapping::new(&own, check_coverage, span.clone()));
         let list = reader.section("list").map(|own| ListMapping::new(&own));
-        let second = second.map(|own| Scan::new(&own));
+        let second = second.map(|own| Scan::new(&own, span));
         Ok(Settings {
             edition: edition.transpose()?,
             list: list.transpose()?,

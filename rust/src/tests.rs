@@ -98,6 +98,51 @@ fn settings(conf: &str) -> Result<Settings, String> {
     Settings::new(Value::from(source).get("reader").unwrap())
 }
 
+#[test]
+fn article_span_keeps_only_the_declared_whole_children() {
+    let conf = CONF.replace("[reader]", r#"[reader]
+unit = "sibling_elements"
+article_span = { content = ["head", "p"], metadata = "record" }"#)
+        .replace("other = [", "other = [\n  { element = \"head\", in = [\"article\"] },\n  { element = \"record\", in = [\"article\"] },");
+    let settings = settings(&conf).unwrap();
+    let first = settings.edition.unwrap();
+    let second = settings.second.unwrap();
+    let words = "<head>1</head>\n  <p>Été <i>chaud</i>.</p>";
+    let xml = format!(
+        "<act id='TIDE' edition='A'><article number='1' status='valid'>\n {words} <record>2025</record></article></act>"
+    );
+    let file = xml.as_bytes();
+    let read = first.read(file).unwrap();
+    let parts = crate::absence::ordered(second.parts(file).unwrap(), file.len()).unwrap();
+    let unit = &read.units[0];
+    assert_eq!(&file[unit.start..unit.end], words.as_bytes());
+    assert_eq!(unit.status, Status::Current);
+    assert!(crate::absence::compare(file, &read.units, &parts, &[]).is_empty());
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.no_law && &file[p.start..p.end] == b"<record>2025</record>")
+    );
+    for (old, new) in [
+        ("<head>", "lost<head>"),
+        ("<p>", "<extra/><p>"),
+        ("</p>", "<record>x</record></p>"),
+        ("</i>", "<record/></i>"),
+        ("</head>", "<nr><record/></nr></head>"),
+        ("<record>", "<![CDATA[lost]]><record>"),
+        ("<record>", "lost<record>"),
+        ("</article>", "lost</article>"),
+        ("</article>", "<record/></article>"),
+        ("<head>1</head>", ""),
+        ("<record>2025</record>", ""),
+        ("<record>2025</record>", "<p>More</p>"),
+    ] {
+        let bad = xml.replace(old, new);
+        assert!(first.read(bad.as_bytes()).is_err(), "{bad}");
+        assert!(second.parts(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
 /// What `inputs/retrieval.toml` says about these bytes.
 fn fact(data: &[u8]) -> String {
     format!("bytes = {}\nsha256 = \"{}\"\n", data.len(), sha256(data))
