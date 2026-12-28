@@ -458,3 +458,16 @@ diff -r /tmp/by-description /tmp/by-code
 [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt) has the licence texts of everything in a released core. `python3 rust/licences.py --check` fails when it's out of date, and the same command without `--check` writes it again. Both need Rust 1.88.0 with the component `rust-src` and the targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
 
 A crate can leave out a notice that its own repository has. [`notices/upstream.json`](notices/upstream.json) lists the repository, commit and licence files checked for each crate, and the texts added from there. When you change a crate's version, check its repository again and update that list: until you do, both commands fail.
+
+## Package a source-core release
+
+1. Put `Source.lock`, both Linux musl binaries, `LICENSE`, `NOTICE` and `THIRD-PARTY-LICENSES.txt` in `prepared/`.
+2. In a trusted clone of `checkablelaw/actions` at `../actions`, find the reviewed commit that added this exact lock as `source-check/cores/<version>.lock`. Set `ACTIONS_COMMIT` to its full SHA. Keep its parent in the clone.
+3. From the root of `source-template`, run this with GNU tar and a new output directory:
+
+```sh
+cargo +1.88.0 run --locked --manifest-path rust/Cargo.toml --example package_release -- \
+  prepared ../actions "$ACTIONS_COMMIT" dist
+```
+
+The command checks both binaries against the lock and reads the lock and official caller from the Actions commit. It writes `dist/source-core-<version>.tar.gz` and the individual assets in `dist/source-core-<version>/`. Both contain `source-check.toml` beside `Source.lock`. The CLI uses that file to pair the workflow with the lock. The command publishes nothing.
