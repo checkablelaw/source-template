@@ -363,9 +363,15 @@ In a large law, `absence not proven` can name thousands of places in one line.
 
 ### When an index is complete
 
-An index says `complete: true` when it lists every article of the edition, and every numbered paragraph of each article that has any. `lookup` can then answer `absent_in_edition` without an entry in `outline.json`. You can't set it: the core works it out for each edition, and only for an index with the [days, headings and texts](#days-references-and-other-texts) that your own reader states. In doubt it's `false`. All of these have to hold:
+An index says `complete: true` when it lists every article of the edition and every numbered paragraph. `lookup` can then answer `absent_in_edition` even when `check-inputs` says the entry in `outline.json` alone doesn't prove absence.
 
-- Both readings found the same articles and paragraphs, and two different commands made them.
+To include a schedule outside the articles, put `texts = [{ element = "schedule", in = ["act"] }]` in `[reader.edition]`. Set `path` to the attribute that identifies each article, paragraph and schedule, for example `"@id"`. With `check_coverage = true` in `[reader.second]`, the index records each matching schedule's path, status and byte range in `texts`. A schedule under a different parent does not match. Check `complete` in each built index: a successful build can still leave text unaccounted for.
+
+With `check_coverage = true`, you can also describe `effective_from`, `retroactive_amendments`, `headings` and `references` in `[reader.edition]`. For example, `effective_from = { attribute = "since", paragraphs = "same_status_article" }` lets a paragraph inherit its article's first day if their status matches. Without a rule for retroactive changes, or when the file lacks the metadata element that rule names, the index records `unknown`. Check [these fields](#days-references-and-other-texts) against the file yourself. The second reading doesn't confirm them.
+
+The core checks each edition separately. For a complete index, all of these must hold:
+
+- Both readings found the same articles and paragraphs. If both run programs, they must use different commands.
 - Every other piece of the file is a text your reader states, or a part that the second reading calls `no_law`. No recorded file is outside every edition.
 - Each label stands for one article or paragraph, and none is there twice. An article's label looks exactly like a shape in `article_looks_like`. A paragraph's label is a number, with or without small letters behind it: `2` or `2a`, and not `(2)`, `2.`, `02`, `2(a)`, `2o` or `ii`.
 - No other element has the name that an article or paragraph has in this file, whatever its capitals or prefix. When both readings skip an article, or call it `no_law`, its name still shows it.
@@ -417,7 +423,7 @@ A heading that only mentions an article doesn't count against an index, and neit
 - A wrong name in the `no_law` of `[reader.second]` that does occur in a file isn't refused. With `["title", "annex"]`, an article that stands in an annex can be stated absent. The annex is then among the places in `absence rests on parts without law`, by its bytes and not by its name.
 - XML has to be UTF-8, with ASCII names and without a DOCTYPE.
 - In the BWB register, `status` of an article or paragraph can't be `unknown`, because the BWB marks each article. [When a BWB text has no status](../README.md#when-a-bwb-text-has-no-status) says what to do then.
-- `[reader.edition]` only describes articles and paragraphs. The index has the texts outside them, references and headings when your own reader states them. Only [an index with those](#when-an-index-is-complete) can call itself complete.
+- A preamble outside the articles can keep an edition [incomplete](#when-an-index-is-complete). Include it in `texts` if it has a path of its own.
 - An edition is one file. A publisher that spreads an edition over more files leaves the others in no edition, and each absence then needs a mention of them.
 - Two editions in force and shown on the same days are refused. [Editions without an end date](../README.md#editions-without-an-end-date) says what to do with a publisher such as CELLAR.
 - In a large law, stating an absence can take hundreds of mentions, because each piece of text in an article without paragraphs is a place to read. The answer then stays `not_indexed`.

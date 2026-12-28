@@ -2,9 +2,11 @@
 
 use crate::conf::{Marks, Section, is_name};
 use crate::xml::{Element, parse};
-use crate::{Listed, Reading, Status, Unit, Unreadable, sha512, unreadable};
+use crate::{Listed, OtherText, Reading, Status, Unit, Unreadable, sha512, unreadable};
 use std::borrow::Cow;
 use std::collections::HashSet;
+
+mod fields;
 
 /// An element and the elements it may stand directly in: `para in article`.
 #[derive(Debug)]
@@ -29,12 +31,15 @@ enum Other {
 #[derive(Debug)]
 pub struct Mapping {
     format: String,
+    check_coverage: bool,
+    fields: fields::Fields,
     root: String,
     work: Option<Value>,
     edition: Option<Value>,
     article: Place,
     article_number: Vec<Value>,
     paragraph: Option<(Place, Vec<Value>)>,
+    texts: Vec<Place>,
     path: Option<String>,
     marks: Option<Marks>,
     skip: Vec<String>,
@@ -58,7 +63,7 @@ pub struct ListMapping {
 
 impl Mapping {
     /// `[reader.edition]`.
-    pub fn new(own: &Section) -> Result<Self, String> {
+    pub fn new(own: &Section, check_coverage: bool) -> Result<Self, String> {
         let article = own.need_section("article")?;
         let paragraph = own.section("paragraph");
         let paragraph = paragraph.map(|at| Ok::<_, String>((place(&at)?, values(&at)?)));
@@ -69,14 +74,27 @@ impl Mapping {
                 own.name
             ))
         });
+        let texts = own
+            .sections("texts")
+            .iter()
+            .map(place)
+            .collect::<Result<Vec<_>, _>>()?;
+        if !texts.is_empty() && (!check_coverage || path.is_none()) {
+            return Err(
+                "reader.edition.texts needs path and reader.second.check_coverage = true".into(),
+            );
+        }
         Ok(Mapping {
             format: own.need("format")?.into(),
+            check_coverage,
+            fields: fields::Fields::new(own, check_coverage)?,
             root: own.need_name("root")?,
             work: optional(own, "work")?,
             edition: optional(own, "edition")?,
             article: place(&article)?,
             article_number: values(&article)?,
             paragraph: paragraph.transpose()?,
+            texts,
             path: path.transpose()?,
             marks: own.marks()?,
             skip: own.names("skip")?,
@@ -117,7 +135,9 @@ impl Mapping {
         let (work, edition) = (name(&self.work)?, name(&self.edition)?);
 
         let mut units: Vec<Unit> = Vec::new();
+        let mut texts = Vec::new();
         let mut unit_of: Vec<Option<usize>> = vec![None; elements.len()];
+        let mut evidence = self.fields.collect(&elements, data, self)?;
         let mut skipped = vec![false; elements.len()];
         let mut paths = HashSet::new();
         for (at, element) in elements.iter().enumerate().skip(1) {
@@ -129,11 +149,16 @@ impl Mapping {
             let inside = elements[parent].name;
             let paragraph = self.paragraph.as_ref();
             let paragraph = paragraph.filter(|(place, _)| place.element == element.name);
+            let text = self
+                .texts
+                .iter()
+                .any(|p| p.element == element.name && p.allows(inside));
             let numbers = match paragraph {
-                Some((place, numbers)) if place.allows(inside) => numbers,
+                Some((place, numbers)) if place.allows(inside) => Some(numbers),
                 None if self.article.element == element.name && self.article.allows(inside) => {
-                    &self.article_number
+                    Some(&self.article_number)
                 }
+                None if text && self.article.element != element.name => None,
                 None if self.article.element != element.name => {
                     let numbers = self.paragraph.iter().flat_map(|(_, numbers)| numbers);
                     let mut numbers = numbers.chain(&self.article_number);
@@ -146,7 +171,9 @@ impl Mapping {
                 }
                 _ => return Err(refuse(element)),
             };
-            let number = first(&elements, at, numbers)?.ok_or(refuse(element))?;
+            let number = numbers
+                .map(|values| first(&elements, at, values)?.ok_or(refuse(element)))
+                .transpose()?;
             if element.self_closing {
                 return Err(refuse(element));
             }
@@ -168,6 +195,7 @@ impl Mapping {
                     (own.ok_or(refuse(element))?.to_string(), parents.collect())
                 }
                 None => {
+                    let number = number.as_ref().ok_or(refuse(element))?;
                     let parents: Vec<String> =
                         article.iter().map(|&a| units[a].path[1..].into()).collect();
                     let above: String = parents.iter().map(|parent| format!("/{parent}")).collect();
@@ -194,6 +222,28 @@ impl Mapping {
             } else {
                 own.unwrap_or(Status::Unknown)
             };
+            let mut more = Vec::new();
+            if self.check_coverage {
+                let parent = article.map(|i| &units[i]);
+                let day = self.fields.day(element, own, status, parent)?;
+                more.push(("effective_from".into(), day));
+                let changes = evidence.changes(at, parent);
+                more.push(("retroactive_amendments".into(), changes));
+                if number.is_some() {
+                    evidence.add_unit_fields(at, &around, &mut more);
+                }
+            }
+            let Some(number) = number else {
+                texts.push(OtherText {
+                    kind: Some(element.name.into()),
+                    path,
+                    start: element.start,
+                    end: element.end,
+                    status,
+                    more,
+                });
+                continue;
+            };
             unit_of[at] = Some(units.len());
             let (article, paragraph) = match article {
                 Some(article) => (units[article].article.clone(), Some(number)),
@@ -207,16 +257,17 @@ impl Mapping {
                 start: element.start,
                 end: element.end,
                 status,
-                more: Vec::new(),
+                more,
             });
         }
+        evidence.check_owners(&elements)?;
         match units.is_empty() {
             true => Err(unreadable("no_articles", 0)),
             false => Ok(Reading {
                 work,
                 edition,
                 units,
-                texts: None,
+                texts: (!self.texts.is_empty()).then_some(texts),
             }),
         }
     }

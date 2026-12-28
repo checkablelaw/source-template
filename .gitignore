@@ -3,3 +3,7 @@ __pycache__/
 rust/target/
 reader/target/
 package/
+/inputs/*
+!/inputs/PROVENANCE.md
+!/inputs/retrieval.toml
+!/inputs/EX-LANTERN/

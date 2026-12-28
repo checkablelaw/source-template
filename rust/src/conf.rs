@@ -191,9 +191,25 @@ impl Settings {
                 return Err("'reader.unit' can only be sibling_elements. Leave it out when each unit is one element".into());
             }
         };
-        let edition = reader.section("edition").map(|own| Mapping::new(&own));
+        let second = reader.section("second");
+        let check_coverage = second
+            .as_ref()
+            .and_then(|s| s.own.get("check_coverage"))
+            .and_then(Value::bool)
+            == Some(true);
+        if check_coverage
+            && (reader.section("edition").is_none()
+                || programs[0].is_some()
+                || programs[2].is_some()
+                || runs)
+        {
+            return Err("'reader.second.check_coverage' needs a described edition and second reading, with one element per unit".into());
+        }
+        let edition = reader
+            .section("edition")
+            .map(|own| Mapping::new(&own, check_coverage));
         let list = reader.section("list").map(|own| ListMapping::new(&own));
-        let second = reader.section("second").map(|own| Scan::new(&own));
+        let second = second.map(|own| Scan::new(&own));
         Ok(Settings {
             edition: edition.transpose()?,
             list: list.transpose()?,

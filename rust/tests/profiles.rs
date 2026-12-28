@@ -388,6 +388,39 @@ fn a_case_without_an_extent_expects_a_whole_element() {
 }
 
 #[test]
+fn a_document_case_can_prove_the_exact_xml_bytes_without_quoting_them() {
+    let xml = r#"<section number="1">Os fabricantes de lanternas fixaram os preços.</section>"#;
+    let literal = format!("text = '{xml}'");
+    let hash = format!("text_sha256 = '{}'", sha256(xml.as_bytes()));
+    let proof = format!("{hash}\ntext_bytes = 77");
+    let cases = "tests/cases.toml";
+    let papers = Copy::of("document");
+    papers.change(cases, &literal, &proof);
+    papers.run(&["build-package", "verified"]).unwrap();
+    for bad in [
+        hash.clone(),
+        proof.replace(
+            &sha256(xml.as_bytes()),
+            &sha256(xml.as_bytes()).to_uppercase(),
+        ),
+        "text_bytes = 77".into(),
+        format!("{proof}\n{literal}"),
+        format!("{hash}\ntext_bytes = 76"),
+        proof.replace(
+            &sha256(xml.as_bytes()),
+            &sha256(xml.replace("fixaram", "mudaram").as_bytes()),
+        ),
+    ] {
+        let wrong = Copy::of("document");
+        wrong.change(cases, &literal, &bad);
+        assert!(wrong.run(&["build-package", "out"]).is_err(), "{bad}");
+    }
+    papers.change(cases, "end = 177", "end = 176");
+    let error = papers.run(&["build-package", "short"]).unwrap_err();
+    assert!(error.contains("case_differs_from_file"), "{error}");
+}
+
+#[test]
 fn a_package_keeps_the_status_of_a_text_that_it_leaves_out() {
     let papers = Copy::of("document");
     let paper = "inputs/kst-90001-7.xml";
@@ -575,6 +608,10 @@ fn a_whole_element_with_an_uncertain_end_is_offered_without_its_words() {
     // The reason belongs to this passage, so an answer about another one doesn't repeat it.
     let other = papers.run(&["lookup", "kst-90001-7", "2"]).unwrap();
     assert!(!other.contains("may belong"), "{other}");
+    let xml = r#"<section number="1" end="unsure">Every harbour lights one lantern.</section>"#;
+    papers.change("tests/cases.toml", "outcome = \"found\"\nfile = \"inputs/kst-90001-7.xml\"", "outcome = \"end_not_certain\"\nextent = \"element_with_uncertain_end\"\nfile = \"inputs/kst-90001-7.xml\"")
+        .change("tests/cases.toml", "end = 213\ntext = '<section number=\"1\">Every harbour lights one lantern.</section>'", &format!("end = {}\ntext_bytes = {}\ntext_sha256 = '{}'", 150 + xml.len(), xml.len(), sha256(xml.as_bytes())));
+    papers.run(&["build-package", "out"]).unwrap();
 }
 
 #[test]

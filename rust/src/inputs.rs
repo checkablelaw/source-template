@@ -25,6 +25,8 @@ const FORMER: [&str; 4] = [
 /// A Source's files as they were when the command started. Each is read once and never again, so
 /// the bytes that were checked are the bytes in the package, whatever happens on disk.
 pub struct Inputs {
+    pub(crate) diagnostics: crate::diagnostics::Diagnostics,
+    dataset: Option<Rc<Manifest>>,
     root: PathBuf,
     files: BTreeMap<String, Result<Bytes, String>>,
     present: BTreeSet<String>,
@@ -32,11 +34,24 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// Only the files beside `inputs/`.
+    /// Resolve the declaration once, before any reader runs.
     pub(crate) fn settings(root: &Path) -> Result<Self, String> {
         only_new_files(root)?;
         let mut files = BTreeMap::new();
+        let dataset = root
+            .join("Dataset.toml")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+            .then(|| crate::manifest::dataset_manifest(root))
+            .transpose()?
+            .map(|(manifest, data)| {
+                files.insert("Dataset.toml".into(), Ok(Rc::new(data)));
+                Rc::new(manifest)
+            });
         for name in SETTINGS {
+            if dataset.is_some() && name == "Source.toml" {
+                continue;
+            }
             let data = read_file(root, name);
             // One that isn't there can be fine, but a link or a pipe never counts as absent.
             if data
@@ -48,6 +63,8 @@ impl Inputs {
             files.insert(name.to_string(), data.map(Rc::new));
         }
         Ok(Inputs {
+            diagnostics: Default::default(),
+            dataset,
             root: root.into(),
             files,
             present: BTreeSet::new(),
@@ -57,34 +74,79 @@ impl Inputs {
 
     /// The same settings with every recorded file, after the Source's own check of them.
     pub(crate) fn checked(&self, readers: &Readers) -> Result<Self, String> {
+        let mut inputs = self.snapshot()?;
+        if let Some(check) = &readers.inputs {
+            check(&inputs).map_err(|error| one_line(&error))?;
+        }
+        let manifest = self.manifest()?;
+        if manifest.generate_provenance {
+            let name = OUR_RECORDS[0];
+            let page = crate::source::provenance(&manifest.facts, &inputs)?;
+            inputs.files.insert(name.into(), Ok(Rc::new(page)));
+            inputs.present.insert(name.into());
+        }
+        Ok(inputs)
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Self, String> {
         let mut files = self.files.clone();
         let mut present = BTreeSet::new();
-        files_below(&self.root, "inputs", &mut present)?;
+        if self.dataset.is_some() {
+            let mut originals = BTreeSet::new();
+            if self.root.join("originals").symlink_metadata().is_ok() {
+                files_below(&self.root, "originals", &mut originals)?;
+            }
+            for file in originals {
+                let id = file.replacen("originals/", "inputs/", 1);
+                if OUR_RECORDS.contains(&id.as_str()) {
+                    return Err(format!("unlisted_file\t{file}"));
+                }
+                present.insert(id);
+            }
+            for id in OUR_RECORDS {
+                if self.root.join(maker_path(id)).symlink_metadata().is_ok() {
+                    present.insert(id.into());
+                }
+            }
+        } else {
+            files_below(&self.root, "inputs", &mut present)?;
+        }
+        let read = |id: &str| read_file(&self.root, &self.local_path(id));
         for name in OUR_RECORDS.iter().filter(|name| present.contains(**name)) {
-            files.insert(name.to_string(), Ok(Rc::new(read_file(&self.root, name)?)));
+            files.insert(name.to_string(), Ok(Rc::new(read(name)?)));
         }
         let recorded = match files.get(OUR_RECORDS[1]) {
-            Some(record) => record.clone().and_then(|record| {
-                let rows = rows(toml(OUR_RECORDS[1], &record)?, OUR_RECORDS[1])?;
-                retrieval(&rows)
-            }),
+            Some(record) => record
+                .clone()
+                .and_then(|record| Self::parse_record(&record)),
             None => Err(format!("{} isn't there", OUR_RECORDS[1])),
         };
         for path in recorded.iter().flat_map(BTreeMap::keys) {
             if present.contains(path) && !files.contains_key(path) {
-                files.insert(path.clone(), Ok(Rc::new(read_file(&self.root, path)?)));
+                files.insert(path.clone(), Ok(Rc::new(read(path)?)));
             }
         }
-        let inputs = Inputs {
+        Ok(Inputs {
+            diagnostics: self.diagnostics.clone(),
+            dataset: self.dataset.clone(),
             root: self.root.clone(),
             files,
             present,
             recorded,
-        };
-        if let Some(check) = &readers.inputs {
-            check(&inputs).map_err(|error| one_line(&error))?;
+        })
+    }
+
+    pub(crate) fn local_path(&self, id: &str) -> String {
+        if self.dataset.is_some() {
+            maker_path(id)
+        } else {
+            id.to_owned()
         }
-        Ok(inputs)
+    }
+
+    pub(crate) fn parse_record(record: &[u8]) -> Result<BTreeMap<String, Row>, String> {
+        let name = OUR_RECORDS[1];
+        retrieval(&rows(toml(name, record)?, name)?)
     }
 
     /// One file by its path from the Source's folder, such as `Source.toml` or `inputs/act.xml`.
@@ -129,9 +191,15 @@ impl Inputs {
 
     /// The facts and the reader in `Source.toml`.
     pub(crate) fn manifest(&self) -> Result<Manifest, String> {
+        if let Some(dataset) = &self.dataset {
+            return Ok((**dataset).clone());
+        }
         let name = "Source.toml";
         let data = self.bytes(name)?;
         let source = toml(name, &data)?;
+        if source.get("datasets").is_some() {
+            return Err("Run this command in datasets/<name>. Run manifest in the Source root to list the datasets.".into());
+        }
         let all = |faults: Vec<Fault>| lines(&faults, name, &data);
         if members(&source).map_err(all)?.is_some() {
             return Err(
@@ -166,6 +234,15 @@ impl Inputs {
     /// The rows of `inputs/retrieval.toml` by path.
     pub(crate) fn recorded(&self) -> Result<&BTreeMap<String, Row>, String> {
         self.recorded.as_ref().map_err(String::clone)
+    }
+}
+
+/// Retrieval records and answers keep the original package identifiers byte for byte.
+pub(crate) fn maker_path(id: &str) -> String {
+    if OUR_RECORDS.contains(&id) {
+        id.trim_start_matches("inputs/").to_owned()
+    } else {
+        id.replacen("inputs/", "originals/", 1)
     }
 }
 

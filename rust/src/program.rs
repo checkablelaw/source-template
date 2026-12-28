@@ -23,6 +23,7 @@ pub fn ask(command: &[String], kind: &str, data: &[u8]) -> Result<Value, String>
     let first = around.or_else(|| words.next()).unwrap_or_default();
     // The program's own error text can quote the law, so it's left out and the author runs it again.
     let mut child = Command::new(first)
+        .env_remove("CHECKABLE_DIAGNOSTICS")
         .args(words)
         .arg(kind)
         .stdin(Stdio::piped())

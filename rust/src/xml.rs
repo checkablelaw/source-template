@@ -83,6 +83,14 @@ pub(crate) fn plain(raw: &str) -> Option<String> {
 
 /// Every element in the order of the file, the root first.
 pub fn parse(data: &[u8]) -> Result<Vec<Element<'_>>, Unreadable> {
+    parse_with_text(data, |_, _| {})
+}
+
+/// Report decoded text runs in reading order, including those after an inline element.
+pub(crate) fn parse_with_text(
+    data: &[u8],
+    mut report: impl FnMut(usize, &str),
+) -> Result<Vec<Element<'_>>, Unreadable> {
     let source = std::str::from_utf8(data).map_err(|error| malformed(error.valid_up_to()))?;
     let forbidden = |c: char| (c < ' ' && !is_space(c)) || matches!(c, '\u{FFFE}' | '\u{FFFF}');
     if let Some(at) = source.find(forbidden) {
@@ -100,7 +108,9 @@ pub fn parse(data: &[u8]) -> Result<Vec<Element<'_>>, Unreadable> {
             let raw = parser.until_or_end("<");
             match open.last() {
                 Some(&inside) if !raw.contains("]]>") => {
-                    elements[inside].text.push_str(&decode(raw, start, false)?);
+                    let text = decode(raw, start, false)?;
+                    report(start, &text);
+                    elements[inside].text.push_str(&text);
                 }
                 None if raw.chars().all(is_space) => {}
                 _ => return Err(malformed(start)),
@@ -113,7 +123,9 @@ pub fn parse(data: &[u8]) -> Result<Vec<Element<'_>>, Unreadable> {
         } else if parser.eat("<![CDATA[") {
             let &inside = open.last().ok_or(malformed(start))?;
             let raw = parser.until("]]>", start)?;
-            elements[inside].text.push_str(&line_ends(raw));
+            let text = line_ends(raw);
+            report(start, &text);
+            elements[inside].text.push_str(&text);
         } else if parser.eat("<!") {
             let doctype = parser.rest().starts_with("DOCTYPE") && elements.is_empty();
             return Err(match doctype {

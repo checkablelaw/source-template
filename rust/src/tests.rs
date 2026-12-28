@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod attribution;
 mod cited_address;
 mod complete;
+mod document;
 mod edition_address;
 mod law_format;
 mod makers_word;
@@ -28,6 +29,32 @@ mod own_check;
 mod raised_number;
 mod status;
 mod withdrawn;
+
+fn advice(root: &Path, own: impl FnOnce(&mut Readers)) -> Vec<(String, String)> {
+    let diagnostics = crate::diagnostics::Diagnostics::enabled();
+    let answer = crate::command::execute(root, &["check-inputs".into()], own, diagnostics.clone())
+        .unwrap_or_else(|failure| match failure {
+            Failure::Usage(problem) | Failure::Source(problem) => panic!("{problem}"),
+        });
+    let path = root.join("report.json");
+    diagnostics
+        .write(&path, None, root.join("Dataset.toml").is_file())
+        .unwrap();
+    let report = Json::parse(&fs::read(&path).unwrap()).unwrap();
+    fs::remove_file(path).unwrap();
+    report
+        .get("diagnostics")
+        .unwrap()
+        .items()
+        .iter()
+        .map(|row| {
+            let field = |key| row.get(key).unwrap().text().unwrap();
+            assert_eq!(field("severity"), "warning");
+            assert!(answer.lines().any(|line| line == field("message")));
+            (field("code").to_string(), field("message").to_string())
+        })
+        .collect()
+}
 
 const CONF: &str = r#"
 [reader]
@@ -180,9 +207,9 @@ works = [{{
             file = {{path = "inputs/A.xml"}}}}]}}]"#
         );
         fs::write(root.join("Source.toml"), facts + &self.conf).unwrap();
-        let text = "<para number='1'>Dry.</para>";
-        let start = self.law.find(text).unwrap();
-        let end = start + text.len();
+        let end = self.law.find(">Dry.</para>").unwrap() + ">Dry.</para>".len();
+        let start = self.law[..end].rfind("<para ").unwrap();
+        let text = &self.law[start..end];
         let marked = self.law.contains("<article number='1' status='valid'>");
         let status = match marked && self.conf.contains("\nstatus =") {
             true => "current",
@@ -3744,6 +3771,74 @@ fn a_download_with_the_publishers_digest_is_verified_by_its_list() {
 }
 
 #[test]
+fn a_verified_observation_needs_the_list_that_vouches_for_its_bytes() {
+    for (manifest, digest, size, accepted) in [
+        ("inputs/list.xml", true, "", true),
+        ("inputs/X/manifest.xml", true, "", false),
+        ("inputs/A.xml", true, "", false),
+        ("", true, "", false),
+        ("inputs/list.xml", false, "", false),
+        ("inputs/list.xml", true, "size = 1,", false),
+    ] {
+        let built = one_day(&[], |root, readers| {
+            let bytes = fs::read(root.join("inputs/A.xml")).unwrap();
+            if digest {
+                let hash = sha512(&bytes);
+                let stated = format!(r#"file = {{publisher_sha512 = "{hash}", path"#);
+                swap(root, "Source.toml", "file = {path", &stated);
+                relist(readers, move |rows| rows[0].sha512 = Some(hash.clone()));
+            }
+            let list = if manifest.is_empty() {
+                String::new()
+            } else {
+                format!(r#"manifest = "{manifest}","#)
+            };
+            let seen = format!(
+                r#"observations = [{{observed_at = "2025-01-01T00:00:00+00:00", origin = "publisher", url = "{ADDRESS}", verified = true, {list} file = {{{size} path = "inputs/A.xml", sha256 = "{}"}}}}], held"#,
+                sha256(&bytes)
+            );
+            swap(root, "Source.toml", "held", &seen);
+        });
+        if accepted {
+            built.unwrap();
+        } else {
+            assert!(
+                built.unwrap_err().starts_with("unverified_observation\t"),
+                "{manifest}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_list_cannot_take_credit_for_a_digest_only_in_the_first() {
+    let built = seen(|root, readers| {
+        let hash = sha512(&fs::read(root.join("inputs/A.xml")).unwrap());
+        let stated = format!(r#"file = {{publisher_sha512 = "{hash}", path"#);
+        swap(root, "Source.toml", "file = {path", &stated);
+        relist(readers, move |rows| rows[0].sha512 = Some(hash.clone()));
+        let text = "<digests/>";
+        fs::write(root.join("inputs/digests.xml"), text).unwrap();
+        let record = root.join("inputs/retrieval.toml");
+        let rows = fs::read_to_string(&record).unwrap();
+        fs::write(
+            record,
+            rows + &row("inputs/digests.xml", text.as_bytes(), ""),
+        )
+        .unwrap();
+        let list = r#"digest_list = {path = "inputs/digests.xml"}, publisher_manifest"#;
+        swap(root, "Source.toml", "publisher_manifest", list);
+        readers.digests = Box::new(|_| Ok(Ok(vec![])));
+    });
+    assert_eq!(
+        built.unwrap().get("observations").unwrap().array().unwrap()[0]
+            .get("manifest")
+            .and_then(Value::text),
+        Some("inputs/list.xml")
+    );
+}
+
+#[test]
 fn a_download_nobody_recorded_is_refused_when_shown_is_unknown() {
     let time = "2026-01-02T10:00:00Z";
     let url = "https://tides.example.invalid/A.xml";
@@ -3827,7 +3922,7 @@ fn an_observation_of_other_bytes_is_refused() {
 
 #[test]
 fn an_unknown_key_in_a_case_is_refused() {
-    for key in ["as_known_onn", "titel", "works"] {
+    for key in ["as_known_onn", "titel", "works", "text_sha256", "sha256"] {
         let built = one_day(&[], |root, _| {
             let more = format!(r#"{key} = "2024-01-01", outcome = "found""#);
             swap(root, "tests/cases.toml", r#"outcome = "found""#, &more);
@@ -3838,6 +3933,41 @@ fn an_unknown_key_in_a_case_is_refused() {
             problem.starts_with("unknown_key\ttests/cases.toml, ") && problem.contains(&said),
             "{problem}"
         );
+    }
+}
+
+#[test]
+fn found_fingerprint_checks_the_file_and_the_answer() {
+    let full = "15933bfcc40c6bbaf3e30e44a9f6680ea5607568ce3640a8e2abe5995019a597";
+    let short = "c4745233cecb569d0d64eabfcea4243dfa83d3dc37572a5c3b47d78f55a0ffc1";
+    let run = |hash: &str, len, end, edition: &str, paragraph: &str| {
+        one_day(&[], |root, _| {
+            swap(
+                root,
+                "tests/cases.toml",
+                r#"edition = "A", text = "<para number='1'>Tide A.</para>", start = 82, end = 113"#,
+                &format!(
+                    r#"edition = "{edition}", text_sha256 = "{hash}", text_bytes = {len}, start = 82, end = {end}"#
+                ),
+            );
+            swap(
+                root,
+                "tests/cases.toml",
+                r#"paragraph = "1""#,
+                &format!(r#"paragraph = "{paragraph}""#),
+            );
+        })
+    };
+    run(full, 31, 113, "A", "1").unwrap();
+    for (result, reason) in [
+        (run(short, 31, 113, "A", "1"), "case_differs_from_file"),
+        (run(full, 30, 113, "A", "1"), "case_differs_from_file"),
+        (run(full, 31, 113, "B", "1"), "isn't held"),
+        (run(full, 31, 113, "A", "2"), "answer_differs_from_case"),
+        (run(short, 30, 112, "A", "1"), "answer_differs_from_case"),
+    ] {
+        let problem = result.unwrap_err();
+        assert!(problem.contains(reason), "{problem}");
     }
 }
 

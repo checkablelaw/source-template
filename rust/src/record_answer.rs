@@ -6,7 +6,7 @@ use crate::json::{Value, object};
 use crate::proof::{Format, day_of, letters, lies_in, words_outside};
 use crate::record::{Basis, Detail, Extent, Link, MadeBy, Passage, Place, Region, Stated, Text};
 use crate::records::{
-    Document, FirstDay, Held, Options, Profile, Records, Snapshot, Version, only, speaks,
+    Document, FirstDay, Held, Options, Profile, Records, Snapshot, Support, Version, only, speaks,
 };
 use crate::source::{
     Finding, add_our_records, json_line, need, need_list, need_text, one_line, refuse,
@@ -15,6 +15,19 @@ use crate::source::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
+
+fn case_bytes_match(case: &Value, bytes: Option<&[u8]>, place: &str) -> Result<bool, String> {
+    let Some(bytes) = bytes else { return Ok(false) };
+    if case.get("text_sha256").is_none() && case.get("text_bytes").is_none() {
+        return Ok(need_text(case, "text", place)?.as_bytes() == bytes);
+    }
+    if case.get("text").is_some() {
+        return Err(format!("{place}: give text or its fingerprint, not both"));
+    }
+    let digest = need_text(case, "text_sha256", place)?;
+    let count = need(case, "text_bytes", place)?.offset();
+    Ok(count == Some(bytes.len()) && digest == sha256(bytes))
+}
 
 impl Profile {
     /// Not a contract the Engine knows, so it refuses the package instead of reading it as law.
@@ -88,15 +101,22 @@ impl Records {
         };
         let edition = content.filter(|_| document.edition.is_some());
         let rests = object([
-            ("id", content.map(|held| self.id_rests_on(held)).into()),
+            (
+                "id",
+                content
+                    .map(|held| self.id_rests_on(held).description())
+                    .into(),
+            ),
             (
                 "edition",
-                edition.map(|held| self.edition_rests_on(held)).into(),
+                edition
+                    .map(|held| self.edition_rests_on(held).description())
+                    .into(),
             ),
             (
                 "language",
                 content
-                    .map(|held| self.language_rests_on(held, language))
+                    .map(|held| self.language_rests_on(held, language).description())
                     .into(),
             ),
         ]);
@@ -117,16 +137,31 @@ impl Records {
             ("application", self.application(document, snapshot)),
         ]);
         let mut dates = Vec::new();
+        let mut positions = BTreeMap::new();
         let (mut places, mut speaks, mut links) = (Vec::new(), Vec::new(), Vec::new());
         for held in self.held(snapshot) {
             for (source, record) in self.said_about(held) {
                 for (role, stated) in &record.dates {
-                    dates.push(object([
+                    let day = day_of(&stated.value);
+                    let date = object([
                         ("date", role.name().into()),
-                        ("day", day_of(&stated.value).into()),
+                        ("day", day.clone().into()),
                         ("as_written", stated.value.as_str().into()),
                         ("stated_in", place(source, &stated.at)),
-                    ]));
+                    ]);
+                    // Paired XML files can repeat a date. Keep its position, but cite
+                    // the separate metadata even when the body was listed first.
+                    if self.paired_xml {
+                        let key = (role, day.unwrap_or_else(|| stated.value.clone()));
+                        let at = *positions.entry(key).or_insert(dates.len());
+                        if at < dates.len() {
+                            if record.text.is_none() {
+                                dates[at] = date;
+                            }
+                            continue;
+                        }
+                    }
+                    dates.push(date);
                 }
             }
             let Some(record) = held.record() else {
@@ -245,7 +280,7 @@ impl Records {
                 ("path", held.path.as_str().into()),
                 ("sha256", held.sha256.as_str().into()),
                 ("digest_checked_against", against.into()),
-                ("id_rests_on", self.id_rests_on(held).into()),
+                ("id_rests_on", self.id_rests_on(held).description().into()),
             ])
         };
         let files = self.held(snapshot).map(file).collect();
@@ -649,11 +684,11 @@ impl Records {
     pub fn describe(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.profile == Profile::Document && self.lists.is_empty() {
-            lines.push(
+            lines.push(self.inputs.diagnostics.warning("no_publisher_list", None,
                 "no publisher list\tinputs/retrieval.toml is this Source's own record, so nothing says which \
                  editions or files are missing"
                     .into(),
-            );
+            ));
         }
         for (document, version) in self.versions() {
             let name = self.name_of(document, version);
@@ -678,7 +713,11 @@ impl Records {
             }
             for (role, days) in days.iter().filter(|(_, days)| days.len() > 1) {
                 let days: Vec<&str> = days.iter().map(String::as_str).collect();
-                lines.push(format!("dates differ\t{name}\t{role} {}", days.join(", ")));
+                lines.push(self.inputs.diagnostics.warning(
+                    "dates_differ",
+                    None,
+                    format!("dates differ\t{name}\t{role} {}", days.join(", ")),
+                ));
             }
         }
         lines
@@ -709,33 +748,45 @@ impl Records {
         });
         for (held, what, _) in self.unread(snapshot) {
             let (path, what) = (one_line(&held.path), one_line(&what));
-            lines.push(format!("not read\t{path}\t{what}"));
+            lines.push(self.inputs.diagnostics.warning(
+                "not_read",
+                Some(&held.path),
+                format!("not read\t{path}\t{what}"),
+            ));
         }
         for held in self.held(snapshot) {
             if !self.publisher_digest_known(held) {
                 let path = one_line(&held.path);
-                lines.push(format!("own digest only\t{path}\tSHA-256 {}", held.sha256));
+                lines.push(self.inputs.diagnostics.warning(
+                    "own_digest_only",
+                    Some(&held.path),
+                    format!("own digest only\t{path}\tSHA-256 {}", held.sha256),
+                ));
             }
             if let Some(why) = self.unconfirmed(held) {
                 let path = one_line(&held.path);
-                lines.push(format!("place not confirmed\t{path}\t{why}. So no package"));
+                lines.push(self.inputs.diagnostics.warning(
+                    "place_not_confirmed",
+                    Some(&held.path),
+                    format!("place not confirmed\t{path}\t{why}. So no package"),
+                ));
             }
             let uncertain = held.passages();
             let uncertain = uncertain.filter(|own| !own.has_certain_end() && !own.is_shortened());
             let uncertain = uncertain.count();
             if uncertain > 0 {
                 let path = one_line(&held.path);
-                lines.push(format!(
+                lines.push(self.inputs.diagnostics.warning("end_not_certain", Some(&held.path), format!(
                     "end not certain\t{path}\t{uncertain} passage(s) without a marked end, so lookup never gives their words"
-                ));
+                )));
             }
             let shortened = held.passages().filter(|own| own.is_shortened()).count();
             if shortened > 0 {
                 let path = one_line(&held.path);
-                lines.push(format!(
+                lines.push(self.inputs.diagnostics.warning("shortened", Some(&held.path), format!(
                     "shortened\t{path}\t{shortened} passage(s) leave out the last part of their element. Only your \
                      reader says that it doesn't belong there"
-                ));
+                )));
             }
         }
         let (Some(held), Profile::Document) = (content, self.profile) else {
@@ -743,16 +794,25 @@ impl Records {
         };
         let language = version.language.as_deref().unwrap_or_default();
         let mut rests = vec![
-            ("id", self.id_rests_on(held)),
-            ("language", self.language_rests_on(held, language)),
+            ("id", "id_rests_on", self.id_rests_on(held)),
+            (
+                "language",
+                "language_rests_on",
+                self.language_rests_on(held, language),
+            ),
         ];
         if document.edition.is_some() {
-            rests.push(("edition", self.edition_rests_on(held)));
+            rests.push(("edition", "edition_rests_on", self.edition_rests_on(held)));
         }
-        for (what, on) in rests.into_iter().filter(|(_, on)| *on != "the file itself") {
-            lines.push(format!(
-                "{what} rests on\t{}\t{on}, so nothing notices other bytes under that name",
-                one_line(&held.path)
+        for (what, code, on) in rests.into_iter().filter(|(_, _, on)| *on != Support::File) {
+            let on = on.description();
+            lines.push(self.inputs.diagnostics.warning(
+                code,
+                Some(&held.path),
+                format!(
+                    "{what} rests on\t{}\t{on}, so nothing notices other bytes under that name",
+                    one_line(&held.path)
+                ),
             ));
         }
     }
@@ -829,9 +889,21 @@ impl Records {
                 "extent",
                 "left_out",
                 "text",
+                "text_bytes",
+                "text_sha256",
                 "paragraphs",
             ];
             only(case, &known, &place)?;
+            let passage_case = matches!(
+                outcome.as_str(),
+                "found" | "found_by_order" | "end_not_certain"
+            );
+            let fingerprint = case.get("text_sha256").is_some() || case.get("text_bytes").is_some();
+            if fingerprint && (!passage_case || case.get("on_page").is_some()) {
+                return Err(format!(
+                    "{place}: a fingerprint needs a passage with byte offsets"
+                ));
+            }
             let optional = |key| case.get(key).and_then(Value::text);
             let numbers = match case.get("numbers") {
                 None => Vec::new(),
@@ -886,7 +958,7 @@ impl Records {
                 if own != need_list(case, "paragraphs", &place)? {
                     differs("paragraphs");
                 }
-            } else if outcome.starts_with("found") || outcome == "end_not_certain" {
+            } else if passage_case {
                 let candidate = answer.get("candidates").and_then(Value::array);
                 let passage = match candidate {
                     Some([one]) => one,
@@ -894,12 +966,23 @@ impl Records {
                 };
                 let at = need(passage, "stated_in", &place)?;
                 let file = need_text(case, "file", &place)?;
-                let text = need_text(case, "text", &place)?;
                 let offset = |key| case.get(key).and_then(Value::offset);
-                if let (Some(held), Some(start), Some(end)) =
-                    (self.files.get(&file), offset("start"), offset("end"))
-                    && held.data.get(start..end) != Some(text.as_bytes())
-                {
+                let bytes = self
+                    .files
+                    .get(&file)
+                    .and_then(|held| held.data.get(offset("start")?..offset("end")?));
+                let own = passage.get("text").and_then(Value::text).map(str::as_bytes);
+                let expected = if case.get("on_page").is_some() {
+                    Some(
+                        need(case, "text", &place)?
+                            .text()
+                            .ok_or_else(|| format!("{place}: expected text"))?
+                            .as_bytes(),
+                    )
+                } else {
+                    bytes
+                };
+                if case.get("on_page").is_none() && !case_bytes_match(case, expected, &place)? {
                     findings.push(("case_differs_from_file", title.clone()));
                     continue;
                 }
@@ -913,8 +996,8 @@ impl Records {
                         differs(key);
                     }
                 }
-                let own = passage.get("text");
-                if own.is_some() && own != case.get("text") {
+                // An uncertain end gives a location but deliberately no quotation.
+                if (own.is_some() || outcome != "end_not_certain") && own != expected {
                     differs("text");
                 }
                 // On a page no element shows where a passage ends, so there the case has to say it.
@@ -931,17 +1014,26 @@ impl Records {
                         "extent: the case says {expected}, the reader {own}"
                     ));
                 }
-                let rest = passage.get("left_out").map(|rest| {
-                    let at = |key| rest.get(key).and_then(Value::offset).unwrap_or_default();
-                    let words = self.files.get(&file).and_then(|held| {
-                        let words = held.data.get(at("start")..at("end"))?;
-                        Some(String::from_utf8_lossy(words).into_owned())
-                    });
-                    Value::Array(vec![at("start").into(), at("end").into(), words.into()])
-                });
-                let stated = case.get("left_out");
-                if rest != stated.map(|rest| members(rest, ["start", "end", "text"])) {
-                    differs("left_out");
+                match (passage.get("left_out"), case.get("left_out")) {
+                    (None, None) => (),
+                    (Some(rest), Some(stated)) => {
+                        only(
+                            stated,
+                            &["start", "end", "text", "text_sha256", "text_bytes"],
+                            &place,
+                        )?;
+                        let at = |key| rest.get(key).and_then(Value::offset);
+                        let bytes = self
+                            .files
+                            .get(&file)
+                            .and_then(|held| held.data.get(at("start")?..at("end")?));
+                        if members(rest, ["start", "end"]) != members(stated, ["start", "end"])
+                            || !case_bytes_match(stated, bytes, &place)?
+                        {
+                            differs("left_out");
+                        }
+                    }
+                    _ => differs("left_out"),
                 }
                 found.insert(file);
             }
@@ -985,7 +1077,7 @@ impl Records {
 
     /// Writes the package, and gives the pin of its `source.json`.
     pub fn build_package(&self, out: &Path) -> Result<String, String> {
-        require_empty(out)?;
+        require_empty(&self.inputs, out)?;
         for held in self.files.values() {
             if let Some(why) = self.unconfirmed(held) {
                 let path = one_line(&held.path);

@@ -7,7 +7,7 @@ This is a trial. The contracts below end in `-trial`, they can still change, and
 | `profile` in `Source.toml` | For | Your reader |
 | --- | --- | --- |
 | left out, or `law` | Laws, by article and day | A description in `Source.toml`, Rust, Python or another language |
-| `document` | Documents, by identifier and passage | Rust |
+| `document` | Documents, by identifier and passage | `[reader.document]` for paired XML files, or Rust |
 | `relation` | Links that a publisher serves as one set | Rust |
 
 Any other profile is refused. The rules for laws are the same as without these profiles.
@@ -137,7 +137,51 @@ A link has `from`, `kind` and `to`, each in the publisher's own words, and every
 
 ## `Source.toml`
 
-`[package]` and `[rights]` are the same as for laws, with `profile = "document"` or `profile = "relation"` in `[package]` and without `language`. Leave out `[reader]`, because your reader is Rust. A key the core doesn't know is refused, and so are `in_force`, `coverage` and `shown`.
+`[package]` and `[rights]` are the same as for laws, with `profile = "document"` or `profile = "relation"` in `[package]` and without `language`. Leave out `[reader]` for a reader you compile yourself. The core refuses unknown keys, `in_force`, `coverage` and `shown`.
+
+For a snapshot with one XML file of facts and one of text, describe the two files in the same table. This example reads the identifier from `<meta name="key" content="X"/>` in both files. It takes the kind only from a `type` with `scheme="category"`.
+
+```toml
+[reader.document]
+metadata = "facts/meta"
+embedded = ["paper/meta"]
+id = "key"
+kind = "type"
+scheme = "category"
+kinds = ["notice"]
+language = "lang"
+published_on = "day"
+text = ["paper/body"]
+other = ["number"]
+quoted = ["paper/body/section/quote"]
+passage = [{path = "paper/body/section", number = "number"}]
+```
+
+The core follows each path from the root. It reads `number` from the passage itself. A section inside `quote` stays in the quotation. An unexpected element in the text file stops the reading of that document, even if it comes after `body`.
+
+To flag a passage for review, add a rule for its exact path:
+
+```toml
+[[reader.document.signal]]
+path = "paper/body/section"
+ordered = [["comes", "into force"]]
+```
+
+`ordered` looks for two phrases at word boundaries. It matches “comes into force” and “comes 1 into force”, but not “comes1 into force”. A period, question mark, exclamation mark or ellipsis ends the search for the second phrase, even if the period ends an abbreviation.
+
+`phrases` looks for a continuous string, even inside a word. For example, `phrases = ["force"]` also matches “enforcement”. A footnote number between two words breaks the match for a phrase that spans them.
+
+A rule for a path replaces the shared `phrases` there. `speaks_of_commencement_at` points to the element. It doesn't tell you when the law takes effect.
+
+If a word can span an element, include its name in `other` and in `signal_inline` under `[reader.document]`. With `signal_inline = ["i"]`, both kinds of signal read `fo<i>rc</i>e` as `force`. Other tags separate words, even when two paragraphs touch. Comments and CDATA boundaries never add spaces.
+
+If the metadata sometimes omits the language, set `allow_missing_language = true` in `[reader.document]`. Keep `language` so the core can check it when present. The core names the file with the missing field and uses the version's language without attributing it to the publisher. A conflicting language still stops the build.
+
+For a heading like `<head><name>Sole</name><title>section</title></head>`, give the passage rule `number = "head/nr"` and `unnumbered = { heading = "Sole section", label = "sole" }`. Only a missing `nr` triggers the comparison. The words in the heading's child elements must match in order and case. An empty or repeated `nr` stops the reading.
+
+Use `annex = ["paper/appendix"]` to report an appendix as unread. Use `ignore = ["paper/notes"]` only for material outside the body that you have checked and want to leave out entirely. The core skips the whole subtree. An ignored path cannot overlap `text`, `embedded` or `annex`.
+
+A kind outside `kinds` stops the build. Review the files yourself before sharing them: the list of kinds cannot tell you whether a notice names a person.
 
 For `document`:
 

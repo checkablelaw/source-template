@@ -8,6 +8,9 @@ use crate::source::{check_package, check_rights, evidence_state, one_line};
 use crate::tree::parse;
 use std::path::{Component, Path};
 
+mod datasets;
+pub(crate) use datasets::dataset_manifest;
+
 /// What a key holds. A list of keys has the order in which `source.json` gives them, whatever the
 /// order in the file.
 enum Shape {
@@ -68,6 +71,55 @@ const RIGHTS: Keys = &[
     ),
 ];
 const READER: Keys = &[
+    (
+        "document",
+        Table(&[
+            ("metadata", Text),
+            ("embedded", Texts),
+            ("id", Text),
+            ("id_url", Text),
+            ("kind", Text),
+            ("scheme", Text),
+            ("language", Text),
+            ("allow_missing_language", Flag),
+            ("published_on", Text),
+            ("signed_on", Text),
+            ("concluded_on", Text),
+            ("links", Texts),
+            ("issued_on", Text),
+            ("text", Texts),
+            ("other", Texts),
+            ("kinds", Texts),
+            (
+                "refuse",
+                Table(&[("ids", Texts), ("title", Text), ("title_phrases", Texts)]),
+            ),
+            ("annex", Texts),
+            ("ignore", Texts),
+            ("quoted", Texts),
+            ("commencement", Texts),
+            ("signal_inline", Texts),
+            ("phrases", Texts),
+            (
+                "signal",
+                Tables(&[("path", Text), ("phrases", Texts), ("ordered", TextLists)]),
+            ),
+            (
+                "passage",
+                Tables(&[
+                    ("path", Text),
+                    ("number", Text),
+                    ("unnumbered", Table(&[("heading", Text), ("label", Text)])),
+                    ("prefix", Text),
+                    ("optional", Flag),
+                    ("lowercase", Flag),
+                    ("parent", Flag),
+                    ("language_in", Text),
+                    ("inline", Text),
+                ]),
+            ),
+        ]),
+    ),
     ("article_looks_like", Texts),
     ("unit", Text),
     (
@@ -90,6 +142,46 @@ const READER: Keys = &[
             ("path", Text),
             ("article", Table(UNIT)),
             ("paragraph", Table(UNIT)),
+            ("texts", Tables(PLACE)),
+            (
+                "effective_from",
+                Table(&[("attribute", Text), ("paragraphs", Text)]),
+            ),
+            (
+                "headings",
+                Table(&[
+                    ("element", Text),
+                    ("label", Text),
+                    ("number", Text),
+                    ("title", Text),
+                ]),
+            ),
+            (
+                "references",
+                Table(&[
+                    ("elements", Texts),
+                    ("attribute", Text),
+                    ("prefix", Text),
+                    ("works", Texts),
+                    ("except", Texts),
+                ]),
+            ),
+            (
+                "retroactive_amendments",
+                Table(&[
+                    ("metadata", Text),
+                    ("element", Text),
+                    ("back_to", Text),
+                    ("date", Text),
+                    ("value", Text),
+                    ("scope", Text),
+                    ("notice", Text),
+                    ("editorial", Text),
+                    ("paragraph", Text),
+                    ("number", Text),
+                    ("paragraphs", Text),
+                ]),
+            ),
             ("status", Table(MARKS)),
             ("skip", Texts),
             ("other", WordOr(PLACE)),
@@ -98,6 +190,7 @@ const READER: Keys = &[
     (
         "second",
         Table(&[
+            ("check_coverage", Flag),
             ("article", Table(AGAIN)),
             ("paragraph", Table(AGAIN)),
             ("status", Table(MARKS)),
@@ -230,6 +323,7 @@ const LINK_SET: Keys = &[
     ("snapshots", TextLists),
 ];
 const SOURCE: Keys = &[
+    ("generate_provenance", Flag),
     ("lists", Texts),
     ("package", Table(PACKAGE)),
     ("rights", Table(RIGHTS)),
@@ -294,11 +388,12 @@ fn line_at(at: Option<usize>, data: &[u8]) -> Option<usize> {
 }
 
 /// What a `Source.toml` stands for, with no key that this core doesn't know.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Manifest {
+    pub generate_provenance: bool,
     /// As `source.json` has it.
     pub facts: Value,
-    /// `None` for documents and links, which only a reader in Rust can read.
+    /// `None` when the maker supplies a compiled reader.
     pub reader: Option<Value>,
 }
 
@@ -341,7 +436,11 @@ impl Manifest {
         if !faults.is_empty() {
             return Err(faults);
         }
-        let mut source = arranged(source.into(), &Table(SOURCE));
+        Self::from_checked(source.into())
+    }
+
+    fn from_checked(source: Value) -> Result<Self, Vec<Fault>> {
+        let mut source = arranged(source, &Table(SOURCE));
         let mut take = |key| match &mut source {
             Value::Object(members) => {
                 let at = members.iter().position(|(own, _)| own == key)?;
@@ -371,16 +470,32 @@ impl Manifest {
             let says = "there is no [package] with a name and a version".into();
             return Err(vec![fault("wrong_package", None, "", says)]);
         }
-        Ok(Manifest { facts, reader })
+        let generate_provenance = take("generate_provenance") == Some(Value::Bool(true));
+        Ok(Manifest {
+            facts,
+            reader,
+            generate_provenance,
+        })
     }
 
-    /// `None` for documents and links, which only a reader in Rust can read.
+    /// Only laws need the law reader settings.
     pub fn settings(&self) -> Result<Option<Settings>, String> {
         let law = self
             .facts
             .get("profile")
             .is_none_or(|own| own.text() == Some("law"));
         match (&self.reader, law) {
+            (Some(own), _) if own.get("document").is_some() => {
+                if self.facts.get("profile").and_then(Value::text) != Some("document")
+                    || own.object().unwrap().len() != 1
+                {
+                    return Err(
+                        "[reader.document] requires profile document and no other reader".into(),
+                    );
+                }
+                crate::document::check(own.get("document").unwrap())?;
+                Ok(None)
+            }
             (Some(own), true) => Settings::new(own)
                 .map(Some)
                 .map_err(|problem| one_line(&problem)),
@@ -462,6 +577,9 @@ pub fn preview(root: &Path) -> Result<Value, String> {
     let data = read_file(root, NAME)?;
     let all = |faults: Vec<Fault>| lines(&faults, NAME, &data);
     let source = parse(&data).map_err(|own| all(vec![own]))?;
+    if source.get("datasets").is_some() {
+        return datasets::preview(root, source, &data);
+    }
     let Some(members) = members(&source).map_err(all)? else {
         let own = one_package(source, ".").map_err(all)?;
         return Ok(answer(false, vec![own]));
@@ -538,9 +656,13 @@ fn member_package(root: &Path, member: &str) -> Result<Value, String> {
     one_package(source, member).map_err(all)
 }
 
-/// The same for one `Source.toml` that someone sends. Touches no file, and an error has no word of
-/// what was sent.
+pub(crate) const MAX_MESSAGE: usize = 16 << 20;
+
+/// Read only the supplied declarations. Never quote their contents in errors.
 pub fn preview_of(data: &[u8]) -> Result<Value, Value> {
+    if data.trim_ascii_start().starts_with(b"{") {
+        return datasets::message(data);
+    }
     let refused = |faults: Vec<Fault>| {
         let errors: Vec<Value> = faults.iter().map(|own| own.json(data)).collect();
         object([("format", 1.into()), ("errors", errors.into())])

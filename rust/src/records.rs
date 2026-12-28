@@ -122,7 +122,14 @@ pub fn command<'a>(
     let mut run = || -> Result<Option<String>, String> {
         manifest.settings()?;
         let mut readers = Readers::new(Settings::default(), false);
-        if let Some(own) = own.take() {
+        if let Some(config) = manifest
+            .reader
+            .as_ref()
+            .and_then(|v| v.get("document"))
+            .cloned()
+        {
+            readers.records = Box::new(move |data| crate::document::read(&config, data));
+        } else if let Some(own) = own.take() {
             own(&mut readers);
         }
         if let ("read", [file]) = (command, &options.words[..]) {
@@ -133,7 +140,15 @@ pub fn command<'a>(
                 Err(error) => one_line(&format!("unreadable: {error}")),
             }));
         }
-        let open = || Records::open(settings, facts.clone(), profile, &readers);
+        let open = || {
+            Records::open(
+                settings,
+                facts.clone(),
+                profile,
+                &readers,
+                manifest.reader.as_ref().and_then(|v| v.get("document")),
+            )
+        };
         let answer = match (command, &options.words[..]) {
             ("check-inputs", []) => open()?.describe().join("\n"),
             ("build-package", [out]) => {
@@ -157,6 +172,23 @@ pub fn command<'a>(
             "{command} doesn't take these arguments in this profile, or isn't a command."
         ))),
         Err(problem) => Err(Failure::Source(problem)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    File,
+    Publisher,
+    Manifest,
+}
+
+impl Support {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::File => "the file itself",
+            Self::Publisher => "the file's name in the publisher's data",
+            Self::Manifest => "Source.toml alone",
+        }
     }
 }
 
@@ -268,6 +300,7 @@ pub struct Records {
     pub documents: Vec<Document>,
     pub lists: Vec<String>,
     pub files: BTreeMap<String, Held>,
+    pub paired_xml: bool,
     /// Whether something else than the reader found the words on each page again.
     pages_read_twice: bool,
 }
@@ -495,7 +528,10 @@ pub fn check_contents(facts: &Value) -> Result<(), String> {
     }
 }
 
-fn load_contents(facts: &Value, profile: Profile) -> Result<(Vec<Document>, Vec<String>), String> {
+pub(crate) fn load_contents(
+    facts: &Value,
+    profile: Profile,
+) -> Result<(Vec<Document>, Vec<String>), String> {
     let group = match profile {
         Profile::Document => "documents",
         Profile::Relation => "link_sets",
@@ -548,13 +584,20 @@ impl Records {
         facts: Value,
         profile: Profile,
         readers: &Readers,
+        config: Option<&Value>,
     ) -> Result<Self, String> {
         check_package(&facts)?;
         check_rights(&facts)?;
         let (documents, lists) = load_contents(&facts, profile)?;
+        if let Some(config) = config {
+            crate::document::check_ids(config, &documents)?;
+        }
         let inputs = settings.checked(readers)?;
         check_provenance(&facts, &inputs)?;
         refuse(frozen_problems(&inputs)?)?;
+        if let Some(config) = config {
+            crate::document::check_titles(config, &documents, |path| inputs.get(path))?;
+        }
 
         let mut source = Records {
             inputs,
@@ -563,10 +606,23 @@ impl Records {
             documents,
             lists,
             files: BTreeMap::new(),
+            paired_xml: config.is_some(),
             pages_read_twice: readers.page.is_some(),
         };
         let recorded = source.inputs.recorded()?;
-        refuse(source.misplaced(recorded))?;
+        refuse(Self::misplaced(&source.documents, &source.lists, recorded))?;
+        let expected: HashMap<_, _> = source
+            .documents
+            .iter()
+            .filter(|_| config.is_some())
+            .flat_map(|doc| {
+                doc.versions
+                    .iter()
+                    .flat_map(|v| &v.snapshots)
+                    .flat_map(|s| &s.files)
+                    .map(move |path| (path, doc.id.as_str()))
+            })
+            .collect();
         let mut findings = Vec::new();
         for (path, row) in recorded {
             let data = source.inputs.bytes(path)?;
@@ -577,7 +633,13 @@ impl Records {
                     "inputs/retrieval.toml: {shown} has no retrieved_at written as YYYY-MM-DDTHH:MM:SSZ"
                 ))
             });
-            let read = (readers.records)(&data).map_err(|error| one_line(&error))?;
+            let read = match config {
+                Some(config) => {
+                    crate::document::read_for(config, &data, expected.get(path).copied())
+                }
+                None => (readers.records)(&data),
+            }
+            .map_err(|error| format!("{shown}: {}", one_line(&error)))?;
             if let Ok(records) = &read {
                 let page = readers.page.as_deref();
                 findings.extend(unproven(path, &data, records, profile, page)?);
@@ -601,11 +663,15 @@ impl Records {
     }
 
     /// Files that no document names, that more than one version names, or that aren't recorded.
-    fn misplaced(&self, recorded: &BTreeMap<String, Row>) -> Vec<Finding> {
+    pub(crate) fn misplaced(
+        documents: &[Document],
+        lists: &[String],
+        recorded: &BTreeMap<String, Row>,
+    ) -> Vec<Finding> {
         let mut findings: Vec<Finding> = Vec::new();
         let mut owner: BTreeMap<&str, usize> = BTreeMap::new();
         let mut digests: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
-        for (number, version) in self.versions().map(|(_, version)| version).enumerate() {
+        for (number, version) in documents.iter().flat_map(|doc| &doc.versions).enumerate() {
             for path in version.snapshots.iter().flat_map(|own| &own.files) {
                 let Some(row) = recorded.get(path) else {
                     findings.push(("not_in_retrieval_record", one_line(path)));
@@ -621,13 +687,12 @@ impl Records {
                 }
             }
         }
-        for path in &self.lists {
+        for path in lists {
             if !recorded.contains_key(path) {
                 findings.push(("not_in_retrieval_record", one_line(path)));
             }
         }
-        let loose =
-            |path: &&String| !owner.contains_key(path.as_str()) && !self.lists.contains(path);
+        let loose = |path: &&String| !owner.contains_key(path.as_str()) && !lists.contains(path);
         let loose = recorded.keys().filter(loose);
         findings.extend(loose.map(|path| ("file_in_no_document", one_line(path))));
         findings
@@ -674,28 +739,26 @@ impl Records {
     }
 
     /// What bears out something that `Source.toml` says about a file.
-    pub fn rests_on(&self, held: &Held, says: impl Fn(&Record) -> bool) -> &'static str {
+    fn rests_on(&self, held: &Held, says: impl Fn(&Record) -> bool) -> Support {
         match held.record().is_some_and(&says) {
-            true => "the file itself",
-            false if self.rows_about(&held.path).any(|(_, row)| says(row)) => {
-                "the file's name in the publisher's data"
-            }
-            false => "Source.toml alone",
+            true => Support::File,
+            false if self.rows_about(&held.path).any(|(_, row)| says(row)) => Support::Publisher,
+            false => Support::Manifest,
         }
     }
 
-    pub fn language_rests_on(&self, held: &Held, language: &str) -> &'static str {
+    pub fn language_rests_on(&self, held: &Held, language: &str) -> Support {
         self.rests_on(held, |record| {
             let stated = record.language.as_ref();
             stated.is_some_and(|stated| speaks(&stated.value, language))
         })
     }
 
-    pub fn id_rests_on(&self, held: &Held) -> &'static str {
+    pub fn id_rests_on(&self, held: &Held) -> Support {
         self.rests_on(held, |record| record.id.is_some())
     }
 
-    pub fn edition_rests_on(&self, held: &Held) -> &'static str {
+    pub fn edition_rests_on(&self, held: &Held) -> Support {
         self.rests_on(held, |record| record.edition.is_some())
     }
 
@@ -727,7 +790,7 @@ impl Records {
                     findings.push(("snapshot_with_two_texts", name.clone()));
                 }
                 let mut held = self.held(snapshot);
-                let alone = held.all(|held| self.id_rests_on(held) == "Source.toml alone");
+                let alone = held.all(|held| self.id_rests_on(held) == Support::Manifest);
                 if alone && !document.named_by_us {
                     let mut detail = name.clone();
                     for held in self.held(snapshot) {
@@ -762,6 +825,9 @@ impl Records {
                 _ => return Some(("unsupported_digest", path)),
             };
             if own != stated.value.to_ascii_lowercase() {
+                self.inputs
+                    .diagnostics
+                    .record(crate::diagnostics::Issue::PublisherDigest(&held.path));
                 return Some(("publisher_digest_mismatch", path));
             }
         }
@@ -863,7 +929,7 @@ impl Records {
             found("file_is_another_rendition");
         }
         // With one language or edition nothing can be swapped for another.
-        let alone = "Source.toml alone";
+        let alone = Support::Manifest;
         if document.languages().len() > 1 && self.language_rests_on(held, language) == alone {
             found("language_not_shown");
         }

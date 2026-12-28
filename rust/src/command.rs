@@ -3,21 +3,28 @@
 use crate::Readers;
 use crate::answer::{digests_json, edition_json, list_json, parts_json};
 use crate::date::is_day;
+use crate::diagnostics::Diagnostics;
 use crate::inputs::{Inputs, read_path};
+use crate::manifest::MAX_MESSAGE;
 use crate::manifest::{preview, preview_of};
 use crate::records;
 use crate::source::{Source, one_line};
-use crate::tree::LARGEST;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str =
     "Checks a Source's frozen files, tries its reader and builds its package. Offline.
-Run it in the Source's folder.
+Run manifest in the Source root. Run the other checks in datasets/<name>.
 
   check-inputs
       check every frozen file against your own and the publisher's digest, and both readings
+  restore-plan --json
+      list missing XML files without running a reader or downloading anything
+  restore-check
+      check the selected documents with the missing XML files from standard input
+  restore-verify --id <path> [--check]
+      verify standard input against retrieval.toml and create the missing file unless --check
   lookup <work> <article> <YYYY-MM-DD> [--paragraph <number>] [--as-known-on <YYYY-MM-DD>]
       try the reader on one article and day
   build-package <empty-folder>
@@ -37,9 +44,9 @@ With profile = \"document\" or \"relation\" in Source.toml, where nothing has a 
       what changed between the snapshots held
 
   manifest
-      check what Source.toml, and that of each member of a workspace, says by itself, and print it
+      resolve Source.toml and each Dataset.toml and print the packages in order
   manifest --stdin
-      the same for one Source.toml from standard input, with any error as JSON too
+      read one Source.toml or a JSON object with format and files, without opening files
   version
       this core's version and the profiles it knows";
 
@@ -61,7 +68,7 @@ pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
     };
     // The only answer that refuses on standard output, because a machine reads it.
     if arguments == ["manifest", "--stdin"] {
-        let answer = standard_input(LARGEST + 1).map(|data| preview_of(&data));
+        let answer = standard_input(MAX_MESSAGE + 1).map(|data| preview_of(&data));
         let (answer, code) = match answer {
             Ok(Ok(answer)) => (answer, ExitCode::SUCCESS),
             Ok(Err(refused)) => (refused, ExitCode::FAILURE),
@@ -72,7 +79,27 @@ pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
         };
         return print(answer.line()).map_or(ExitCode::FAILURE, |_| code);
     }
-    let done = command(Path::new("."), &arguments, own).and_then(print);
+    let target = std::env::var_os("CHECKABLE_DIAGNOSTICS")
+        .map(std::path::PathBuf::from)
+        .filter(|path| {
+            path.is_absolute()
+                && matches!(
+                    arguments.first().map(String::as_str),
+                    Some("check-inputs" | "build-package")
+                )
+        });
+    let diagnostics = target
+        .as_ref()
+        .map(|_| Diagnostics::enabled())
+        .unwrap_or_default();
+    let done = execute(Path::new("."), &arguments, own, diagnostics.clone()).and_then(print);
+    if let Some(path) = target {
+        let failure = done.as_ref().err().map(|error| match error {
+            Failure::Source(message) | Failure::Usage(message) => message.as_str(),
+        });
+        // A missing side report cannot change the verification result or its output.
+        let _ = diagnostics.write(&path, failure, Path::new("Dataset.toml").is_file());
+    }
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Source(problem)) => {
@@ -86,10 +113,20 @@ pub fn run(own: impl FnOnce(&mut Readers)) -> ExitCode {
     }
 }
 
+#[cfg(test)]
 pub fn command(
     root: &Path,
     arguments: &[String],
     own: impl FnOnce(&mut Readers),
+) -> Result<String, Failure> {
+    execute(root, arguments, own, Diagnostics::default())
+}
+
+pub(crate) fn execute(
+    root: &Path,
+    arguments: &[String],
+    own: impl FnOnce(&mut Readers),
+    diagnostics: Diagnostics,
 ) -> Result<String, Failure> {
     let mut own: Option<SetReaders> = Some(Box::new(own));
     let usage = |problem: &str| Failure::Usage(problem.into());
@@ -111,7 +148,23 @@ pub fn command(
             _ => Err(usage("manifest takes nothing, or --stdin alone.")),
         };
     }
-    let inputs = Inputs::settings(root).map_err(Failure::Source)?;
+    if command == "restore-plan" && arguments == ["--json"] {
+        return crate::restore::plan(root, false).map_err(Failure::Source);
+    }
+    if command == "restore-check" && arguments.is_empty() {
+        return crate::restore::plan(root, true).map_err(Failure::Source);
+    }
+    if command == "restore-verify" {
+        let [flag, id, rest @ ..] = arguments else {
+            return Err(usage("Expected --id <path> [--check]"));
+        };
+        if flag != "--id" || !(rest.is_empty() || rest == ["--check"]) {
+            return Err(usage("Expected --id <path> [--check]"));
+        }
+        return crate::restore::verify(root, id, !rest.is_empty()).map_err(Failure::Source);
+    }
+    let mut inputs = Inputs::settings(root).map_err(Failure::Source)?;
+    inputs.diagnostics = diagnostics;
     if let Some(answer) = records::command(root, &inputs, command, arguments, &mut own)? {
         return Ok(answer);
     }
@@ -230,7 +283,7 @@ pub fn command(
     }
 }
 
-fn standard_input(most: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn standard_input(most: usize) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     let read = std::io::stdin().take(most as u64).read_to_end(&mut data);
     read.map(|_| data)

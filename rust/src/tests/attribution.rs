@@ -4,6 +4,42 @@
 use super::*;
 
 #[test]
+fn generated_provenance_carries_the_exact_credit_and_optional_note() {
+    for profile in PROFILES {
+        for note in [None, Some("## Coverage\n\nThrough 17 December only.\n")] {
+            let build = || {
+                built(profile, |root, _| {
+                let path = root.join("Source.toml");
+                let facts = fs::read_to_string(&path).unwrap();
+                let old = facts.lines().find(|line| line.starts_with("rights = ")).unwrap();
+                let rights = r#"rights = {retain="permitted", redistribute="permitted", attribution="required", evidence=[{statement="Reuse with credit", source="NOTICE", checked_on="2026-12-01", attribution="© Gazette  A&B"}]}"#;
+                fs::write(path, format!("generate_provenance = true\n{}", facts.replace(old, rights))).unwrap();
+                let page = root.join("inputs/PROVENANCE.md");
+                match note {
+                    Some(text) => fs::write(page, text).unwrap(),
+                    None => fs::remove_file(page).unwrap(),
+                }
+            }).unwrap()
+            };
+            let package = build();
+            assert_eq!(package, build());
+            let page = std::str::from_utf8(&package["inputs/PROVENANCE.md"]).unwrap();
+            assert!(page.lines().any(|line| line == "© Gazette  A&B"));
+            assert!(page.ends_with(note.unwrap_or_default()));
+            assert!(page.contains("Reuse with credit"));
+            for line in std::str::from_utf8(&package["inputs/retrieval.toml"])
+                .unwrap()
+                .lines()
+            {
+                if let Some(("sha256", digest)) = line.split_once(" = ") {
+                    assert!(page.contains(digest.trim_matches('"')));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_duty_to_name_the_publisher_needs_one_text_that_the_provenance_repeats() {
     let table = Value::parse(include_bytes!("attribution_cases.json")).unwrap();
     for case in table.get("cases").and_then(Value::array).unwrap() {

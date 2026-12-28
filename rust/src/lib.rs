@@ -1,5 +1,5 @@
-//! Checks a Source's frozen files, tries its reader and builds its package. Offline, without any
-//! dependency.
+//! Checks a Source's frozen files, tries its reader and builds its package offline.
+//! The only direct dependency is `toml`, for parsing TOML files.
 //!
 //! Every rule about what a package may say is in `source.rs` for laws, and in `records.rs` for
 //! documents and links, whatever language the reader is in.
@@ -9,7 +9,9 @@ mod answer;
 mod command;
 mod conf;
 mod date;
+mod diagnostics;
 mod digest;
+mod document;
 mod inputs;
 mod json;
 mod law_format;
@@ -21,6 +23,7 @@ mod proof;
 mod record;
 mod record_answer;
 mod records;
+mod restore;
 mod scan;
 mod source;
 #[cfg(test)]

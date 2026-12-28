@@ -45,6 +45,69 @@ fn complete(built: &Built) -> Option<bool> {
 }
 
 #[test]
+fn described_fields_follow_their_xml_owners() {
+    let conf = CONF.replace("[reader.second]", "[reader.second]\ncheck_coverage = true")
+        .replace("[reader.edition]", r#"[reader.edition]
+effective_from = { attribute = "since", paragraphs = "same_status_article" }
+headings = { element = "head", label = "type", number = "num", title = "name" }
+references = { elements = ["link"], attribute = "to", prefix = "code:", works = ["ACT###"], except = ["notes"] }
+retroactive_amendments = { metadata = "notes", element = "change", back_to = "back", date = "day", value = "on", scope = "scope", notice = "notice", editorial = "editor", paragraph = "part", number = "num", paragraphs = "include_article" }
+skip = ["notes"]"#)
+        .replace(&CONF[CONF.find("other = [").unwrap()..CONF.find("[reader.second]").unwrap()], "other = \"any\"\n");
+    let reader = settings(&conf).unwrap().edition.unwrap();
+    let xml = "<act id='TIDE' edition='A'><head><name>High <i>&amp;</i> low</name></head>
+        <article number='1' status='valid' since='2024-02-29'><head><num>1</num></head>
+        <para number='1'><link to='code:ACT123&amp;x'/><link to='code:ACT1234'/><notes/></para>
+        <para number='2' status='gone'>Dry</para><notes><link to='code:ACT999'/>
+        <change back='2020-01-01'><part><num>2</num></part></change></notes></article>
+        <article number='2'>Dry<notes/></article></act>";
+    let reading = reader.read(xml.as_bytes()).unwrap();
+    let field = |i: usize, name: &str| {
+        &reading.units[i]
+            .more
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+    };
+    assert_eq!(field(1, "effective_from").text(), Some("2024-02-29"));
+    for i in [2, 3] {
+        assert_eq!(field(i, "effective_from").text(), Some("unknown"));
+    }
+    assert_eq!(
+        field(1, "headings").array().unwrap()[0]
+            .get("title")
+            .unwrap()
+            .text(),
+        Some("High & low")
+    );
+    assert_eq!(
+        field(0, "references"),
+        &Value::Array(vec![crate::json::object([
+            ("work", "ACT123".into()),
+            ("jci", "code:ACT123&x".into())
+        ])])
+    );
+    assert_eq!(field(1, "references"), field(0, "references"));
+    let parts = field(1, "retroactive_amendments").array().unwrap()[0]
+        .get("paragraphs")
+        .unwrap()
+        .array()
+        .unwrap();
+    assert_eq!(parts[0].get("number").unwrap().text(), Some("2"));
+    assert_eq!(field(2, "retroactive_amendments").text(), Some("unknown"));
+    assert_eq!(field(3, "retroactive_amendments"), &Value::Array(vec![]));
+    for broken in [
+        xml.replace("2024-02-29", "2023-02-29"),
+        xml.replace("<para number='1'", "<para since='2020-01-01' number='1'"),
+        xml.replace("</act>", "<change/></act>"),
+        xml.replace("</head>", "</head><head/>"),
+    ] {
+        assert!(reader.read(broken.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn an_index_is_complete_only_when_both_readings_account_for_everything() {
     let annex = "<annex>Seals sleep here.</annex>";
     for (add, text, skipped, wanted) in [
@@ -67,6 +130,61 @@ fn an_index_is_complete_only_when_both_readings_account_for_everything() {
         ..Tide::default()
     };
     assert_eq!(complete(&build(loose, None, &[])), Some(false));
+}
+
+#[test]
+fn a_described_schedule_covers_only_its_own_words() {
+    let annex = "<annex path='/Schedule' status='planned'><p>Spring tides.</p></annex>";
+    for extra in ["", "<aside>Local exceptions.</aside>"] {
+        let mut tide = Tide::with(&format!("{annex}{extra}"));
+        tide.conf = CONF.replace("[reader.second]", "[reader.second]\ncheck_coverage = true")
+            .replace("[reader.edition]", "[reader.edition]\npath = \"@path\"\ntexts = [{element = \"annex\", in = [\"act\"]}]")
+            .replace("other = [", "other = [\n  {element = \"aside\", in = [\"act\"]},");
+        tide.law = tide
+            .law
+            .replace("number='1' status='valid'", "number='1' path='/A'")
+            .replace(
+                "number='2' status='gone'",
+                "number='2' status='gone' path='/B'",
+            )
+            .replace("para number='1'", "para number='1' path='/A/1'")
+            .replace("para number='2'", "para number='2' path='/A/2'");
+        let start = tide.law.find(annex).unwrap();
+        let built = tide.build();
+        assert_eq!(complete(&built), Some(extra.is_empty()), "{}", built.lines);
+        let index = built.index.unwrap();
+        let [text] = index.get("texts").unwrap().array().unwrap() else {
+            panic!()
+        };
+        assert_eq!(text.get("path").and_then(Value::text), Some("/Schedule"));
+        assert_eq!(
+            text.get("status").and_then(Value::text),
+            Some("not_yet_in_force")
+        );
+        assert_eq!(text.get("start").and_then(Value::offset), Some(start));
+        assert_eq!(
+            text.get("end").and_then(Value::offset),
+            Some(start + annex.len())
+        );
+    }
+}
+
+#[test]
+fn described_coverage_keeps_unknown_days_and_does_not_invent_paragraphs() {
+    let tide = Tide {
+        absent: ("2", Some("1")),
+        conf: CONF.replace("[reader.second]", "[reader.second]\ncheck_coverage = true"),
+        ..Tide::default()
+    };
+    let built = tide.build_with(Some(Box::new(|_| {})));
+    assert_eq!(complete(&built), Some(true));
+    assert_eq!(built.outcome, "not_indexed");
+    let units = built.index.as_ref().unwrap().get("units").unwrap();
+    for row in units.array().unwrap() {
+        for key in crate::more::DAYS {
+            assert_eq!(row.get(key).and_then(Value::text), Some("unknown"));
+        }
+    }
 }
 
 /// The table that the Engine tests with too: laws that hold or bring in something neither reading
@@ -99,9 +217,21 @@ fn law_in_an_attribute_an_instruction_or_a_comment_keeps_an_index_from_being_com
             absent: (leak(text("article").unwrap()), text("paragraph").map(leak)),
             ..plain
         };
-        let built = build(tide, text("text"), &[]);
         let name = text("name").unwrap();
         let wanted = case.get("complete").and_then(Value::bool);
+        if text("text").is_none() {
+            let described = Tide {
+                law: tide.law.clone(),
+                conf: conf.replace("[reader.second]", "[reader.second]\ncheck_coverage = true"),
+                absent: tide.absent,
+                ..Tide::default()
+            };
+            let built = described.build_with(Some(Box::new(|_| {})));
+            if complete(&built) != wanted || Some(&*built.outcome) != text("outcome") {
+                wrong.push(format!("described {name}: {}", built.outcome));
+            }
+        }
+        let built = build(tide, text("text"), &[]);
         if complete(&built) != wanted || Some(&*built.outcome) != text("outcome") {
             wrong.push(format!("{name}: {}", built.outcome));
         }

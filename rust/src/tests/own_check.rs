@@ -164,9 +164,32 @@ fn a_source_without_its_own_check_is_named() {
 
 #[test]
 fn a_check_written_in_rust_is_named_as_well() {
-    let said = one_day(&[], |_, readers| {
+    let own = |readers: &mut Readers| {
         readers.inputs = Some(Box::new(|_| Ok(())));
-    })
+    };
+    let said = one_day_then(
+        &[],
+        |_, readers| own(readers),
+        |root, said| {
+            let warnings = advice(root, own);
+            assert!(
+                warnings
+                    .iter()
+                    .any(|(code, _)| code == "own_check_not_reviewed")
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|(code, _)| code == "no_ground_for_the_rights")
+            );
+            assert!(
+                !warnings
+                    .iter()
+                    .any(|(code, _)| code == "no_check_of_its_own")
+            );
+            said
+        },
+    )
     .unwrap();
     assert!(!said.contains("no check of its own"), "{said}");
     let line = "own check, not reviewed\t`readers.inputs` in main.rs accepted the files";
