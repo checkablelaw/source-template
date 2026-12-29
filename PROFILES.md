@@ -8,7 +8,7 @@ This is a trial. The contracts below end in `-trial`, they can still change, and
 | --- | --- | --- |
 | left out, or `law` | Laws, by article and day | A description in `Source.toml`, Rust, Python or another language |
 | `document` | Documents, by identifier and passage | `[reader.document]` for paired XML files, or Rust |
-| `relation` | Links that a publisher serves as one set | Rust |
+| `relation` | Links that a publisher serves as one set | `[reader.relation]` for one OData answer or XML file, or Rust |
 
 Any other profile is refused. The rules for laws are the same as without these profiles.
 
@@ -183,6 +183,42 @@ Use `annex = ["paper/appendix"]` to report an appendix as unread. Use `ignore = 
 
 A kind outside `kinds` stops the build. Review the files yourself before sharing them: the list of kinds cannot tell you whether a notice names a person.
 
+### Links in `[reader.relation]`
+
+`format` chooses the form of the file: `"odata"` for a JSON answer or `"xml"`. The core refuses a key of the other form. It reads every set and compares every case before `restore` places a file, and refuses the whole dataset when one of them fails.
+
+This example describes an XML file about one work:
+
+```toml
+[reader.relation]
+format = "xml"
+root = "sheet"
+id = "key"
+from = "about/number"
+unread = [
+  { path = "links/own", what = "the days of each link" },
+  { path = "changes", what = "the subject of each change" },
+]
+
+[[reader.relation.link]]
+path = "links/own/{*}/*"
+to = "key"
+reference = { element = "ref", attribute = "doc", scheme = "kite:", prefix = "kite:c:" }
+
+[[reader.relation.link]]
+path = "changes/day/{source}/paper"
+to = "id"
+fields = { first = "sort", rest = ["year", "number"] }
+```
+
+- `root` is the outermost element, and `id` its attribute with the identifier. `from` is the one element that repeats it. The core refuses the file as `not_one_identifier` when either is missing or `from` occurs twice, and as `conflicting_identifiers` when they differ.
+- A path starts below the root, and `*` stands for any name. In a link, braces mark the element whose name is the kind of the link. Two links can't describe the same place.
+- `to` is the attribute with the other end. With `reference`, each child element whose attribute starts with `scheme` gives a link of its own. After `prefix` it has to name the same work as `to`, up to the first `&`.
+- Without `to`, `fields` builds the identifier: the attribute `first` in lower case and the words of each element in `rest`, with hyphens between them.
+- `unread` names what a link leaves out, in your own words. Every link needs such a path above it, because the core reads no days or subjects. Any other element, attribute or words outside these paths is reported as `not read` by the core itself, and so is a link without a usable target.
+
+A restored file keeps its name, which ends in `.xml` or `.WTI` for XML and in `.json` for OData. `check source restore --fetch` doesn't download them: use `--from-package`.
+
 For `document`:
 
 - Each `[[documents]]` has an `id`, a `kind`, an optional `edition`, and one or more `[[documents.versions]]`.
@@ -231,7 +267,8 @@ A text that the publisher took back isn't in the package. Its record stays, with
 
 ## Not supported yet
 
-- A reader in Python, or a description in `Source.toml`.
+- A reader in Python.
+- A description of links in several XML files as one set, or in another form than the two above.
 - A passage that is a run of several elements, without one element around it.
 - XML with a DOCTYPE.
 - HTML that isn't also well-formed XML, apart from `br`, `meta`, `link` and other elements that HTML never closes.

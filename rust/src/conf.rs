@@ -166,6 +166,7 @@ pub struct Settings {
     /// The programs that read instead: for an edition, for the publisher's list, a second time, and
     /// for the publisher's list of digests. The last one checks the files and reads none.
     pub programs: [Option<Vec<String>>; 5],
+    pub records: Option<Vec<String>>,
     /// What an article number looks like in this register. Nothing else can be stated absent.
     pub numbers: Vec<String>,
     /// Whether a unit may be a run of elements beside each other.
@@ -239,6 +240,7 @@ impl Settings {
             list: list.transpose()?,
             second: second.transpose()?,
             programs,
+            records: program("records")?,
             numbers: reader.texts("article_looks_like")?.unwrap_or_default(),
             runs,
         })

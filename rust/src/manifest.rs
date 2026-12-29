@@ -72,6 +72,46 @@ const RIGHTS: Keys = &[
 ];
 const READER: Keys = &[
     (
+        "relation",
+        Table(&[
+            ("format", Text),
+            ("root", Text),
+            ("from", Text),
+            ("unread", Tables(&[("path", Text), ("what", Text)])),
+            (
+                "link",
+                Tables(&[
+                    ("path", Text),
+                    ("to", Text),
+                    (
+                        "reference",
+                        Table(&[
+                            ("element", Text),
+                            ("attribute", Text),
+                            ("scheme", Text),
+                            ("prefix", Text),
+                        ]),
+                    ),
+                    ("fields", Table(&[("first", Text), ("rest", Texts)])),
+                ]),
+            ),
+            ("context", Text),
+            ("number", Text),
+            ("kind", Text),
+            ("part", Text),
+            ("removed", Text),
+            ("parents", Text),
+            ("suffix", Text),
+            ("children", Text),
+            ("decisions", Text),
+            ("id", Text),
+            ("status", Text),
+            ("accepted", Text),
+            ("prefix", Text),
+            ("refuse_next_page", Flag),
+        ]),
+    ),
+    (
         "document",
         Table(&[
             ("metadata", Text),
@@ -134,6 +174,7 @@ const READER: Keys = &[
             ("parts", Texts),
             ("digests", Texts),
             ("inputs", Texts),
+            ("records", Texts),
         ]),
     ),
     (
@@ -213,6 +254,8 @@ const READER: Keys = &[
             ("file", Text),
             ("address", Text),
             ("sha512", Text),
+            ("size", Text),
+            ("zip_members", Text),
             (
                 "withdrawn",
                 Table(&[("at", Text), ("yes", Texts), ("no", Texts)]),
@@ -234,7 +277,11 @@ const EDITION: Keys = &[
     ),
     (
         "file",
-        Table(&[("path", Text), ("publisher_sha512", Open(&Text))]),
+        Table(&[
+            ("path", Text),
+            ("publisher_sha512", Open(&Text)),
+            ("rebuilt_zip", Text),
+        ]),
     ),
     (
         "observations",
@@ -482,13 +529,24 @@ impl Manifest {
         })
     }
 
-    /// Only laws need the law reader settings.
+    /// Described law readers and external programs share the same settings.
     pub fn settings(&self) -> Result<Option<Settings>, String> {
         let law = self
             .facts
             .get("profile")
             .is_none_or(|own| own.text() == Some("law"));
         match (&self.reader, law) {
+            (Some(own), _) if own.get("relation").is_some() => {
+                if self.facts.get("profile").and_then(Value::text) != Some("relation")
+                    || own.object().unwrap().len() != 1
+                {
+                    return Err(
+                        "[reader.relation] requires profile relation and no other reader".into(),
+                    );
+                }
+                crate::relation::check(own.get("relation").unwrap())?;
+                Ok(None)
+            }
             (Some(own), _) if own.get("document").is_some() => {
                 if self.facts.get("profile").and_then(Value::text) != Some("document")
                     || own.object().unwrap().len() != 1
@@ -500,14 +558,28 @@ impl Manifest {
                 crate::document::check(own.get("document").unwrap())?;
                 Ok(None)
             }
+            (Some(own), false) if own.get("programs").is_some() => {
+                let settings = Settings::new(own)?;
+                if own.object().unwrap().len() != 1
+                    || settings.records.is_none()
+                    || settings.programs[..4].iter().any(Option::is_some)
+                {
+                    return Err("expected programs.records with optional inputs".into());
+                }
+                Ok(Some(settings))
+            }
+            (Some(own), true)
+                if own
+                    .get("programs")
+                    .is_some_and(|p| p.get("records").is_some()) =>
+            {
+                Err("records is not a law reader".into())
+            }
             (Some(own), true) => Settings::new(own)
                 .map(Some)
                 .map_err(|problem| one_line(&problem)),
             (None, true) => Err("a law needs [reader], which says how to read its files".into()),
-            (Some(_), false) => Err(
-                "[reader] describes laws only. In this profile the reader is Rust: leave it out"
-                    .into(),
-            ),
+            (Some(_), false) => Err("expected [reader.programs] with records, or leave [reader] out for a built-in Rust reader".into()),
             (None, false) => Ok(None),
         }
     }

@@ -1,5 +1,4 @@
 //! Checks a Source's frozen files, tries its reader and builds its package offline.
-//! The only direct dependency is `toml`, for parsing TOML files.
 //!
 //! Every rule about what a package may say is in `source.rs` for laws, and in `records.rs` for
 //! documents and links, whatever language the reader is in.
@@ -22,7 +21,10 @@ mod program;
 mod proof;
 mod record;
 mod record_answer;
+mod record_program;
 mod records;
+mod relation;
+mod relation_xml;
 mod restore;
 mod scan;
 mod source;
@@ -41,6 +43,7 @@ pub use record::{
     Applies, Basis, DateRole, Detail, Extent, Link, MadeBy, Mark, Passage, Place, ReadPage,
     ReadRecords, Record, Region, Resolved, Stated, Text, Unread,
 };
+pub use record_program::records_json;
 pub use scan::Part;
 
 use conf::Settings;
@@ -192,6 +195,7 @@ pub struct Readers {
     pub inputs: Option<Box<CheckInputs>>,
     pub edition: Box<ReadEdition>,
     pub list: Box<ReadList>,
+    proof_list: Option<Rc<mapping::ListMapping>>,
     /// For a publisher that states its digests in another list than its editions.
     pub digests: Box<ReadDigests>,
     /// Every part of the file, found by another route than `edition`, or `None` without one.
@@ -243,6 +247,7 @@ impl Readers {
         let still_unmet = unmet.clone();
         let without_status = Rc::new(RefCell::new(None));
         let described = without_status.clone();
+        let mapping = settings.list.map(Rc::new);
         Readers {
             inputs: inputs.map(|command| -> Box<CheckInputs> {
                 Box::new(move |inputs| {
@@ -254,12 +259,16 @@ impl Readers {
                 })
             }),
             page: None,
-            records: Box::new(|_| {
-                Err(
-                    "this Source has no reader for its profile: set `readers.records` in main.rs"
-                        .into(),
-                )
-            }),
+            records: match settings.records.filter(|_| programs) {
+                Some(command) => Box::new(move |data| {
+                    crate::xml::parse(data).map_err(|why| format!("invalid XML: {why}"))?;
+                    let reply = program::ask(&command, "records", data)?;
+                    record_program::records(&reply).map(Ok).ok_or_else(|| "invalid records response".into())
+                }),
+                None => Box::new(|_| {
+                    Err("this Source has no reader for its profile: set `reader.programs.records` or `readers.records` in main.rs".into())
+                }),
+            },
             unmet,
             without_status,
             runs: settings.runs,
@@ -279,7 +288,8 @@ impl Readers {
                 }),
                 _ => Box::new(|_| Err("Source.toml has no [reader.edition], and no program that reads an edition".into())),
             },
-            list: match (list, settings.list) {
+            proof_list: mapping.clone().filter(|m| m.checks_size()),
+            list: match (list, mapping) {
                 (Some(command), _) => {
                     Box::new(move |data| answer::list(&program::ask(&command, "list", data)?))
                 }

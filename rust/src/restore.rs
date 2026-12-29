@@ -6,21 +6,51 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-pub fn plan(root: &Path, check: bool) -> Result<String, String> {
+#[derive(Clone, Copy)]
+pub(crate) enum InputKind {
+    Xml,
+    RelationXml,
+    RelationJson,
+}
+
+fn kind(manifest: &crate::manifest::Manifest, program: bool) -> Result<InputKind, String> {
+    let relation = manifest.reader.as_ref().and_then(|r| r.get("relation"));
+    Ok(if let Some(own) = relation {
+        match crate::relation::is_xml(own)? {
+            true => InputKind::RelationXml,
+            false => InputKind::RelationJson,
+        }
+    } else if program && manifest.facts.get("profile").and_then(Value::text) == Some("relation") {
+        InputKind::RelationXml
+    } else {
+        InputKind::Xml
+    })
+}
+
+pub fn plan(root: &Path, check: bool, write: bool) -> Result<String, String> {
     let settings = Inputs::settings(root)?;
     let manifest = settings.manifest()?;
+    let program = manifest.settings()?.filter(|s| s.records.is_some());
+    let profile = crate::records::profile(&manifest.facts)?;
+    let kind = kind(&manifest, program.is_some())?;
+    let relation = manifest.reader.as_ref().and_then(|v| v.get("relation"));
+    let records = program.is_some() || relation.is_some();
+    if write && !records {
+        return Err("--place requires a records program or [reader.relation]".into());
+    }
     let selection = manifest.reader.as_ref().and_then(|v| v.get("document"));
     let (documents, lists) = if let Some(config) = selection {
-        manifest.settings()?;
         let (documents, lists) =
             crate::records::load_contents(&manifest.facts, crate::records::Profile::Document)?;
         crate::document::check_ids(config, &documents)?;
         (documents, lists)
+    } else if records {
+        crate::records::load_contents(&manifest.facts, profile.ok_or("missing records profile")?)?
     } else {
         (Vec::new(), Vec::new())
     };
-    let inputs = settings.snapshot()?;
-    if selection.is_some() {
+    let mut inputs = settings.snapshot()?;
+    if selection.is_some() || records {
         crate::source::refuse(crate::records::Records::misplaced(
             &documents,
             &lists,
@@ -37,7 +67,7 @@ pub fn plan(root: &Path, check: bool) -> Result<String, String> {
     let mut stream = io::stdin().lock();
     for (id, row) in inputs.recorded()? {
         if !inputs.present().contains(id) {
-            let (size, item) = row.restore_item(id)?;
+            let (size, item) = row.restore_item(id, kind)?;
             if check {
                 let header = format!("{size}\t{id}\n");
                 let mut actual = vec![0; header.len()];
@@ -48,21 +78,51 @@ pub fn plan(root: &Path, check: bool) -> Result<String, String> {
                 if stream.read_exact(&mut data).is_err() || !row.matches(&data) {
                     return Err(format!("own_digest_mismatch\t{id}"));
                 }
-                incoming.insert(id.as_str(), data);
+                incoming.insert(id.clone(), data);
             }
             missing.push(item);
         }
     }
     if check {
-        let config = selection.ok_or("restore-check requires document selection")?;
         if !matches!(stream.read(&mut [0]), Ok(0)) {
             return Err("unexpected data after the last file".into());
         }
-        let file = |path: &str| {
-            inputs
-                .get(path)
-                .or_else(|| incoming.get(path).map(Vec::as_slice))
-        };
+        let ids: Vec<_> = incoming.keys().cloned().collect();
+        for (path, data) in incoming {
+            inputs.include(path, data);
+        }
+        if records {
+            let mut readers = crate::Readers::new(program.unwrap_or_default(), true);
+            let label = if let Some(config) = relation {
+                readers.records = crate::relation::reader(config.clone())?;
+                "relations"
+            } else {
+                "programs"
+            };
+            crate::records::Records::open(
+                &inputs,
+                manifest.facts,
+                profile.ok_or("missing records profile")?,
+                &readers,
+                None,
+            )?
+            .check_readings()?;
+            if write {
+                let mut created = Vec::new();
+                for id in ids {
+                    let file = place(root, &inputs.local_path(&id), &inputs.bytes(&id)?)
+                        .map_err(|e| format!("{id}: {e}"))?;
+                    created.push(file);
+                }
+                for file in &mut created {
+                    file.keep = true;
+                }
+                return Ok(format!("restored {label}"));
+            }
+            return Ok(format!("checked {label}"));
+        }
+        let config = selection.ok_or("restore-check requires document selection")?;
+        let file = |path: &str| inputs.get(path);
         crate::document::check_titles(config, &documents, file)?;
         for document in &documents {
             for path in document
@@ -82,11 +142,26 @@ pub fn plan(root: &Path, check: bool) -> Result<String, String> {
     let mut plan = object([
         (
             "format",
-            Value::Number(if selection.is_some() { "2" } else { "1" }.into()),
+            Value::Number(
+                if program.is_some() {
+                    "4"
+                } else if relation.is_some() {
+                    "3"
+                } else if selection.is_some() {
+                    "2"
+                } else {
+                    "1"
+                }
+                .into(),
+            ),
         ),
         ("missing", Value::Array(missing)),
     ]);
-    if selection.is_some() {
+    if program.is_some() {
+        plan.set("check_programs", Value::Bool(true));
+    } else if relation.is_some() {
+        plan.set("check_relations", Value::Bool(true));
+    } else if selection.is_some() {
         plan.set("check_documents", Value::Bool(true));
     }
     Ok(plan.line())
@@ -98,7 +173,13 @@ pub fn verify(root: &Path, id: &str, check: bool) -> Result<String, String> {
     let row = recorded
         .get(id)
         .ok_or_else(|| format!("unlisted_file\t{}", one_line(id)))?;
-    let (size, _) = row.restore_item(id)?;
+    let manifest = inputs.manifest()?;
+    let records = manifest.settings()?.is_some_and(|s| s.records.is_some());
+    let kind = kind(&manifest, records)?;
+    if !check && matches!(kind, InputKind::RelationXml | InputKind::RelationJson) {
+        return Err("records require restore-check --place for the whole dataset".into());
+    }
+    let (size, _) = row.restore_item(id, kind)?;
     let data = standard_input(size + 1)?;
     if !row.matches(&data) {
         return Err(format!(
@@ -109,12 +190,30 @@ pub fn verify(root: &Path, id: &str, check: bool) -> Result<String, String> {
     if check {
         return Ok(format!("verified {id}"));
     }
-    place(root, &inputs.local_path(id), &data).map_err(|error| format!("{id}: {error}"))?;
+    place(root, &inputs.local_path(id), &data)
+        .map_err(|error| format!("{id}: {error}"))?
+        .keep = true;
     Ok(format!("restored {id}"))
 }
 
+// Remove only our own new files if a later write fails.
+struct Created {
+    path: std::path::PathBuf,
+    #[cfg(target_os = "linux")]
+    _parent: Option<File>,
+    keep: bool,
+}
+
+impl Drop for Created {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 // Keep each parent open on Linux, so replacing it with a link cannot redirect the write.
-fn place(root: &Path, id: &str, data: &[u8]) -> io::Result<()> {
+fn place(root: &Path, id: &str, data: &[u8]) -> io::Result<Created> {
     let mut folder = root.to_owned();
     #[cfg(target_os = "linux")]
     let mut parents = Vec::new();
@@ -148,7 +247,12 @@ fn place(root: &Path, id: &str, data: &[u8]) -> io::Result<()> {
     }
     let path = folder.join(name);
     let mut file = File::create_new(&path)?;
-    file.write_all(data).inspect_err(|_| {
-        let _ = fs::remove_file(&path);
-    })
+    let created = Created {
+        path,
+        #[cfg(target_os = "linux")]
+        _parent: parents.pop(),
+        keep: false,
+    };
+    file.write_all(data)?;
+    Ok(created)
 }

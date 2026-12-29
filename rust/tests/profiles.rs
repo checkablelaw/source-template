@@ -120,14 +120,38 @@ fn no_date_becomes_a_day_in_force() {
 }
 
 #[test]
-fn a_document_describes_no_reader() {
+fn a_document_cannot_use_law_settings() {
     let papers = Copy::of("document");
     papers.change(
         "Source.toml",
         "[package]",
         "[reader]\narticle_looks_like = [\"9\"]\n\n[package]",
     );
-    papers.refuses("[reader] describes laws only");
+    papers.refuses("expected [reader.programs] with records");
+}
+
+#[test]
+fn a_complete_program_dataset_still_requires_the_reader_before_restore() {
+    let links = Copy::of("relation");
+    links.change(
+        "Source.toml",
+        "[package]",
+        "[reader.programs]\nrecords = ['missing-reader']\n[package]",
+    );
+    let plan = links.run(&["restore-plan", "--json"]).unwrap();
+    let plan = checkable_source::Value::parse(plan.as_bytes()).unwrap();
+    assert_eq!(plan.get("format").unwrap().offset(), Some(4));
+    assert_eq!(
+        plan.get("check_programs"),
+        Some(&checkable_source::Value::Bool(true))
+    );
+    assert!(plan.get("missing").unwrap().array().unwrap().is_empty());
+    let error = links.run(&["restore-check"]).unwrap_err();
+    assert!(error.contains("invalid XML"), "{error}");
+    fs::write(links.root.join("inputs/answer.json"), "<links/>").unwrap();
+    links.record_again();
+    let error = links.run(&["restore-check"]).unwrap_err();
+    assert!(error.contains("missing-reader records"), "{error}");
 }
 
 #[test]

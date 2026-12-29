@@ -24,6 +24,7 @@ const FORMER: [&str; 4] = [
 
 /// A Source's files as they were when the command started. Each is read once and never again, so
 /// the bytes that were checked are the bytes in the package, whatever happens on disk.
+#[derive(Clone)]
 pub struct Inputs {
     pub(crate) diagnostics: crate::diagnostics::Diagnostics,
     dataset: Option<Rc<Manifest>>,
@@ -74,7 +75,12 @@ impl Inputs {
 
     /// The same settings with every recorded file, after the Source's own check of them.
     pub(crate) fn checked(&self, readers: &Readers) -> Result<Self, String> {
-        let mut inputs = self.snapshot()?;
+        // Restore has already frozen the existing files and added verified bytes from stdin.
+        let mut inputs = if self.recorded.is_ok() {
+            self.clone()
+        } else {
+            self.snapshot()?
+        };
         if let Some(check) = &readers.inputs {
             check(&inputs).map_err(|error| one_line(&error))?;
         }
@@ -86,6 +92,11 @@ impl Inputs {
             inputs.present.insert(name.into());
         }
         Ok(inputs)
+    }
+
+    pub(crate) fn include(&mut self, path: String, bytes: Vec<u8>) {
+        self.present.insert(path.clone());
+        self.files.insert(path, Ok(Rc::new(bytes)));
     }
 
     pub(crate) fn snapshot(&self) -> Result<Self, String> {

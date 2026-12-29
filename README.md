@@ -387,6 +387,19 @@ If the publisher states no SHA-512, leave `publisher_sha512` out. Never fill in 
 
 A catalogue can list one edition more than once, for instance once for each of its files. That's fine when the days are the same in every row and exactly one row names your file. Otherwise it's `edition_twice_in_publisher_list`.
 
+### When the publisher's digest covers a rebuilt ZIP
+
+Some older BWB entries give the size and SHA-512 of a ZIP containing the XML and its illustrations. If you already have that ZIP, add these paths beside `sha512` in `[reader.list]`:
+
+```toml
+size = "manifestation/metadata/size"
+zip_members = "manifestation/item/subitem/@label"
+```
+
+Keep `path` on the XML. In the same edition's `file` table, set `rebuilt_zip` to the ZIP's path under `inputs/` and omit `publisher_sha512`. Record both files in `retrieval.toml` with their sizes and SHA-256. Leave the ZIP's URL and retrieval time out. Say how you rebuilt it in `PROVENANCE.md`. The core can't fetch or rebuild it.
+
+`check-inputs` compares the ZIP with the listed size and SHA-512. It checks each illustration in order, including repeats, then compares the last member with the XML byte for byte. This reader accepts only flat, deflated archives with ZIP64 entry sizes, a classic end record and at most 64 MiB unpacked. The package keeps the ZIP as evidence. The Engine reads the XML without claiming a publisher digest for it.
+
 ### Digests in a list of their own
 
 Some publishers state the days of their editions in one list and the digests of their files in another. CVDR, the Dutch register of local law, does. Freeze both, and name the second one next to `[works.publisher_manifest]`:

@@ -361,6 +361,7 @@ struct Edition {
 struct File {
     path: String,
     publisher_sha512: Option<String>,
+    rebuilt_zip: Option<String>,
     // Merging the two lists would otherwise lose which one actually stated the digest.
     digest_source: Cell<DigestSource>,
 }
@@ -899,9 +900,19 @@ fn load_edition(stated: &Value, work: &str) -> Result<Edition, String> {
                 ));
             }
             let publisher_sha512 = whole.map(str::to_string);
+            let rebuilt_zip = file
+                .get("rebuilt_zip")
+                .map(|_| need_text(file, "rebuilt_zip", &shown))
+                .transpose()?;
+            if rebuilt_zip.is_some() && publisher_sha512.is_some() {
+                return Err(format!(
+                    "{shown}: rebuilt_zip and publisher_sha512 name different digest targets; choose one"
+                ));
+            }
             Some(File {
                 path,
                 publisher_sha512,
+                rebuilt_zip,
                 digest_source: Cell::new(DigestSource::Editions),
             })
         }
@@ -1301,6 +1312,7 @@ pub fn files_below(root: &Path, folder: &str, found: &mut BTreeSet<String>) -> R
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Row {
     bytes: String,
     pub sha256: String,
@@ -1314,17 +1326,40 @@ impl Row {
         data.len().to_string() == self.bytes && sha256(data) == self.sha256
     }
 
-    pub(crate) fn restore_item(&self, path: &str) -> Result<(usize, Value), String> {
+    pub(crate) fn restore_item(
+        &self,
+        path: &str,
+        kind: crate::restore::InputKind,
+    ) -> Result<(usize, Value), String> {
+        use crate::restore::InputKind;
+        let (allowed, format) = match kind {
+            InputKind::Xml => (path.ends_with(".xml"), "XML"),
+            InputKind::RelationXml => (path.ends_with(".xml") || path.ends_with(".WTI"), "XML"),
+            InputKind::RelationJson => (path.ends_with(".json"), "JSON"),
+        };
         let wrong = || {
             format!(
-                "cannot_restore\t{}: expected a plain XML path, HTTPS address, retrieval time, 1 to 67108864 bytes and SHA-256",
+                "cannot_restore\t{}: expected a plain {format} path, HTTPS address, 1 to 67108864 bytes and SHA-256",
                 one_line(path)
             )
         };
         let size = self.bytes.parse::<usize>().map_err(|_| wrong())?;
-        let (_, url) = self.download().ok_or_else(wrong)?;
+        // The CLI requires a string in the plan. An archive member has no fetch URL.
+        let url = match self.url.as_deref() {
+            None if matches!(kind, InputKind::RelationXml) => "",
+            Some(url) if url.starts_with("https://") && !url.chars().any(char::is_whitespace) => {
+                url
+            }
+            _ => return Err(wrong()),
+        };
+        if self.retrieved_at.is_some() && self.download().is_none() {
+            return Err(format!(
+                "cannot_restore\t{}: invalid retrieved_at",
+                one_line(path)
+            ));
+        }
         if !below_inputs(path)
-            || !path.ends_with(".xml")
+            || !allowed
             || path.split('/').any(|part| {
                 part.starts_with('.')
                     || part.ends_with('.')
@@ -1332,8 +1367,6 @@ impl Row {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             })
-            || !url.starts_with("https://")
-            || url.chars().any(char::is_whitespace)
             || !(1..=64 * 1024 * 1024).contains(&size)
             || self.sha256.len() != 64
             || !self
@@ -1637,7 +1670,11 @@ impl Source {
         for path in self.inputs.recorded()?.keys() {
             let is_list = |work: &Work| work.list == *path || work.digests.as_ref() == Some(path);
             let list = self.works.iter().any(is_list);
-            if !list && !self.held().any(|(_, _, file)| file.path == *path) {
+            if !list
+                && !self.held().any(|(_, _, file)| {
+                    file.path == *path || file.rebuilt_zip.as_ref() == Some(path)
+                })
+            {
                 loose.push((path.clone(), self.inputs.bytes(path)?));
             }
         }
@@ -1655,6 +1692,10 @@ impl Source {
         let mut findings = frozen_problems(&self.inputs)?;
         let lists: BTreeSet<&str> = self.works.iter().map(|work| work.list.as_str()).collect();
         let mut used: BTreeSet<&str> = self.held().map(|(_, _, file)| file.path.as_str()).collect();
+        used.extend(
+            self.held()
+                .filter_map(|(_, _, file)| file.rebuilt_zip.as_deref()),
+        );
         used.extend(&lists);
         used.extend(self.works.iter().flat_map(|work| work.digests.as_deref()));
         for path in used.iter().filter(|path| !recorded.contains_key(**path)) {
@@ -1728,9 +1769,20 @@ impl Source {
             return Ok(findings);
         }
         let mut rows: BTreeMap<&str, Vec<Listed>> = BTreeMap::new();
+        let mut proofs = BTreeMap::new();
         for &path in &lists {
             match self.list(path)? {
                 Ok(list) => {
+                    if let Some(mapping) = &self.readers.proof_list {
+                        let mut items = Vec::new();
+                        let described =
+                            mapping.read_with_proofs(&self.file(path)?.data, &mut items);
+                        if described.as_ref() != Ok(&list) {
+                            findings.push(("publisher_list_differs", one_line(path)));
+                            continue;
+                        }
+                        proofs.insert(path, items);
+                    }
                     rows.insert(path, list);
                 }
                 Err(error) => {
@@ -1794,7 +1846,8 @@ impl Source {
                     recorded,
                     cited,
                 ));
-                findings.extend(self.check_archive(work, edition, &listed, recorded)?);
+                let proof = proofs.get(work.list.as_str()).map(Vec::as_slice);
+                findings.extend(self.check_archive(work, edition, &listed, recorded, proof)?);
             }
             for row in listed.iter().filter(|row| row.work == work.id) {
                 let covered = in_force(row).overlaps(&[&work.coverage]);
@@ -2187,17 +2240,59 @@ impl Source {
         }))
     }
 
-    /// Whether a file that the list only knows as part of an archive is in that archive.
+    /// Check the size against the same row as the digest. A rebuilt ZIP isn't a download.
     fn check_archive(
         &self,
         work: &Work,
         edition: &Edition,
         listed: &[&Listed],
         recorded: &BTreeMap<String, Row>,
+        proofs: Option<&[crate::mapping::FileProof]>,
     ) -> Result<Option<Finding>, String> {
         let (Some(file), Ok(row)) = (&edition.file, own_row(work, edition, listed)) else {
             return Ok(None);
         };
+        let proof = proofs.and_then(|items| {
+            listed
+                .iter()
+                .zip(items)
+                .find(|(item, _)| **item == row)
+                .map(|(_, proof)| proof)
+        });
+        let path = file.rebuilt_zip.as_ref().unwrap_or(&file.path);
+        let entry = &recorded[path];
+        if proof.is_some_and(|p| p.size.as_ref() != Some(&entry.bytes)) {
+            return Ok(Some(("publisher_size_mismatch", one_line(path))));
+        }
+        if let Some(archive) = &file.rebuilt_zip {
+            let problem = |code| Ok(Some((code, one_line(archive))));
+            if entry.url.is_some()
+                || entry.retrieved_at.is_some()
+                || entry.redirected_from.is_some()
+            {
+                return problem("rebuilt_zip_not_downloaded");
+            }
+            let Some((members, (digest, name))) = proof
+                .and_then(|p| p.members.as_ref())
+                .zip(row.sha512.as_ref().zip(row.file.as_ref()))
+            else {
+                return problem("rebuilt_zip_missing_evidence");
+            };
+            if work.digests.is_some() || !names(&row.file, &file.path) {
+                return problem("rebuilt_zip_missing_evidence");
+            }
+            let data = self.file(archive)?;
+            if sha512(&data.data) != *digest {
+                self.inputs
+                    .diagnostics
+                    .record(Issue::PublisherDigest(archive));
+                return problem("publisher_digest_mismatch");
+            }
+            if zip::rebuilt(&data.data, members, name, &self.file(&file.path)?.data).is_none() {
+                return problem("rebuilt_zip_contents_differ");
+            }
+            return Ok(None);
+        }
         let Some(member) = member_of(&row.file, &file.path) else {
             return Ok(None);
         };
@@ -3091,16 +3186,23 @@ impl Source {
         let mut lines = Vec::new();
         for (work, _, file) in self.held() {
             let held = self.file(&file.path)?;
-            let vouched = match (
-                &file.publisher_sha512,
-                work.digests.as_ref().map(|_| work.digest_path(file)),
-            ) {
-                (Some(_), None) => "own digest, and the one in the list".into(),
-                (Some(_), Some(list)) => {
-                    format!("own digest, and the one in {}", one_line(list))
+            let vouched = if let Some(path) = &file.rebuilt_zip {
+                format!(
+                    "same XML in rebuilt ZIP {} checked against the list's size and SHA-512",
+                    one_line(path)
+                )
+            } else {
+                match (
+                    &file.publisher_sha512,
+                    work.digests.as_ref().map(|_| work.digest_path(file)),
+                ) {
+                    (Some(_), None) => "own digest, and the one in the list".into(),
+                    (Some(_), Some(list)) => {
+                        format!("own digest, and the one in {}", one_line(list))
+                    }
+                    // Whoever changes the file can change its row too, so only an earlier one tells.
+                    (None, _) => format!("own digest only, SHA-256 {}", sha256(&held.data)),
                 }
-                // Whoever changes the file can change its row too, so only an earlier one tells.
-                (None, _) => format!("own digest only, SHA-256 {}", sha256(&held.data)),
             };
             let named = match self.reading(&held)? {
                 Err(_) => "not read".into(),
@@ -3493,7 +3595,7 @@ fn check_edition(
     if digest.is_none() && files > 1 || edition_open && claims.len() > 1 {
         findings.push(("file_ambiguous_in_publisher_list", path.clone()));
     }
-    if file.publisher_sha512.as_ref() != digest {
+    if file.rebuilt_zip.is_none() && file.publisher_sha512.as_ref() != digest {
         let code = match file.publisher_sha512 {
             Some(_) => "publisher_digest_not_in_list",
             None => "publisher_digest_left_out",

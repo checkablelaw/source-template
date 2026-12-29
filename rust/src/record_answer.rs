@@ -1075,16 +1075,20 @@ impl Records {
         version.snapshots.iter().filter(keep).collect()
     }
 
-    /// Writes the package, and gives the pin of its `source.json`.
-    pub fn build_package(&self, out: &Path) -> Result<String, String> {
-        require_empty(&self.inputs, out)?;
+    pub(crate) fn check_readings(&self) -> Result<(), String> {
         for held in self.files.values() {
             if let Some(why) = self.unconfirmed(held) {
                 let path = one_line(&held.path);
                 return Err(format!("place_not_confirmed\t{path}\t{why}"));
             }
         }
-        refuse(self.check_cases()?)?;
+        refuse(self.check_cases()?)
+    }
+
+    /// Writes the package, and gives the pin of its `source.json`.
+    pub fn build_package(&self, out: &Path) -> Result<String, String> {
+        require_empty(&self.inputs, out)?;
+        self.check_readings()?;
         let mut package: BTreeMap<String, Bytes> = BTreeMap::new();
         let mut add = |held: &Held| package.insert(held.path.clone(), held.data.clone());
         let mut documents = Vec::new();

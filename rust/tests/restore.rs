@@ -230,6 +230,15 @@ fn restore_only_missing_recorded_xml() {
     record(id);
     let answer = plan();
     assert!(answer.status.success(), "{answer:?}");
+    let path = root.join("inputs/retrieval.toml");
+    let dated = fs::read_to_string(&path).unwrap();
+    fs::write(&path, dated.replace("2026-01-01T00:00:00Z", "invalid")).unwrap();
+    assert!(!plan().status.success());
+    let undated = dated.replace("retrieved_at = '2026-01-01T00:00:00Z'\n", "");
+    fs::write(&path, &undated).unwrap();
+    let without_time = plan();
+    assert!(without_time.status.success(), "{without_time:?}");
+    assert_eq!(without_time.stdout, answer.stdout);
     let json = Value::parse(&answer.stdout).unwrap();
     let missing = json.get("missing").unwrap().array().unwrap();
     assert_eq!(missing.len(), 1);
@@ -253,6 +262,7 @@ fn restore_only_missing_recorded_xml() {
     }
     assert!(put(b"<a/>").status.success());
     assert_eq!(fs::read(root.join(id)).unwrap(), b"<a/>");
+    assert_eq!(fs::read_to_string(&path).unwrap(), undated);
     assert!(!put(b"<a/>").status.success());
     let complete = Value::parse(&plan().stdout).unwrap();
     assert!(complete.get("missing").unwrap().array().unwrap().is_empty());

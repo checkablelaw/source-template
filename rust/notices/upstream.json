@@ -74,6 +74,83 @@
     ]
   },
   {
+    "crate": "adler2",
+    "version": "2.0.1",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/oyvindln/adler2",
+    "commit": "89a031a0f42eeff31c70dc598b398cbf31f1680f",
+    "files": {
+      "LICENSE-0BSD": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17",
+      "LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
+      "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "added": []
+  },
+  {
+    "crate": "cfg-if",
+    "version": "1.0.5",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/rust-lang/cfg-if",
+    "commit": "8b0a2b0fc1fa3b3741b9e72895f390cf499fe36f",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+    },
+    "added": []
+  },
+  {
+    "crate": "crc32fast",
+    "version": "1.5.6",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/srijs/rust-crc32fast",
+    "commit": "1cc840080a9f59b95018683890a0bf870fb64526",
+    "files": {
+      "LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+      "LICENSE-MIT": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf"
+    },
+    "added": []
+  },
+  {
+    "crate": "flate2",
+    "version": "1.1.11",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/rust-lang/flate2-rs",
+    "commit": "cd06529164c5447958f309e649ffe6c9d6329865",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112"
+    },
+    "added": []
+  },
+  {
+    "crate": "miniz_oxide",
+    "version": "0.9.1",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/Frommi/miniz_oxide",
+    "commit": "4e582392df3a739d2b0dfd2c537dc33e8942be38",
+    "files": {
+      "LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+      "miniz/LICENSE": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
+      "miniz_oxide/LICENSE": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
+      "miniz_oxide/LICENSE-APACHE.md": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "miniz_oxide/LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+      "miniz_oxide/LICENSE-ZLIB.md": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
+    },
+    "added": [],
+    "note": "miniz/LICENSE covers the separate C implementation. miniz_oxide/LICENSE names the same holders."
+  },
+  {
+    "crate": "simd-adler32",
+    "version": "0.3.10",
+    "part_of": "Cargo.lock",
+    "repository": "https://github.com/mcountryman/simd-adler32",
+    "commit": "d93164f98d7fe2daf883f2e1bec82778dd26199a",
+    "files": {
+      "LICENSE.md": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d"
+    },
+    "added": []
+  },
+  {
     "crate": "addr2line",
     "version": "0.24.2",
     "part_of": "the standard library",

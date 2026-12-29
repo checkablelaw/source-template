@@ -57,6 +57,8 @@ pub struct ListMapping {
     file: Option<Value>,
     address: Option<Value>,
     sha512: Option<Value>,
+    size: Option<Value>,
+    zip_members: Option<Value>,
     /// Where a row says whether the publisher took the edition back, and its words for yes and no.
     withdrawn: Option<(Value, [Vec<String>; 2])>,
     other: Other,
@@ -324,6 +326,11 @@ impl Mapping {
     }
 }
 
+pub(crate) struct FileProof {
+    pub size: Option<String>,
+    pub members: Option<Vec<String>>,
+}
+
 impl ListMapping {
     /// `[reader.list]`.
     pub fn new(own: &Section) -> Result<Self, String> {
@@ -336,6 +343,19 @@ impl ListMapping {
             }
         });
         let need = |key| value(own.need(key)?, &own.name, key);
+        let zip_members = optional(own, "zip_members")?;
+        if let Some(path) = &zip_members {
+            if path.elements.is_empty()
+                || path.attribute.is_none()
+                || own.text("size").is_none()
+                || own.text("sha512").is_none()
+            {
+                return Err(
+                    "reader.list.zip_members needs a repeated element's attribute, size and sha512"
+                        .into(),
+                );
+            }
+        }
         Ok(ListMapping {
             row: place(&own.need_section("row")?)?,
             work: need("work")?,
@@ -345,6 +365,8 @@ impl ListMapping {
             file: optional(own, "file")?,
             address: optional(own, "address")?,
             sha512: optional(own, "sha512")?,
+            size: optional(own, "size")?,
+            zip_members,
             withdrawn: withdrawn.transpose()?,
             other: other(own)?,
         })
@@ -352,6 +374,18 @@ impl ListMapping {
 
     /// Every row of the publisher's list, or why it can't be read in full.
     pub fn read(&self, data: &[u8]) -> Result<Vec<Listed>, Unreadable> {
+        self.read_with_proofs(data, &mut Vec::new())
+    }
+
+    pub(crate) fn checks_size(&self) -> bool {
+        self.size.is_some()
+    }
+
+    pub(crate) fn read_with_proofs(
+        &self,
+        data: &[u8],
+        proofs: &mut Vec<FileProof>,
+    ) -> Result<Vec<Listed>, Unreadable> {
         let elements = parse(data)?;
         let refuse = |element: &Element| unreadable("unsupported_structure", element.start);
         let stated = |at: usize, value: &Option<Value>| match value {
@@ -379,6 +413,36 @@ impl ListMapping {
                 return Err(refuse(element));
             }
             let digest = stated(at, &self.sha512)?;
+            if let Some(size) = &self.size {
+                let members = self
+                    .zip_members
+                    .as_ref()
+                    .map(|path| {
+                        let mut matches = vec![at];
+                        for name in &path.elements {
+                            matches = matches
+                                .into_iter()
+                                .flat_map(|parent| elements[parent].children.iter().copied())
+                                .filter(|&child| elements[child].name == name)
+                                .collect();
+                        }
+                        matches
+                            .into_iter()
+                            .map(|i| {
+                                let child = &elements[i];
+                                child
+                                    .attribute(path.attribute.as_ref().unwrap())
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| refuse(child))
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?;
+                proofs.push(FileProof {
+                    size: find(&elements, at, size)?,
+                    members,
+                });
+            }
             let withdrawn = match &self.withdrawn {
                 None => None,
                 Some((place, [yes, no])) => match find(&elements, at, place)? {

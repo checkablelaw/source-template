@@ -4,7 +4,6 @@
 
 use crate::Readers;
 use crate::command::{Failure, SetReaders};
-use crate::conf::Settings;
 use crate::date::{Instant, instant, is_day};
 use crate::digest::{sha256, sha512};
 use crate::inputs::{Bytes, Inputs, read_path};
@@ -27,7 +26,7 @@ pub enum Profile {
 }
 
 /// `None` for a law, which `source.rs` handles.
-fn profile(facts: &Value) -> Result<Option<Profile>, String> {
+pub(crate) fn profile(facts: &Value) -> Result<Option<Profile>, String> {
     match facts.get("profile") {
         None => Ok(None),
         Some(stated) => match stated.text() {
@@ -120,8 +119,9 @@ pub fn command<'a>(
         ));
     }
     let mut run = || -> Result<Option<String>, String> {
-        manifest.settings()?;
-        let mut readers = Readers::new(Settings::default(), false);
+        let config = manifest.settings()?;
+        let builtin = config.is_none();
+        let mut readers = Readers::new(config.unwrap_or_default(), true);
         if let Some(config) = manifest
             .reader
             .as_ref()
@@ -129,7 +129,9 @@ pub fn command<'a>(
             .cloned()
         {
             readers.records = Box::new(move |data| crate::document::read(&config, data));
-        } else if let Some(own) = own.take() {
+        } else if let Some(config) = manifest.reader.as_ref().and_then(|v| v.get("relation")) {
+            readers.records = crate::relation::reader(config.clone())?;
+        } else if builtin && let Some(own) = own.take() {
             own(&mut readers);
         }
         if let ("read", [file]) = (command, &options.words[..]) {
@@ -579,7 +581,7 @@ pub(crate) fn load_contents(
 impl Records {
     /// Reads every file once, and refuses the whole Source when one was damaged, belongs to
     /// nothing or contradicts what `Source.toml` says about it.
-    fn open(
+    pub(crate) fn open(
         settings: &Inputs,
         facts: Value,
         profile: Profile,
@@ -880,6 +882,12 @@ impl Records {
         };
         let edition = document.edition.as_deref().unwrap_or_default();
         for record in records {
+            if self.profile == Profile::Relation
+                && held.path.ends_with(".WTI")
+                && record.id.is_none()
+            {
+                found("file_without_identifier");
+            }
             if differs(&record.id, &document.id) {
                 found("file_names_another_document");
             }

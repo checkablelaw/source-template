@@ -4263,6 +4263,125 @@ fn two_lists_that_state_another_digest_for_a_file_are_refused() {
     );
 }
 
+#[test]
+fn a_rebuilt_zip_proves_the_listed_members_and_the_separate_xml() {
+    // Two copies of `i` (a single x), two seconds apart, then the one_day XML.
+    let fixture = "504b03042d0000000800000021008316dc8cffffffffffffffff01001400690100100001000000000000000300000000000000ab0000\
+        504b03042d0000000800010021008316dc8cffffffffffffffff01001400690100100001000000000000000300000000000000ab0000\
+        504b03042d00000008000100210081745f76ffffffffffffffff05001400412e786d6c0100100081000000000000006400000000000000\
+        4d8c390e85300c05afe2ce1d11bd1309098adf730193b8b0141625e69f9fb5a07b4fa319e268a0c9e3f8eb0704496aba2e1e3b0c646a59c2a8492ab9\
+        e71017d39805967d9ea4786c11aab1edd5e39fb3a653dbb8f087df01e81a721708e4dec4b5a28503\
+        504b010233002d0000000800000021008316dc8cffffffffffffffff010014000000000000000000000000000000690100100001000000000000000300000000000000\
+        504b010233002d0000000800010021008316dc8cffffffffffffffff010014000000000000000000000036000000690100100001000000000000000300000000000000\
+        504b010233002d00000008000100210081745f76ffffffffffffffff05001400000000000000000000006c000000412e786d6c0100100081000000000000006400000000000000\
+        504b05060000000003000300cd000000070100000000";
+    let bytes: Vec<_> = (0..fixture.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&fixture[i..i + 2], 16).unwrap())
+        .collect();
+    for (change, expected) in [
+        ("valid", ""),
+        ("size", "publisher_size_mismatch"),
+        ("digest", "publisher_digest_mismatch"),
+        ("missing hash", "rebuilt_zip_missing_evidence"),
+        ("download", "rebuilt_zip_not_downloaded"),
+        ("omitted member", "rebuilt_zip_contents_differ"),
+        ("different repeat", "rebuilt_zip_contents_differ"),
+        ("truncated", "rebuilt_zip_contents_differ"),
+        ("wrong XML", "rebuilt_zip_contents_differ"),
+        ("trailing bytes", "rebuilt_zip_contents_differ"),
+        ("offset", "rebuilt_zip_contents_differ"),
+        ("limit", "rebuilt_zip_contents_differ"),
+        ("CRC", "rebuilt_zip_contents_differ"),
+        ("missing ZIP", "not_in_retrieval_record"),
+        ("both", "rebuilt_zip and publisher_sha512"),
+    ] {
+        let built = one_day(&[], |root, readers| {
+            let mut zip = bytes.clone();
+            match change {
+                "different repeat" => {
+                    // A valid stream for y with matching CRCs under the same name as x.
+                    zip[54 + 52] = 4;
+                    for at in [54 + 14, 263 + 67 + 16] {
+                        zip[at..at + 4].copy_from_slice(&0xfbdb2615u32.to_le_bytes());
+                    }
+                }
+                "truncated" => zip.truncate(263),
+                "trailing bytes" => zip.push(0),
+                "offset" => zip[263 + 42] = 1,
+                "limit" => {
+                    zip[35 + 3] = 5;
+                    zip[263 + 51 + 3] = 5;
+                }
+                "CRC" => {
+                    zip[14] ^= 1;
+                    zip[263 + 16] ^= 1;
+                }
+                "wrong XML" => {
+                    let path = root.join("inputs/A.xml");
+                    let old = fact(&fs::read(&path).unwrap());
+                    swap(root, "inputs/A.xml", "Tide A.", "Tide B.");
+                    swap(
+                        root,
+                        "inputs/retrieval.toml",
+                        &old,
+                        &fact(&fs::read(path).unwrap()),
+                    );
+                }
+                _ => {}
+            }
+            let size = zip.len() + usize::from(change == "size");
+            let hash = match change {
+                "missing hash" => String::new(),
+                "digest" => format!(" hash='{}'", "0".repeat(128)),
+                _ => format!(" hash='{}'", sha512(&zip)),
+            };
+            let count = if change == "omitted member" { 1 } else { 2 };
+            let members = "<part name='i'/>".repeat(count);
+            restate(
+                root,
+                "file='A.xml'/>",
+                &format!("file='A.xml' size='{size}'{hash}>{members}</edition>"),
+            );
+            let conf = format!(
+                "{CONF}\nsize = \"@size\"\nsha512 = \"@hash\"\nzip_members = \"part/@name\"\nother = \"any\"\n"
+            );
+            *readers = Readers::new(settings(&conf).unwrap(), true);
+            let direct = if change == "both" {
+                format!("publisher_sha512 = \"{}\", ", sha512(&zip))
+            } else {
+                String::new()
+            };
+            swap(
+                root,
+                "Source.toml",
+                "file = {path",
+                &format!("file = {{{direct}rebuilt_zip = \"inputs/A.zip\", path"),
+            );
+            if change != "missing ZIP" {
+                let record = root.join("inputs/retrieval.toml");
+                let more = if change == "download" {
+                    "url = \"https://example.invalid/A.zip\"\n"
+                } else {
+                    ""
+                };
+                fs::write(root.join("inputs/A.zip"), &zip).unwrap();
+                fs::write(
+                    &record,
+                    fs::read_to_string(&record).unwrap() + &row("inputs/A.zip", &zip, more),
+                )
+                .unwrap();
+            }
+        });
+        if expected.is_empty() {
+            built.unwrap();
+        } else {
+            let problem = built.unwrap_err();
+            assert!(problem.contains(expected), "{change}: {problem}");
+        }
+    }
+}
+
 /// A ZIP with one file, not packed.
 fn archive(name: &str, data: &[u8]) -> Vec<u8> {
     let short = |number: usize| (number as u16).to_le_bytes();

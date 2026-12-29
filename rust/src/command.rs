@@ -20,9 +20,9 @@ Run manifest in the Source root. Run the other checks in datasets/<name>.
   check-inputs
       check every frozen file against your own and the publisher's digest, and both readings
   restore-plan --json
-      list missing XML files without running a reader or downloading anything
-  restore-check
-      check the selected documents with the missing XML files from standard input
+      list missing XML files or described relation files without running a reader or downloading anything
+  restore-check [--place]
+      check the whole dataset with missing files from stdin; --place writes checked program or relation inputs
   restore-verify --id <path> [--check]
       verify standard input against retrieval.toml and create the missing file unless --check
   lookup <work> <article> <YYYY-MM-DD> [--paragraph <number>] [--as-known-on <YYYY-MM-DD>]
@@ -149,10 +149,10 @@ pub(crate) fn execute(
         };
     }
     if command == "restore-plan" && arguments == ["--json"] {
-        return crate::restore::plan(root, false).map_err(Failure::Source);
+        return crate::restore::plan(root, false, false).map_err(Failure::Source);
     }
-    if command == "restore-check" && arguments.is_empty() {
-        return crate::restore::plan(root, true).map_err(Failure::Source);
+    if command == "restore-check" && (arguments.is_empty() || arguments == ["--place"]) {
+        return crate::restore::plan(root, true, !arguments.is_empty()).map_err(Failure::Source);
     }
     if command == "restore-verify" {
         let [flag, id, rest @ ..] = arguments else {

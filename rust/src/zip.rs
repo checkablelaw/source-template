@@ -11,6 +11,93 @@ fn number(data: &[u8], at: usize, bytes: usize) -> Option<usize> {
     Some(raw.iter().rev().fold(0, |all, b| all << 8 | *b as usize))
 }
 
+/// A rebuilt archive uses ZIP64 sizes on every entry but a classic directory.
+/// Walk both tables in order: looking entries up by name loses repeated illustrations.
+pub fn rebuilt(data: &[u8], members: &[String], name: &str, xml: &[u8]) -> Option<()> {
+    use flate2::{Decompress, FlushDecompress, Status};
+    use std::collections::HashMap;
+
+    let end = data.len().checked_sub(22)?;
+    let footer = &data[end..];
+    let count = members.len() + 1;
+    let mut directory = number(footer, 16, 4)?;
+    if !footer.starts_with(b"PK\x05\x06\0\0\0\0")
+        || number(footer, 8, 2)? != count
+        || number(footer, 10, 2)? != count
+        || number(footer, 20, 2)? != 0
+        || end.checked_sub(directory)? != number(footer, 12, 4)?
+        || !name.ends_with(".xml")
+    {
+        return None;
+    }
+    let files = data.get(..directory)?;
+    let mut offset = 0;
+    let mut remaining = 64 * 1024 * 1024usize;
+    let mut seen = HashMap::new();
+    for (i, expected) in members.iter().map(String::as_str).chain([name]).enumerate() {
+        let last = i == members.len();
+        if expected.is_empty()
+            || !expected.bytes().all(|b| b.is_ascii_graphic())
+            || expected.contains(['/', '\\', ':'])
+            || matches!(expected, "." | "..")
+            || !last && expected.to_ascii_lowercase().ends_with(".xml")
+        {
+            return None;
+        }
+        let local = files.get(offset..)?.get(..30)?;
+        let central = data.get(directory..end)?.get(..46)?;
+        if !local.starts_with(b"PK\x03\x04\x2d\0\0\0\x08\0")
+            || local[18..26] != [255; 8]
+            || number(local, 26, 2)? != expected.len()
+            || number(local, 28, 2)? != 20
+            || !central.starts_with(b"PK\x01\x02\x33\0")
+            || central[6..32] != local[4..30]
+            || central[32..42] != [0; 10]
+            || number(central, 42, 4)? != offset
+        {
+            return None;
+        }
+        let width = expected.len() + 20;
+        let fields = files.get(offset + 30..)?.get(..width)?;
+        let extra = fields.strip_prefix(expected.as_bytes())?;
+        if !extra.starts_with(b"\x01\0\x10\0")
+            || data.get(directory + 46..end)?.get(..width)? != fields
+        {
+            return None;
+        }
+        let size = usize::try_from(u64::from_le_bytes(extra[4..12].try_into().ok()?)).ok()?;
+        let packed = usize::try_from(u64::from_le_bytes(extra[12..20].try_into().ok()?)).ok()?;
+        remaining = remaining.checked_sub(size)?;
+        if size == 0 || last && size != xml.len() {
+            return None;
+        }
+        let start = offset + 30 + width;
+        let stream = files.get(start..)?.get(..packed)?;
+        if seen
+            .insert(expected, stream)
+            .is_some_and(|previous| previous != stream)
+        {
+            return None;
+        }
+        let mut bytes = vec![0; size + 1];
+        let mut decoder = Decompress::new(false);
+        if decoder
+            .decompress(stream, &mut bytes, FlushDecompress::Finish)
+            .ok()?
+            != Status::StreamEnd
+            || decoder.total_in() != packed as u64
+            || decoder.total_out() != size as u64
+            || crc32fast::hash(&bytes[..size]) as usize != number(local, 14, 4)?
+            || last && &bytes[..size] != xml
+        {
+            return None;
+        }
+        directory += 46 + width;
+        offset = start + packed;
+    }
+    (offset == files.len() && directory == end).then_some(())
+}
+
 /// Whether the archive holds exactly one file with this name, and with these bytes. `None` when the
 /// archive is damaged, encrypted or packed in a way this can't read.
 pub fn holds(archive: &[u8], name: &str, wanted: &[u8]) -> Option<bool> {
